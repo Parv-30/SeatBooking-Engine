@@ -99,6 +99,67 @@ func waitFor(t *testing.T, what string, d time.Duration, cond func() bool) {
 	t.Fatalf("timed out waiting for %s", what)
 }
 
+// waitNumSub polls Redis (PUBSUB NUMSUB) until the show's feed channel has at
+// least n subscribers.
+func waitNumSub(t *testing.T, rdb *redis.Client, show string, n int64) {
+	t.Helper()
+	ch := channelKey(show)
+	waitFor(t, "subscription on "+ch, 3*time.Second, func() bool {
+		m, err := rdb.PubSubNumSub(context.Background(), ch).Result()
+		return err == nil && m[ch] >= n
+	})
+}
+
+// After Shutdown the subscriber loop ends by itself and logs nothing: closing
+// the subscription on purpose is not a connection error to retry.
+func TestHubShutdownEndsRunWithoutWarnNoise(t *testing.T) {
+	rdb := redistest.Client(t)
+	show := redistest.ShowID(t, rdb)
+	logs := &strings.Builder{}
+	var mu sync.Mutex
+	h := NewHub(rdb, HubConfig{Log: slog.New(slog.NewTextHandler(lockedWriter{&mu, logs}, nil))})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel() // Run must end WITHOUT this being called first
+	runDone := make(chan struct{})
+	go func() { h.Run(ctx); close(runDone) }()
+
+	c := newClient(show, "u", 8)
+	if err := h.register(c); err != nil {
+		t.Fatal(err)
+	}
+	sink := newSink(false)
+	go h.serve(ctx, c, sink)
+	waitNumSub(t, rdb, show, 1)
+
+	sctx, scancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer scancel()
+	h.Shutdown(sctx)
+	select {
+	case <-runDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run did not end after Shutdown")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if logs.Len() != 0 {
+		t.Fatalf("shutdown logged: %s", logs.String())
+	}
+	if sink.code() != websocket.StatusGoingAway {
+		t.Fatalf("client closed with %d, want 1001", sink.code())
+	}
+}
+
+type lockedWriter struct {
+	mu *sync.Mutex
+	w  *strings.Builder
+}
+
+func (l lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}
+
 // A client that never reads is disconnected with 1013 without delaying a fast
 // client, and the publisher is never blocked.
 func TestSlowClientIsDisconnectedWithout1013DelayingFastClient(t *testing.T) {
@@ -116,7 +177,7 @@ func TestSlowClientIsDisconnectedWithout1013DelayingFastClient(t *testing.T) {
 	}
 	go hub.serve(ctx, cs, slow)
 	go hub.serve(ctx, cf, fast)
-	time.Sleep(200 * time.Millisecond) // let SUBSCRIBE land
+	waitNumSub(t, rdb, show, 1) // SUBSCRIBE has landed
 
 	const n = 1000
 	start := time.Now()

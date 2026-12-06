@@ -273,10 +273,11 @@ func showFromChannel(ch string) (string, bool) {
 // disconnected are lost).
 func (h *Hub) Run(ctx context.Context) {
 	backoff := 100 * time.Millisecond
-	for ctx.Err() == nil {
+	for ctx.Err() == nil && !h.isClosed() {
 		msg, err := h.ps.ReceiveTimeout(ctx, h.cfg.ReceiveTimeout)
 		if err != nil {
-			if ctx.Err() != nil {
+			// Shutdown closes the subscription on purpose: that is terminal, not an error.
+			if ctx.Err() != nil || h.isClosed() || errors.Is(err, redis.ErrClosed) {
 				break
 			}
 			var ne net.Error
@@ -322,9 +323,17 @@ func (h *Hub) Run(ctx context.Context) {
 	}
 }
 
+func (h *Hub) isClosed() bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.closed
+}
+
 // Shutdown closes every socket with 1001 (going away), waits for their
-// goroutines (bounded by ctx) and closes the subscription. Hijacked sockets are
-// invisible to http.Server.Shutdown, so main must call this itself.
+// goroutines (bounded by ctx) and closes the subscription. Marking the hub
+// closed comes first, so Run treats the later pub/sub close as terminal instead
+// of a connection error to retry (no warn noise, no resync broadcast). Hijacked
+// sockets are invisible to http.Server.Shutdown, so main must call this itself.
 func (h *Hub) Shutdown(ctx context.Context) {
 	h.mu.Lock()
 	h.closed = true
