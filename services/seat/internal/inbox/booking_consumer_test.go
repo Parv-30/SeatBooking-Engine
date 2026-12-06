@@ -5,6 +5,7 @@ package inbox_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 
@@ -63,16 +64,23 @@ func TestBookingConsumerSetsAndClearsTheFlag(t *testing.T) {
 		if err := c.Handle(ctx, bookingEvent(t, uuid.New(), typ, "bk-1")); err != nil {
 			t.Fatalf("%s: %v", typ, err)
 		}
-		if v, ok := flag(t, pool, "bk-1"); !ok || v {
-			t.Fatalf("flag after %s: %v %v", typ, v, ok)
+		if v, ok := flag(t, pool, "bk-1"); ok {
+			t.Fatalf("flag row after %s: still present (%v)", typ, v)
 		}
 	}
-	// A resolve for a booking never flagged is harmless and creates a false row.
-	if err := c.Handle(ctx, bookingEvent(t, uuid.New(), "BookingConfirmed", "bk-new")); err != nil {
-		t.Fatal(err)
+	// A resolve for a booking never flagged is harmless and creates no row:
+	// clears never grow the table.
+	for i := 0; i < 5; i++ {
+		for _, typ := range []string{"PaymentResolved", "BookingConfirmed", "BookingFailed"} {
+			if err := c.Handle(ctx, bookingEvent(t, uuid.New(), typ, fmt.Sprintf("bk-new-%d", i))); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
-	if v, ok := flag(t, pool, "bk-new"); !ok || v {
-		t.Fatalf("bk-new: %v %v", v, ok)
+	var rowsLeft int
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM booking_hold_flag`).Scan(&rowsLeft)
+	if rowsLeft != 0 {
+		t.Fatalf("booking_hold_flag holds %d rows after only clears and resolved bookings, want 0", rowsLeft)
 	}
 }
 

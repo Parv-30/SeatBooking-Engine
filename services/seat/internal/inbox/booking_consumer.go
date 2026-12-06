@@ -25,8 +25,8 @@ type Extender interface {
 // BookingConsumer applies booking.events to booking_hold_flag, the table the
 // expiry sweeper consults before releasing a reservation:
 //
-//	PaymentUnknown                                   payment_unknown = true
-//	PaymentResolved, BookingConfirmed, BookingFailed payment_unknown = false
+//	PaymentUnknown                                   row upserted with payment_unknown = true
+//	PaymentResolved, BookingConfirmed, BookingFailed row deleted
 //
 // Every other event type is ignored. The flag change commits in the same
 // transaction as the processed_event row (inbox.Do, per consumer). Only the
@@ -81,10 +81,15 @@ func (c *BookingConsumer) Handle(ctx context.Context, msg []byte) error {
 	}
 
 	if _, err := Do(ctx, c.pool, BookingConsumerName, eventID, func(tx pgx.Tx) error {
+		if !unknown {
+			// Resolved: delete the row (idempotent) instead of storing a false
+			// one, so the table only ever holds currently-unknown bookings.
+			_, e := tx.Exec(ctx, `DELETE FROM booking_hold_flag WHERE booking_id = $1`, p.BookingID)
+			return e
+		}
 		_, e := tx.Exec(ctx,
-			`INSERT INTO booking_hold_flag (booking_id, payment_unknown) VALUES ($1, $2)
-			 ON CONFLICT (booking_id) DO UPDATE SET payment_unknown = EXCLUDED.payment_unknown, updated_at = now()`,
-			p.BookingID, unknown)
+			`INSERT INTO booking_hold_flag (booking_id, payment_unknown) VALUES ($1, true)
+			 ON CONFLICT (booking_id) DO UPDATE SET payment_unknown = true, updated_at = now()`, p.BookingID)
 		return e
 	}); err != nil {
 		return fmt.Errorf("booking consumer: %w", err)
