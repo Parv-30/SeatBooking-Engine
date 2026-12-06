@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://seatflow.dev/schemas/envelope.v1.json",
+  "title": "SeatFlow event envelope v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "eventId", "type", "version", "producer", "occurredAt", "aggregateId",
+    "aggregateSeq", "actor", "correlationId", "causationId", "traceId", "payload"
+  ],
+  "properties": {
+    "eventId": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    },
+    "type": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]+$" },
+    "version": { "type": "integer", "minimum": 1 },
+    "producer": { "type": "string", "minLength": 1 },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
+    },
+    "aggregateId": { "type": "string", "minLength": 1 },
+    "aggregateSeq": { "type": "integer", "minimum": 0 },
+    "actor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "role"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "role": { "enum": ["customer", "admin", "support", "system"] }
+      }
+    },
+    "correlationId": { "type": "string", "minLength": 1 },
+    "causationId": { "type": "string", "minLength": 1 },
+    "traceId": { "type": "string", "minLength": 1 },
+    "payload": { "type": "object" }
+  }
+}
