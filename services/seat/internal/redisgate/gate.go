@@ -141,6 +141,56 @@ func (g *Gate) Hold(ctx context.Context, p HoldParams) (Result, error) {
 	return run(ctx, g.hold, g.rdb, keys, args)
 }
 
+// HoldInfo is a user's active hold as recorded in holdrec at creation/renewal.
+type HoldInfo struct {
+	HoldID      string
+	SeatIDs     []string
+	ShowVersion int64
+	Generation  int64
+	Counter     int64
+	State       string
+	ExpiresAt   time.Time
+}
+
+// ActiveHold is a READ-ONLY lookup of the user's active hold (uhold -> holdrec).
+// It never writes. ok is false when the user has no hold or the record is
+// missing, inconsistent (record names another user) or incomplete. Used to
+// recover a hold whose creation response was lost.
+func (g *Gate) ActiveHold(ctx context.Context, showID, userID string) (HoldInfo, bool, error) {
+	if err := checkID("showID", showID); err != nil {
+		return HoldInfo{}, false, err
+	}
+	if err := checkID("userID", userID); err != nil {
+		return HoldInfo{}, false, err
+	}
+	holdID, err := g.rdb.Get(ctx, uholdKey(showID, userID)).Result()
+	if err == redis.Nil {
+		return HoldInfo{}, false, nil
+	}
+	if err != nil {
+		return HoldInfo{}, false, fmt.Errorf("redisgate: read uhold: %w", err)
+	}
+	if checkID("holdID", holdID) != nil {
+		return HoldInfo{}, false, nil
+	}
+	rec, err := g.rdb.HGetAll(ctx, holdrecKey(showID, holdID)).Result()
+	if err != nil {
+		return HoldInfo{}, false, fmt.Errorf("redisgate: read holdrec: %w", err)
+	}
+	if rec["userId"] != userID || rec["seats"] == "" || rec["counter"] == "" {
+		return HoldInfo{}, false, nil
+	}
+	ver, e1 := strconv.ParseInt(rec["showVersion"], 10, 64)
+	gen, e2 := strconv.ParseInt(rec["generation"], 10, 64)
+	ctr, e3 := strconv.ParseInt(rec["counter"], 10, 64)
+	exp, e4 := strconv.ParseInt(rec["expiresAt"], 10, 64)
+	if e1 != nil || e2 != nil || e3 != nil || e4 != nil {
+		return HoldInfo{}, false, nil
+	}
+	return HoldInfo{HoldID: holdID, SeatIDs: strings.Split(rec["seats"], ","), ShowVersion: ver, Generation: gen,
+		Counter: ctr, State: rec["state"], ExpiresAt: time.UnixMilli(exp).UTC()}, true, nil
+}
+
 // holdScript runs one of the follow-up scripts. The seat list is read from the
 // hold record only to declare the keys; the script re-checks it atomically.
 func (g *Gate) holdScript(ctx context.Context, sc *redis.Script, showID, userID, holdID string, gen int64, ms int64) (Result, error) {

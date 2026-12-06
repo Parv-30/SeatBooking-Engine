@@ -8,6 +8,7 @@ package hold_test
 //	go test -race -tags integration -p 1 ./internal/hold
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -220,6 +221,17 @@ func TestRace100UsersTenSeats(t *testing.T) {
 			}
 		}
 	}
+	// Every seat key names exactly its winner's userId and holdId.
+	for _, w := range winners {
+		hid := decode(t, w.rec)["holdId"].(string)
+		for _, s := range w.seats {
+			raw := it.rdb.Get(context.Background(), "hold:{"+it.show+"}:"+s).Val()
+			var v struct{ H, U string }
+			if err := json.Unmarshal([]byte(raw), &v); err != nil || v.H != hid || v.U != w.user {
+				t.Fatalf("seat %s value %q, want holdId %s user %s", s, raw, hid, w.user)
+			}
+		}
+	}
 	// Redis holds exactly the winners' seats; losers wrote nothing.
 	var wantHeld []string
 	for s := range winnerSeats {
@@ -410,7 +422,7 @@ func TestIdempotencyAgainstRealRedis(t *testing.T) {
 	if diff.Code != 422 || decode(t, diff)["code"] != "IDEMPOTENCY_KEY_REUSED" {
 		t.Fatalf("different body: %d %s", diff.Code, diff.Body)
 	}
-	ttl := it.rdb.PTTL(context.Background(), "idem:{"+it.show+"}:alice:same-key").Val()
+	ttl := it.rdb.PTTL(context.Background(), hold.IdemRedisKey(hold.IdemKey{ShowID: it.show, UserID: "alice", Key: "same-key"})).Val()
 	if ttl <= 0 || ttl > 30*time.Second {
 		t.Fatalf("idem TTL=%v, want within the hold TTL", ttl)
 	}
@@ -561,5 +573,53 @@ func TestEndToEndOverHTTPServer(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != 201 {
 		t.Fatalf("status %d", resp.StatusCode)
+	}
+}
+
+func TestOrphanedHoldIsRecoveredNotDuplicated(t *testing.T) {
+	it := newITest(t, 10, false)
+	ctx := context.Background()
+	// Cold-load the layout, then simulate "the Lua ran but the response was lost":
+	// alice's hold exists in Redis, but no idempotency record was ever written.
+	if err := it.store.EnsureLoaded(ctx, it.gate, it.show); err != nil {
+		t.Fatal(err)
+	}
+	gen, _ := it.gen.Current()
+	const orphan = "22222222-2222-4222-8222-222222222222"
+	r, err := it.gate.Hold(ctx, redisgate.HoldParams{ShowID: it.show, UserID: "alice", HoldID: orphan, SeatIDs: []string{"A1", "A2"},
+		ShowVersion: 3, Generation: gen, TTL: 5 * time.Minute, MaxSeats: 6, Now: time.Now()})
+	if err != nil || !r.OK {
+		t.Fatalf("direct hold: %+v %v", r, err)
+	}
+
+	// A different seat set is still a conflict with her active hold.
+	if rec := it.hold("alice", "k-other", []string{"A3"}, 3); rec.Code != 409 || decode(t, rec)["code"] != "ACTIVE_HOLD_EXISTS" {
+		t.Fatalf("different seats: %d %s", rec.Code, rec.Body)
+	}
+	// Another user is unaffected and never learns alice's holdId.
+	rec := it.hold("bob", "k-bob", []string{"A1", "A2"}, 3)
+	if rec.Code != 409 || decode(t, rec)["code"] != "SEAT_ALREADY_HELD" || strings.Contains(rec.Body.String(), orphan) {
+		t.Fatalf("bob: %d %s", rec.Code, rec.Body)
+	}
+	if rec := it.hold("bob", "k-bob2", []string{"A4"}, 3); rec.Code != 201 {
+		t.Fatalf("bob elsewhere: %d", rec.Code)
+	}
+
+	// The retry with the same seats gets the original hold back.
+	rec = it.hold("alice", "k-retry", []string{"A2", "A1"}, 3)
+	m := decode(t, rec)
+	f, _ := m["fencing"].(map[string]any)
+	if rec.Code != 201 || m["holdId"] != orphan || f["counter"] != float64(r.Counter) || f["generation"] != float64(gen) {
+		t.Fatalf("recovery: %d %s (counter %d)", rec.Code, rec.Body, r.Counter)
+	}
+	// ... and is idempotent from then on; no second hold was ever made.
+	if again := it.hold("alice", "k-retry", []string{"A2", "A1"}, 3); again.Body.String() != rec.Body.String() {
+		t.Fatalf("replay differs: %s", again.Body)
+	}
+	if kc := it.keyCounts(); kc["holdrec"] != 2 || kc["uhold"] != 2 || kc["hold"] != 3 {
+		t.Fatalf("keys %v (alice orphan + bob only)", kc)
+	}
+	if v, _ := it.rdb.Get(ctx, "ctr:{"+it.show+"}").Int(); v != 2 {
+		t.Fatalf("counter=%d", v)
 	}
 }

@@ -24,6 +24,7 @@ type fakeGate struct {
 	mu        sync.Mutex
 	holds     []redisgate.HoldParams
 	holdFn    func(p redisgate.HoldParams, call int) (redisgate.Result, error)
+	activeFn  func(show, user string) (redisgate.HoldInfo, bool, error)
 	renewFn   func(show, user, hold string) (redisgate.Result, error)
 	releaseFn func(show, user, hold string) (redisgate.Result, error)
 	calls     atomic.Int32
@@ -39,6 +40,13 @@ func (g *fakeGate) Hold(_ context.Context, p redisgate.HoldParams) (redisgate.Re
 		return g.holdFn(p, n)
 	}
 	return redisgate.Result{OK: true, Counter: int64(n)}, nil
+}
+
+func (g *fakeGate) ActiveHold(_ context.Context, show, user string) (redisgate.HoldInfo, bool, error) {
+	if g.activeFn != nil {
+		return g.activeFn(show, user)
+	}
+	return redisgate.HoldInfo{}, false, nil
 }
 
 func (g *fakeGate) Renew(_ context.Context, show, user, id string, _ int64, _ time.Duration) (redisgate.Result, error) {
@@ -58,13 +66,19 @@ func (g *fakeGate) Release(_ context.Context, show, user, id string, _ int64) (r
 }
 
 type fakeShows struct {
-	mu     sync.Mutex
-	states map[string]layout.ShowState
-	loads  int
-	loadFn func() error
+	stateCalls atomic.Int32
+	delay      time.Duration
+	mu         sync.Mutex
+	states     map[string]layout.ShowState
+	loads      int
+	loadFn     func() error
 }
 
 func (s *fakeShows) State(_ context.Context, id string) (layout.ShowState, error) {
+	s.stateCalls.Add(1)
+	if s.delay > 0 {
+		time.Sleep(s.delay)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st, ok := s.states[id]
@@ -809,5 +823,142 @@ func TestHealthAndReadiness(t *testing.T) {
 	rec := do(h, "GET", "/readyz", "", nil)
 	if rec.Code != 503 || do(h, "GET", "/healthz", "", nil).Code != 200 {
 		t.Fatalf("readyz=%d (healthz must stay 200)", rec.Code)
+	}
+}
+
+func TestRecoversOrphanedHoldAfterLostResponse(t *testing.T) {
+	exp := time.Now().Add(4 * time.Minute).UTC().Truncate(time.Millisecond)
+	info := redisgate.HoldInfo{HoldID: "11111111-1111-4111-8111-111111111111", SeatIDs: []string{"A2", "A1"}, ShowVersion: 3,
+		Generation: 7, Counter: 42, State: "HELD", ExpiresAt: exp}
+	tests := []struct {
+		name   string
+		gate   func(*fakeGate)
+		seats  []string
+		want   int
+		code   string
+		wantID string
+	}{
+		{"active hold, same seats in another order", func(g *fakeGate) {
+			g.holdFn = func(redisgate.HoldParams, int) (redisgate.Result, error) {
+				return redisgate.Result{Err: "ACTIVE_HOLD_EXISTS"}, nil
+			}
+		}, []string{"A1", "A2"}, 201, "", info.HoldID},
+		{"ambiguous redis error on the hold call", func(g *fakeGate) {
+			g.holdFn = func(redisgate.HoldParams, int) (redisgate.Result, error) {
+				return redisgate.Result{}, context.DeadlineExceeded
+			}
+		}, []string{"A1", "A2"}, 201, "", info.HoldID},
+		{"different seat set stays 409", func(g *fakeGate) {
+			g.holdFn = func(redisgate.HoldParams, int) (redisgate.Result, error) {
+				return redisgate.Result{Err: "ACTIVE_HOLD_EXISTS"}, nil
+			}
+		}, []string{"A1", "A3"}, 409, "ACTIVE_HOLD_EXISTS", ""},
+		{"subset stays 409", func(g *fakeGate) {
+			g.holdFn = func(redisgate.HoldParams, int) (redisgate.Result, error) {
+				return redisgate.Result{Err: "ACTIVE_HOLD_EXISTS"}, nil
+			}
+		}, []string{"A1"}, 409, "ACTIVE_HOLD_EXISTS", ""},
+		{"redis really down stays 503", func(g *fakeGate) {
+			g.holdFn = func(redisgate.HoldParams, int) (redisgate.Result, error) {
+				return redisgate.Result{}, errors.New("down")
+			}
+			g.activeFn = func(string, string) (redisgate.HoldInfo, bool, error) {
+				return redisgate.HoldInfo{}, false, errors.New("down")
+			}
+		}, []string{"A1", "A2"}, 503, "REDIS_UNAVAILABLE", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hs := newHarness(t)
+			hs.gate.activeFn = func(string, string) (redisgate.HoldInfo, bool, error) { return info, true, nil }
+			tt.gate(hs.gate)
+			rec := hs.post("show1", "u1", map[string]any{"seatIds": tt.seats, "showVersion": 3})
+			if rec.Code != tt.want {
+				t.Fatalf("code=%d body=%s", rec.Code, rec.Body)
+			}
+			if tt.want == 201 {
+				m := decode(t, rec)
+				f := m["fencing"].(map[string]any)
+				if m["holdId"] != tt.wantID || f["counter"] != float64(42) || f["generation"] != float64(7) ||
+					m["expiresAt"] != exp.Format(time.RFC3339Nano) {
+					t.Fatalf("not the original hold: %v", m)
+				}
+				// The idempotency record is finished: a replay does not touch Redis again.
+				before := hs.gate.calls.Load()
+				if again := hs.post("show1", "u1", map[string]any{"seatIds": tt.seats, "showVersion": 3}); again.Body.String() != rec.Body.String() || hs.gate.calls.Load() != before {
+					t.Fatalf("replay differs or hit Redis")
+				}
+			} else if decode(t, rec)["code"] != tt.code {
+				t.Fatalf("body %s", rec.Body)
+			}
+		})
+	}
+	t.Run("stale or foreign records are not recovered", func(t *testing.T) {
+		for name, mod := range map[string]func(*redisgate.HoldInfo){
+			"other showVersion": func(i *redisgate.HoldInfo) { i.ShowVersion = 2 },
+			"reserving":         func(i *redisgate.HoldInfo) { i.State = "RESERVING" },
+			"expired":           func(i *redisgate.HoldInfo) { i.ExpiresAt = time.Now().Add(-time.Second) },
+		} {
+			hs := newHarness(t)
+			i := info
+			mod(&i)
+			hs.gate.activeFn = func(string, string) (redisgate.HoldInfo, bool, error) { return i, true, nil }
+			hs.gate.holdFn = func(redisgate.HoldParams, int) (redisgate.Result, error) {
+				return redisgate.Result{Err: "ACTIVE_HOLD_EXISTS"}, nil
+			}
+			if rec := hs.post("show1", "u1", map[string]any{"seatIds": []string{"A1", "A2"}, "showVersion": 3}); rec.Code != 409 {
+				t.Fatalf("%s: code=%d", name, rec.Code)
+			}
+		}
+	})
+}
+
+func TestShowStateLookupsAreCoalescedButAccurate(t *testing.T) {
+	hs := newHarness(t)
+	hs.shows.delay = 30 * time.Millisecond
+	const n = 60
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	codes := make([]int, n)
+	for i := 0; i < n; i++ {
+		user := "u" + strings.Repeat("x", i%3) + string(rune('A'+i%26)) + string(rune('a'+i/26))
+		tok := hs.env.token(t, user)
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			codes[i] = do(hs.h, "POST", path("show1"), tok, validBody(), hdr("Idempotency-Key", "k")).Code
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	for i, c := range codes {
+		if c != 201 {
+			t.Fatalf("request %d: %d", i, c)
+		}
+	}
+	if calls := hs.shows.stateCalls.Load(); calls >= n/2 {
+		t.Fatalf("%d concurrent holds caused %d State queries, want far fewer", n, calls)
+	}
+	// No TTL cache: a bump is visible to the very next request.
+	hs.shows.mu.Lock()
+	hs.shows.states["show1"] = layout.ShowState{ShowID: "show1", ShowVersion: 4, Status: layout.StatusOpen}
+	hs.shows.mu.Unlock()
+	if rec := hs.post("show1", "late", validBody()); rec.Code != 409 || decode(t, rec)["code"] != "SHOW_VERSION_MISMATCH" {
+		t.Fatalf("bump not visible: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestIdemKeyHasNoUserKeyCollision(t *testing.T) {
+	a := hold.IdemRedisKey(hold.IdemKey{ShowID: "S", UserID: "a", Key: "b:c"})
+	b := hold.IdemRedisKey(hold.IdemKey{ShowID: "S", UserID: "a:b", Key: "c"})
+	if a == b {
+		t.Fatalf("collision: %s", a)
+	}
+	if !strings.HasPrefix(a, "idem:{S}:") || !strings.HasPrefix(b, "idem:{S}:") {
+		t.Fatalf("keys must stay hash-tagged by show: %s %s", a, b)
+	}
+	if strings.Contains(a, "{S}:a:") {
+		t.Fatal("raw user id must not appear in the key")
 	}
 }
