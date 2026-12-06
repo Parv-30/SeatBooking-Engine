@@ -15,22 +15,26 @@ permissions:
 jobs:
   go:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [libs/events, libs/platform]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: libs/events/go.mod
-          cache-dependency-path: libs/events/go.sum
+          go-version-file: ${{ matrix.module }}/go.mod
+          cache-dependency-path: ${{ matrix.module }}/go.sum
       - name: lint
-        working-directory: libs/events
+        working-directory: ${{ matrix.module }}
         run: |
           go vet ./...
           test -z "$(gofmt -l .)"
       - name: test (race)
-        working-directory: libs/events
+        working-directory: ${{ matrix.module }}
         run: go test -race ./...
       - name: govulncheck
-        working-directory: libs/events
+        working-directory: ${{ matrix.module }}
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
   java:
