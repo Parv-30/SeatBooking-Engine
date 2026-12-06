@@ -30,3 +30,4 @@ logs: ## follow logs (use SVC=name for one service)
 
 smoke: ## run infrastructure checks against the running stack
 > bash tools/checks/postgres.sh
+> bash tools/checks/redis.sh
