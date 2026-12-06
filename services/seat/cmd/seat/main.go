@@ -87,12 +87,18 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	go func() { defer wg.Done(); gen.Run(ctx) }()
 
 	recovery := reserve.NewRecovery(pool, gate, gen, log)
+	recovery.HardCap = cfg.ReserveHardCap // payment-unknown reservations keep their Redis marker that long
 	reserveSvc, err := reserve.NewService(reserve.Config{HardCap: cfg.ReserveHardCap, ReservingTTL: cfg.ReservingTTL}, reserve.Deps{
 		Pool: pool, Gate: gate, Gen: gen, Outbox: outbox.New(), Rebuilder: recovery, Log: log,
 	})
 	if err != nil {
 		return err
 	}
+
+	// Expiry sweeper and post-confirm Redis repair; any number of replicas may run it.
+	sweeper := reserve.NewSweeper(reserveSvc, reserve.SweeperConfig{Interval: cfg.SweepInterval})
+	wg.Add(1)
+	go func() { defer wg.Done(); sweeper.Run(ctx) }()
 
 	svc := hold.NewService(hold.Config{
 		MaxSeats: cfg.MaxSeats, HoldTTL: cfg.HoldTTL, ConcurrencyPerShow: cfg.HoldConcurrencyPerShow,
