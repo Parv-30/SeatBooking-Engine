@@ -17,6 +17,7 @@ if ! git cat-file -e "${BASE_REF}:${SCHEMA_PATH}" 2>/dev/null; then
 fi
 
 # Relative paths on purpose: avoids Git Bash -> Windows path translation problems.
+trap 'rm -rf .tmp/schema-base' EXIT
 rm -rf .tmp/schema-base
 mkdir -p .tmp/schema-base
 git archive "$BASE_REF" "$SCHEMA_PATH" | tar -x -C .tmp/schema-base
