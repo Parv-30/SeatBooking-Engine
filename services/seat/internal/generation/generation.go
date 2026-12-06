@@ -2,13 +2,14 @@
 // RFC 0001 section 4).
 //
 // The durable generation lives in the single-row Postgres table
-// redis_generation together with the Redis run_id it belongs to. Whenever the
-// observed run_id differs from the stored one (restart, restored snapshot,
-// failover) the generation is bumped in one transaction under an advisory
-// lock, and only after that commit is sf:gen set in Redis. Until then holds
-// fail closed: Current() reports ok=false whenever recovery is in progress,
-// Redis or Postgres cannot be reached, or sf:gen in Redis does not equal the
-// generation this manager believes in (invariant 5).
+// redis_generation together with the Redis run_id it belongs to. Whenever
+// continuity of the Redis data cannot be proven (run_id changed, sf:gen
+// missing, unparsable or ahead of the database) the generation is bumped in one
+// transaction under an advisory lock, and only after that commit is sf:gen set
+// in Redis. As soon as a mismatch is seen sf:gen is deleted and this manager
+// goes not-ready, so holds fail closed on every replica at once. Current()
+// reports ok=false whenever recovery is in progress, Redis or Postgres cannot be
+// reached, or the last full verification is older than 3*Interval (invariant 5).
 //
 // Logging uses log/slog (the module does not import libs/platform/logx yet).
 package generation
@@ -27,14 +28,16 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
-
-	"seatflow/services/seat/internal/redisgate"
 )
 
 // lockKey is the fixed advisory-lock key serialising generation changes.
 const lockKey int64 = 0x5EA7F10A
 
-const genKey = "sf:gen"
+const (
+	genKey       = "sf:gen"
+	warnInterval = 30 * time.Second
+	staleFactor  = 3
+)
 
 //go:embed scripts/set_gen.lua
 var setGenSrc string
@@ -65,37 +68,44 @@ func (c Config) withDefaults() Config {
 type Manager struct {
 	pool *pgxpool.Pool
 	rdb  *redis.Client
-	gate *redisgate.Gate
 	log  *slog.Logger
 	cfg  Config
 
 	// RunIDFunc reports the Redis run_id; defaults to parsing INFO server.
 	// Set before Run/Check; tests inject changing values.
 	RunIDFunc func(ctx context.Context) (string, error)
+	// Now is the clock (injectable for tests).
+	Now func() time.Time
 
 	checkMu sync.Mutex // serialises Check on one instance
 
-	mu  sync.RWMutex
-	gen int64
-	ok  bool
+	mu           sync.RWMutex
+	gen          int64
+	ok           bool
+	lastVerified time.Time
+	lastWarn     map[string]time.Time
 }
 
 // New builds a Manager. It is not ready until the first successful Check.
-func New(pool *pgxpool.Pool, rdb *redis.Client, gate *redisgate.Gate, log *slog.Logger, cfg Config) *Manager {
+func New(pool *pgxpool.Pool, rdb *redis.Client, log *slog.Logger, cfg Config) *Manager {
 	if log == nil {
 		log = slog.Default()
 	}
-	m := &Manager{pool: pool, rdb: rdb, gate: gate, log: log, cfg: cfg.withDefaults()}
+	m := &Manager{pool: pool, rdb: rdb, log: log, cfg: cfg.withDefaults(), Now: time.Now, lastWarn: map[string]time.Time{}}
 	m.RunIDFunc = m.infoRunID
 	return m
 }
 
 // Current returns the generation to fence with. ok is false while recovery is
-// in progress or Redis/Postgres cannot be verified; callers answer 503.
+// in progress, Redis/Postgres cannot be verified, or the last successful
+// verification is older than 3*Interval (covers a hung or dead Run loop).
 func (m *Manager) Current() (int64, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.gen, m.ok
+	if !m.ok || m.Now().Sub(m.lastVerified) > staleFactor*m.cfg.Interval {
+		return m.gen, false
+	}
+	return m.gen, true
 }
 
 // Ready is the readiness-probe view of Current.
@@ -106,14 +116,36 @@ func (m *Manager) Ready() bool {
 
 func (m *Manager) setReady(gen int64) {
 	m.mu.Lock()
-	m.gen, m.ok = gen, true
+	was := m.ok
+	m.gen, m.ok, m.lastVerified = gen, true, m.Now()
 	m.mu.Unlock()
+	if !was {
+		m.log.Info("generation manager ready", "generation", gen, "reason", "verified")
+	}
 }
 
-func (m *Manager) setNotReady() {
+func (m *Manager) setNotReady(reason string) {
 	m.mu.Lock()
+	was := m.ok
 	m.ok = false
 	m.mu.Unlock()
+	if was {
+		m.log.Info("generation manager not ready", "reason", reason)
+	}
+}
+
+// warnLimited logs a failed check at most once per warnInterval per error text.
+func (m *Manager) warnLimited(err error) {
+	key, now := err.Error(), m.Now()
+	m.mu.Lock()
+	last, seen := m.lastWarn[key]
+	if seen && now.Sub(last) < warnInterval {
+		m.mu.Unlock()
+		return
+	}
+	m.lastWarn[key] = now
+	m.mu.Unlock()
+	m.log.Warn("generation check failed; holds fail closed", "err", key)
 }
 
 // Run performs the start-up check, then re-checks every Interval until ctx ends.
@@ -122,11 +154,11 @@ func (m *Manager) Run(ctx context.Context) {
 	defer tick.Stop()
 	for {
 		if err := m.Check(ctx); err != nil && ctx.Err() == nil {
-			m.log.Warn("generation check failed; holds fail closed", "err", err)
+			m.warnLimited(err)
 		}
 		select {
 		case <-ctx.Done():
-			m.setNotReady()
+			m.setNotReady("stopped")
 			return
 		case <-tick.C:
 		}
@@ -142,10 +174,18 @@ type state int
 
 const (
 	stMatch   state = iota // sf:gen equals the DB generation
-	stMissing              // key vanished
-	stOlder                // lower than the DB generation (set not yet done, or stale)
-	stForeign              // higher than the DB or unparsable: do not trust, bump past it
+	stMissing              // key absent
+	stOlder                // lower than the DB generation (publish pending or stale)
+	stForeign              // higher than the DB generation
+	stBad                  // unparsable
 )
+
+type observation struct {
+	row     row
+	created bool // row created by this very Check (first start)
+	st      state
+	val     int64
+}
 
 // Check verifies, and if needed repairs, the generation. On any error the
 // manager is left not-ready (fail closed).
@@ -154,7 +194,7 @@ func (m *Manager) Check(ctx context.Context) (err error) {
 	defer m.checkMu.Unlock()
 	defer func() {
 		if err != nil {
-			m.setNotReady()
+			m.setNotReady(err.Error())
 		}
 	}()
 
@@ -162,24 +202,31 @@ func (m *Manager) Check(ctx context.Context) (err error) {
 	if err != nil {
 		return fmt.Errorf("redis run_id: %w", err)
 	}
-	r, err := m.readOrCreate(ctx, runID)
+	r, created, err := m.readOrCreate(ctx, runID)
 	if err != nil {
 		return err
 	}
-	if r.runID == runID {
-		st, _, err := m.redisState(ctx, r.gen)
+	st, v, err := m.redisState(ctx, r.gen)
+	if err != nil {
+		return err
+	}
+	if r.runID == runID && st == stMatch {
+		m.setReady(r.gen)
+		return nil
+	}
+	// Fail closed everywhere first: not ready here, and sf:gen removed so every
+	// replica's holds get STALE_GENERATION before the bump transaction starts.
+	// Only a pending publish of the same generation (older value) keeps the key.
+	m.setNotReady("recovering")
+	if st != stMissing && !(r.runID == runID && st == stOlder) {
+		c, cancel := m.opCtx(ctx)
+		err := m.rdb.Del(c, genKey).Err()
+		cancel()
 		if err != nil {
-			return err
-		}
-		if st == stMatch {
-			m.setReady(r.gen)
-			return nil
+			return fmt.Errorf("redis del %s: %w", genKey, err)
 		}
 	}
-	// New run_id, or sf:gen missing/older/foreign: repair under the lock. Not
-	// ready until both the commit and the Redis SET have succeeded.
-	m.setNotReady()
-	return m.repair(ctx, runID)
+	return m.repair(ctx, runID, observation{row: r, created: created, st: st, val: v})
 }
 
 func (m *Manager) opCtx(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -205,8 +252,7 @@ func (m *Manager) runID(ctx context.Context) (string, error) {
 	return m.RunIDFunc(c)
 }
 
-// redisState compares sf:gen with dbGen. It returns the raw numeric value of
-// sf:gen when parsable (0 otherwise).
+// redisState compares sf:gen with dbGen and returns its numeric value.
 func (m *Manager) redisState(ctx context.Context, dbGen int64) (state, int64, error) {
 	c, cancel := m.opCtx(ctx)
 	defer cancel()
@@ -220,7 +266,7 @@ func (m *Manager) redisState(ctx context.Context, dbGen int64) (state, int64, er
 	v, perr := strconv.ParseInt(s, 10, 64)
 	switch {
 	case perr != nil:
-		return stForeign, 0, nil
+		return stBad, 0, nil
 	case v == dbGen:
 		return stMatch, v, nil
 	case v < dbGen:
@@ -237,95 +283,148 @@ func scanRow(r pgx.Row) (row, error) {
 }
 
 // readOrCreate reads the single row, creating generation 1 when absent.
-func (m *Manager) readOrCreate(ctx context.Context, runID string) (row, error) {
+func (m *Manager) readOrCreate(ctx context.Context, runID string) (row, bool, error) {
 	c, cancel := m.opCtx(ctx)
 	defer cancel()
 	const sel = `SELECT generation, run_id FROM redis_generation WHERE id`
 	r, err := scanRow(m.pool.QueryRow(c, sel))
+	created := false
 	if errors.Is(err, pgx.ErrNoRows) {
-		if _, err = m.pool.Exec(c, `INSERT INTO redis_generation (generation, run_id) VALUES (1, $1) ON CONFLICT (id) DO NOTHING`, runID); err != nil {
-			return row{}, fmt.Errorf("create generation row: %w", err)
+		tag, err2 := m.pool.Exec(c, `INSERT INTO redis_generation (generation, run_id) VALUES (1, $1) ON CONFLICT (id) DO NOTHING`, runID)
+		if err2 != nil {
+			return row{}, false, fmt.Errorf("create generation row: %w", err2)
 		}
+		created = tag.RowsAffected() == 1
 		r, err = scanRow(m.pool.QueryRow(c, sel))
 	}
 	if err != nil {
-		return row{}, fmt.Errorf("read generation row: %w", err)
+		return row{}, false, fmt.Errorf("read generation row: %w", err)
 	}
-	return r, nil
+	return r, created, nil
 }
 
-// repair runs the slow path. Locking choice: a transaction-level advisory lock
-// (pg_advisory_xact_lock) inside the bump transaction. It is released by
-// commit/rollback, so a crashed or cancelled replica can never leave the lock
-// held (a session lock on a pooled connection could leak), and lock_timeout
-// bounds the wait. The Redis publish happens after commit, outside the lock;
-// it is a monotonic script, so a slower replica cannot lower sf:gen after a
-// later bump has published.
-func (m *Manager) repair(ctx context.Context, runID string) error {
-	gen, bumped, err := m.bump(ctx, runID)
+// lock takes the advisory lock as a SESSION lock on a dedicated connection and
+// holds it until after the Redis publish, so a replica that deleted sf:gen or
+// observed a half-finished bump can never trigger a second bump for the same
+// event. try-lock with retries bounds the wait (LockTimeout) and honours ctx.
+// release drops the connection if the unlock fails, which frees the lock.
+func (m *Manager) lock(ctx context.Context) (release func(), err error) {
+	conn, err := m.pool.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("acquire conn: %w", err)
+	}
+	deadline := time.Now().Add(m.cfg.LockTimeout)
+	for {
+		var got bool
+		c, cancel := m.opCtx(ctx)
+		err := conn.QueryRow(c, `SELECT pg_try_advisory_lock($1)`, lockKey).Scan(&got)
+		cancel()
+		if err != nil {
+			conn.Release()
+			return nil, fmt.Errorf("advisory lock: %w", err)
+		}
+		if got {
+			break
+		}
+		if time.Now().After(deadline) {
+			conn.Release()
+			return nil, errors.New("advisory lock: timed out (another replica is recovering)")
+		}
+		select {
+		case <-ctx.Done():
+			conn.Release()
+			return nil, ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	return func() {
+		c, cancel := context.WithTimeout(context.Background(), m.cfg.OpTimeout)
+		defer cancel()
+		var ok bool
+		if err := conn.QueryRow(c, `SELECT pg_advisory_unlock($1)`, lockKey).Scan(&ok); err != nil || !ok {
+			_ = conn.Hijack().Close(c) // closing the session releases the lock
+			return
+		}
+		conn.Release()
+	}, nil
+}
+
+// repair runs the slow path under the advisory lock. A replica that lost the
+// race re-reads the row under the lock and adopts the new value without
+// bumping. The Redis publish happens after the commit but before the lock is
+// released, via a monotonic script, so it can never lower sf:gen.
+func (m *Manager) repair(ctx context.Context, runID string, obs observation) error {
+	release, err := m.lock(ctx)
 	if err != nil {
 		return err
 	}
-	c, cancel := m.opCtx(ctx)
-	defer cancel()
-	got, err := setGen.Run(c, m.rdb, []string{genKey}, strconv.FormatInt(gen, 10)).Text()
+	defer release()
+
+	// Re-read everything under the lock.
+	st, v, err := m.redisState(ctx, obs.row.gen)
 	if err != nil {
-		return fmt.Errorf("publish %s=%d: %w", genKey, gen, err)
+		return err
 	}
-	if got != strconv.FormatInt(gen, 10) {
-		return fmt.Errorf("generation %d superseded by %s; re-checking", gen, got)
-	}
-	m.setReady(gen)
-	if bumped {
-		m.log.Info("redis generation bumped", "generation", gen, "runId", runID)
-	}
-	return nil
-}
-
-// bump re-reads the row under the lock and, in one transaction, bumps the
-// generation only when still needed. A replica that lost the race finds the
-// new run_id already stored and adopts it without bumping.
-func (m *Manager) bump(ctx context.Context, runID string) (gen int64, bumped bool, err error) {
-	// Peek at sf:gen first so a "foreign" (higher) value is bumped past.
-	var floor int64
-	if r, err := m.readOrCreate(ctx, runID); err == nil {
-		if st, v, err := m.redisState(ctx, r.gen); err != nil {
-			return 0, false, err
-		} else if st == stForeign {
-			floor = v
-		}
-	} else {
-		return 0, false, err
-	}
-
-	c, cancel := context.WithTimeout(ctx, m.cfg.LockTimeout+m.cfg.OpTimeout)
+	c, cancel := context.WithTimeout(ctx, 2*m.cfg.OpTimeout)
 	defer cancel()
 	tx, err := m.pool.Begin(c)
 	if err != nil {
-		return 0, false, fmt.Errorf("begin: %w", err)
+		return fmt.Errorf("begin: %w", err)
 	}
 	defer tx.Rollback(context.Background()) //nolint:errcheck
-	if _, err = tx.Exec(c, `SELECT set_config('lock_timeout', $1, true)`, strconv.FormatInt(m.cfg.LockTimeout.Milliseconds(), 10)+"ms"); err != nil {
-		return 0, false, fmt.Errorf("set lock_timeout: %w", err)
-	}
-	if _, err = tx.Exec(c, `SELECT pg_advisory_xact_lock($1)`, lockKey); err != nil {
-		return 0, false, fmt.Errorf("advisory lock: %w", err)
-	}
 	cur, err := scanRow(tx.QueryRow(c, `SELECT generation, run_id FROM redis_generation WHERE id FOR UPDATE`))
 	if err != nil {
-		return 0, false, fmt.Errorf("re-read generation row: %w", err)
+		return fmt.Errorf("re-read generation row: %w", err)
 	}
-	gen = cur.gen
-	// Needs a bump when the run_id moved on, or sf:gen is ahead of the DB.
-	if cur.runID != runID || floor > cur.gen {
-		next := max(cur.gen, floor) + 1
-		if _, err = tx.Exec(c, `UPDATE redis_generation SET generation = $1, run_id = $2, updated_at = now() WHERE id`, next, runID); err != nil {
-			return 0, false, fmt.Errorf("bump generation: %w", err)
+	// redisState compared against the pre-lock generation; redo against cur.
+	if cur.gen != obs.row.gen {
+		if st, v, err = m.redisState(ctx, cur.gen); err != nil {
+			return err
 		}
-		gen, bumped = next, true
+	}
+
+	bump := false
+	reason := ""
+	var floor int64
+	switch {
+	case cur.runID != runID:
+		bump, reason = true, "run_id changed"
+	case cur.gen != obs.row.gen:
+		// Another replica already repaired it: adopt, never bump twice.
+	case st == stMatch, st == stOlder:
+		// Complete a pending publish of the same generation.
+	case st == stForeign || obs.st == stForeign: // obs.st: we already deleted the foreign value
+		bump, reason, floor = true, "sf:gen ahead of database", max(v, obs.val)
+	case obs.created:
+		// First start: no earlier generation exists, publish generation 1.
+	default: // missing or unparsable with unchanged run_id
+		bump, reason = true, "sf:gen missing or unreadable, continuity unproven"
+	}
+	gen := cur.gen
+	if bump {
+		gen = max(cur.gen, floor) + 1
+		if _, err = tx.Exec(c, `UPDATE redis_generation SET generation = $1, run_id = $2, updated_at = now() WHERE id`, gen, runID); err != nil {
+			return fmt.Errorf("bump generation: %w", err)
+		}
 	}
 	if err = tx.Commit(c); err != nil {
-		return 0, false, fmt.Errorf("commit: %w", err)
+		return fmt.Errorf("commit: %w", err)
 	}
-	return gen, bumped, nil
+
+	if st != stMatch || bump {
+		pc, pcancel := m.opCtx(ctx)
+		got, err := setGen.Run(pc, m.rdb, []string{genKey}, strconv.FormatInt(gen, 10)).Text()
+		pcancel()
+		if err != nil {
+			return fmt.Errorf("publish %s=%d: %w", genKey, gen, err)
+		}
+		if got != strconv.FormatInt(gen, 10) {
+			return fmt.Errorf("generation %d superseded by %s; re-checking", gen, got)
+		}
+	}
+	m.setReady(gen)
+	if bump {
+		m.log.Info("redis generation bumped", "generation", gen, "previousGeneration", cur.gen, "runId", runID, "reason", reason)
+	}
+	return nil
 }

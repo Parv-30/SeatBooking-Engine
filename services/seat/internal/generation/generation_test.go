@@ -4,9 +4,11 @@ package generation
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -39,7 +41,7 @@ func setup(t *testing.T) *fixture {
 }
 
 func (f *fixture) mgr() *Manager {
-	m := New(f.pool, f.rdb, f.gate, quiet, Config{LockTimeout: 400 * time.Millisecond, OpTimeout: 2 * time.Second})
+	m := New(f.pool, f.rdb, quiet, Config{LockTimeout: 400 * time.Millisecond, OpTimeout: 2 * time.Second})
 	m.RunIDFunc = func(context.Context) (string, error) { return f.runID.Load().(string), nil }
 	return m
 }
@@ -115,13 +117,12 @@ func TestRedisRestartBumpsExactlyOnceAcrossReplicas(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	// A loser may transiently see a supersede race; a second Check must settle.
+	// Losers may see a transient error; one more Check each must settle them
+	// at the new generation with ok=true.
 	for i, m := range ms {
-		if errs[i] != nil {
-			mustCheck(t, m)
-		}
+		mustCheck(t, m)
 		if g, ok := m.Current(); !ok || g != 2 {
-			t.Fatalf("manager %d Current = %d,%v err=%v", i, g, ok, errs[i])
+			t.Fatalf("manager %d Current = %d,%v firstErr=%v", i, g, ok, errs[i])
 		}
 	}
 	if g, r := f.dbGen(t); g != 2 || r != "run-B" {
@@ -219,7 +220,7 @@ func TestRedisUnreachableFailsClosed(t *testing.T) {
 
 	bad := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", DialTimeout: 200 * time.Millisecond, MaxRetries: -1})
 	defer bad.Close()
-	m2 := New(f.pool, bad, redisgate.New(bad), quiet, Config{OpTimeout: 500 * time.Millisecond})
+	m2 := New(f.pool, bad, quiet, Config{OpTimeout: 500 * time.Millisecond})
 	if err := m2.Check(context.Background()); err == nil {
 		t.Fatal("Check succeeded against unreachable Redis")
 	}
@@ -251,22 +252,162 @@ func TestPostgresErrorFailsClosed(t *testing.T) {
 	}
 }
 
-func TestGenKeyDeletedIsRestoredWithoutBump(t *testing.T) {
+// A vanished sf:gen with an unchanged run_id cannot prove Redis continuity
+// (RFC: bump whenever continuity cannot be proven), so it bumps. Only the very
+// first start (row created in this Check) publishes generation 1 without a bump.
+func TestGenKeyDeletedBumps(t *testing.T) {
 	f := setup(t)
 	m := f.mgr()
 	mustCheck(t, m)
 	f.rdb.Del(context.Background(), genKey)
-	mustCheck(t, m) // same run_id: only the key vanished
-	if g, ok := m.Current(); !ok || g != 1 {
+	mustCheck(t, m)
+	if g, ok := m.Current(); !ok || g != 2 {
 		t.Fatalf("Current = %d,%v", g, ok)
 	}
-	if g, _ := f.dbGen(t); g != 1 {
-		t.Fatalf("needless bump: %d", g)
+	if g, _ := f.dbGen(t); g != 2 {
+		t.Fatalf("generation = %d", g)
 	}
-	if got := f.redisGen(t); got != "1" {
+	if got := f.redisGen(t); got != "2" {
 		t.Fatalf("sf:gen = %q", got)
 	}
 }
+
+// Snapshot-style restart: sf:gen survives (restored data) but run_id changes.
+func TestSnapshotRestartKeepingGenKeyBumpsOnce(t *testing.T) {
+	f := setup(t)
+	mustCheck(t, f.mgr())
+	f.runID.Store("run-B") // sf:gen still "1"
+	ms := []*Manager{f.mgr(), f.mgr(), f.mgr()}
+	var wg sync.WaitGroup
+	for _, m := range ms {
+		wg.Add(1)
+		go func() { defer wg.Done(); _ = m.Check(context.Background()) }()
+	}
+	wg.Wait()
+	for i, m := range ms {
+		mustCheck(t, m)
+		if g, ok := m.Current(); !ok || g != 2 {
+			t.Fatalf("manager %d = %d,%v", i, g, ok)
+		}
+	}
+	if g, r := f.dbGen(t); g != 2 || r != "run-B" {
+		t.Fatalf("row = %d,%s", g, r)
+	}
+}
+
+// While the bump is blocked, sf:gen is already deleted so every replica's holds fail closed.
+func TestGenKeyDeletedBeforeBumpTransaction(t *testing.T) {
+	f := setup(t)
+	m := f.mgr()
+	mustCheck(t, m)
+	old, _ := m.Current()
+	ctx := context.Background()
+	show := redistest.ShowID(t, f.rdb)
+	if err := f.gate.LoadLayout(ctx, show, []string{"A1"}); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := f.pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, lockKey); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Exec(ctx, `SELECT pg_advisory_unlock($1)`, lockKey) //nolint:errcheck
+
+	f.runID.Store("run-B")
+	if err := m.Check(ctx); err == nil {
+		t.Fatal("Check succeeded while blocked")
+	}
+	if got := f.redisGen(t); got != "" {
+		t.Fatalf("sf:gen = %q, want deleted before the bump", got)
+	}
+	r, err := f.gate.Hold(ctx, redisgate.HoldParams{ShowID: show, UserID: "u", HoldID: "h", SeatIDs: []string{"A1"},
+		ShowVersion: 1, Generation: old, TTL: time.Minute, MaxSeats: 6, Now: time.Now()})
+	if err != nil || r.OK || r.Err != "STALE_GENERATION" {
+		t.Fatalf("hold = %+v, %v", r, err)
+	}
+}
+
+func TestContextCancelMidCheckFailsClosed(t *testing.T) {
+	f := setup(t)
+	m := f.mgr()
+	mustCheck(t, m)
+	ctx := context.Background()
+	conn, err := f.pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, lockKey); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Exec(ctx, `SELECT pg_advisory_unlock($1)`, lockKey) //nolint:errcheck
+	f.runID.Store("run-B")
+	cctx, cancel := context.WithCancel(ctx)
+	go func() { time.Sleep(100 * time.Millisecond); cancel() }()
+	m.cfg.LockTimeout = 10 * time.Second
+	if err := m.Check(cctx); err == nil {
+		t.Fatal("expected error")
+	}
+	if _, ok := m.Current(); ok {
+		t.Fatal("ok after cancelled check")
+	}
+}
+
+func TestStalenessGuardUsesInjectedClock(t *testing.T) {
+	f := setup(t)
+	m := f.mgr()
+	m.cfg.Interval = time.Second
+	now := time.Now()
+	m.Now = func() time.Time { return now }
+	mustCheck(t, m)
+	if _, ok := m.Current(); !ok {
+		t.Fatal("not ok after check")
+	}
+	now = now.Add(3 * time.Second)
+	if _, ok := m.Current(); !ok {
+		t.Fatal("ok expected at exactly 3*Interval")
+	}
+	now = now.Add(time.Millisecond)
+	if _, ok := m.Current(); ok {
+		t.Fatal("stale verification still ok")
+	}
+	mustCheck(t, m)
+	if _, ok := m.Current(); !ok {
+		t.Fatal("not ok after re-verify")
+	}
+}
+
+func TestFailedCheckWarnIsRateLimited(t *testing.T) {
+	f := setup(t)
+	var buf lockedBuf
+	m := New(f.pool, f.rdb, slog.New(slog.NewJSONHandler(&buf, nil)), Config{})
+	now := time.Now()
+	m.Now = func() time.Time { return now }
+	e := errors.New("boom")
+	m.warnLimited(e)
+	m.warnLimited(e)
+	now = now.Add(31 * time.Second)
+	m.warnLimited(e)
+	m.warnLimited(errors.New("other"))
+	if n := strings.Count(buf.String(), "generation check failed"); n != 3 {
+		t.Fatalf("warns = %d, want 3", n)
+	}
+}
+
+type lockedBuf struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+func (l *lockedBuf) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
 
 func TestMismatchedGenKeyDetectedWithinOneCheck(t *testing.T) {
 	f := setup(t)
@@ -291,8 +432,8 @@ func TestMismatchedGenKeyDetectedWithinOneCheck(t *testing.T) {
 	}
 	f.rdb.Set(context.Background(), genKey, "garbage", 0)
 	mustCheck(t, m)
-	// Unparsable value cannot belong to any hold: overwritten in place, no bump.
-	if got := f.redisGen(t); got != strconv.Itoa(8) {
+	// Unparsable value: continuity unproven, bump.
+	if got := f.redisGen(t); got != strconv.Itoa(9) {
 		t.Fatalf("sf:gen after garbage = %q", got)
 	}
 }
@@ -311,9 +452,9 @@ func TestRunStopsOnCancel(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	// Key vanishes: the ticker restores it.
+	// Key vanishes: the ticker bumps and republishes.
 	f.rdb.Del(context.Background(), genKey)
-	for f.redisGen(t) != "1" {
+	for f.redisGen(t) != "2" {
 		if time.Now().After(deadline) {
 			t.Fatal("key not restored by Run")
 		}
