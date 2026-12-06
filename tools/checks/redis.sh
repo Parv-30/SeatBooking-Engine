@@ -16,6 +16,9 @@ assert_eq "AOF persistence enabled" "yes" "$(rcli config get appendonly | tail -
 assert_eq "AOF fsync every second" "everysec" "$(rcli config get appendfsync | tail -1)"
 assert_eq "no key eviction (holds must never be evicted)" "noeviction" "$(rcli config get maxmemory-policy | tail -1)"
 
+assert_fails "compose refuses to start Redis without REDIS_PASSWORD" \
+  env REDIS_PASSWORD= docker compose -f "$COMPOSE_FILE" --profile core config -q
+
 rcli set smoke:key value >/dev/null
 assert_eq "SET/GET round trip" "value" "$(rcli get smoke:key)"
 rcli del smoke:key >/dev/null
