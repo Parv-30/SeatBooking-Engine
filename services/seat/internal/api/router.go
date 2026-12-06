@@ -10,6 +10,7 @@ import (
 	"seatflow/libs/platform/authn"
 	"seatflow/libs/platform/httpx"
 	"seatflow/services/seat/internal/hold"
+	"seatflow/services/seat/internal/reserve"
 )
 
 // Check is a readiness probe; a non-nil error means not ready.
@@ -17,10 +18,11 @@ type Check func(ctx context.Context) error
 
 // Deps are the router's collaborators.
 type Deps struct {
-	Log    *slog.Logger
-	Auth   *authn.Verifier
-	Hold   *hold.Handlers
-	Checks map[string]Check // readiness checks, e.g. postgres, redis, generation
+	Log     *slog.Logger
+	Auth    *authn.Verifier
+	Hold    *hold.Handlers
+	Reserve *reserve.Handlers // optional: nil leaves the internal API unmounted
+	Checks  map[string]Check  // readiness checks, e.g. postgres, redis, generation
 }
 
 // New returns the service handler: /healthz, /readyz and the customer hold API
@@ -31,6 +33,12 @@ func New(d Deps) http.Handler {
 	mux.Handle("POST /v1/shows/{showId}/holds", customer(http.HandlerFunc(d.Hold.Hold)))
 	mux.Handle("POST /v1/shows/{showId}/holds/{holdId}/renew", customer(http.HandlerFunc(d.Hold.Renew)))
 	mux.Handle("DELETE /v1/shows/{showId}/holds/{holdId}", customer(http.HandlerFunc(d.Hold.Release)))
+
+	if d.Reserve != nil {
+		// Service-to-service API (Booking): role service, re-checked in the handler.
+		service := d.Auth.Middleware("service")
+		mux.Handle("POST /internal/v1/reservations", service(http.HandlerFunc(d.Reserve.Reserve)))
+	}
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

@@ -27,6 +27,7 @@ import (
 	"seatflow/services/seat/internal/layout"
 	"seatflow/services/seat/internal/redisgate"
 	"seatflow/services/seat/internal/redisgate/redistest"
+	"seatflow/services/seat/internal/reserve"
 )
 
 type itest struct {
@@ -621,5 +622,35 @@ func TestOrphanedHoldIsRecoveredNotDuplicated(t *testing.T) {
 	}
 	if v, _ := it.rdb.Get(ctx, "ctr:{"+it.show+"}").Int(); v != 2 {
 		t.Fatalf("counter=%d", v)
+	}
+}
+
+// With the recovery worker wired, the first hold of a show under the current
+// generation rebuilds Redis from Postgres, so a seat Postgres already owns is
+// reported held even though Redis forgot it.
+func TestHoldRebuildsRedisFromPostgresFirst(t *testing.T) {
+	it := newITest(t, 10, false)
+	ctx := context.Background()
+	if _, err := it.pool.Exec(ctx, `INSERT INTO seat_booking (show_id, seat_id, booking_id, ownership_version, status, reserved_until)
+		VALUES ($1,'A1','bk-owner',nextval('ownership_seq'),'PENDING_PAYMENT', now() + interval '10 minutes')`, it.show); err != nil {
+		t.Fatal(err)
+	}
+	svc := hold.NewService(hold.Config{MaxSeats: 6, HoldTTL: 5 * time.Minute, ConcurrencyPerShow: 512, AdmissionKey: it.keys.pub}, hold.Deps{
+		Gate: it.gate, Shows: hold.LayoutShows{Store: it.store, Gate: it.gate}, Gen: it.gen,
+		Revocations: hold.NewRedisRevocations(it.rdb), Idem: hold.NewRedisIdem(it.rdb), Events: it.events, Log: discardLog(),
+		Recovery: reserve.NewRecovery(it.pool, it.gate, it.gen, discardLog()),
+	})
+	it.h = router(t, it.env, hold.NewHandlers(svc, hold.NewUserLimiter(10000, 10000, nil)), nil)
+
+	rec := it.hold("u1", "k1", []string{"A1", "A2"}, 3)
+	m := decode(t, rec)
+	if rec.Code != 409 || m["code"] != "SEAT_ALREADY_HELD" {
+		t.Fatalf("hold on a Postgres-owned seat: %d %s", rec.Code, rec.Body)
+	}
+	if f, _ := m["seatIds"].([]any); len(f) != 1 || f[0] != "A1" {
+		t.Fatalf("failing seats %v, want [A1]", m["seatIds"])
+	}
+	if rec := it.hold("u1", "k2", []string{"A2"}, 3); rec.Code != 201 {
+		t.Fatalf("hold on a free seat: %d %s", rec.Code, rec.Body)
 	}
 }
