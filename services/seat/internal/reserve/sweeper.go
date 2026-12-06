@@ -95,7 +95,9 @@ type SweepResult struct {
 // confirm/release holds, or another sweeper replica is working on, is simply
 // skipped), deleted by the conditional (show, seat, booking, ownership_version)
 // delete, with EXPIRED history and a SeatsExpired outbox event in the same
-// transaction. Only then Redis is cleaned (best effort). One transaction per
+// transaction. A booking is expired only by one replica at a time (advisory
+// lock) and only when that transaction holds all of its rows, so a booking never
+// produces two partial SeatsExpired events. Only then Redis is cleaned (best effort). One transaction per
 // booking keeps the per-show aggregate_seq lock (taken by the outbox write)
 // held for one commit round trip, not for a whole batch, and keeps every
 // transaction single-show so concurrent sweepers cannot deadlock on it.
@@ -161,6 +163,15 @@ func (w *Sweeper) expireBooking(ctx context.Context, bookingID string) (int, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 
+	// One sweeper per booking at a time (advisory lock, class 0x5EA7): two
+	// replicas never each take a subset of the same booking's seats.
+	var got bool
+	if err := tx.QueryRow(tctx, `SELECT pg_try_advisory_xact_lock(24231, hashtext($1))`, bookingID).Scan(&got); err != nil {
+		return 0, err
+	}
+	if !got {
+		return 0, nil // another replica is expiring this booking
+	}
 	rows, err := tx.Query(tctx,
 		`SELECT sb.show_id, sb.seat_id, sb.ownership_version, sb.reserved_until
 		   FROM seat_booking sb LEFT JOIN booking_hold_flag f ON f.booking_id = sb.booking_id
@@ -199,6 +210,17 @@ func (w *Sweeper) expireBooking(ctx context.Context, bookingID string) (int, err
 	if len(seats) == 0 {
 		return 0, nil // already handled by another replica, confirmed, or locked: skipped
 	}
+	// Booking-level atomicity: expire a booking only when this transaction holds
+	// ALL its rows. A row locked by a confirm/release in flight (SKIP LOCKED hid
+	// it) means someone else is deciding the booking: leave it for the next pass
+	// instead of expiring a subset of its seats and emitting a partial event.
+	var total int
+	if err := tx.QueryRow(tctx, `SELECT count(*) FROM seat_booking WHERE booking_id = $1`, bookingID).Scan(&total); err != nil {
+		return 0, err
+	}
+	if total != len(seats) {
+		return 0, nil
+	}
 	tag, err := tx.Exec(tctx,
 		`DELETE FROM seat_booking sb USING unnest($3::text[], $4::bigint[]) AS u(seat, ver)
 		  WHERE sb.show_id = $1 AND sb.seat_id = u.seat AND sb.booking_id = $2 AND sb.ownership_version = u.ver
@@ -215,10 +237,6 @@ func (w *Sweeper) expireBooking(ctx context.Context, bookingID string) (int, err
 		showID, bookingID, ids, vers); err != nil {
 		return 0, err
 	}
-	var left int
-	if err := tx.QueryRow(tctx, `SELECT count(*) FROM seat_booking WHERE booking_id = $1`, bookingID).Scan(&left); err != nil {
-		return 0, err
-	}
 	env, err := envx.New(Producer, "SeatsExpired", showID, 0, envx.Actor{ID: "seat-service", Role: "system"}, ctx,
 		map[string]any{"bookingId": bookingID, "showId": showID, "seats": seats, "reservedUntil": until.UTC().Format(time.RFC3339Nano)})
 	if err != nil {
@@ -230,7 +248,7 @@ func (w *Sweeper) expireBooking(ctx context.Context, bookingID string) (int, err
 	if err := tx.Commit(tctx); err != nil {
 		return 0, err
 	}
-	s.cleanupReleased(ctx, showID, bookingID, seats, left == 0)
+	s.cleanupReleased(ctx, showID, bookingID, seats, true)
 	return len(seats), nil
 }
 
