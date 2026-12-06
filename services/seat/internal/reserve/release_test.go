@@ -631,3 +631,43 @@ func TestRepairClearsMarkerOfBookingThatNoLongerOwnsSeat(t *testing.T) {
 		t.Fatalf("seat still blocked in Redis: %+v", r)
 	}
 }
+
+type notReadyGen struct{}
+
+func (notReadyGen) Current() (int64, bool) { return 0, false }
+
+// While the generation is not ready the consumed hold cannot be dropped, and
+// that must not count as success: the redis_cleanup row stays and a later sweep
+// (generation ready again) removes the stale hold key.
+func TestCleanupWhileGenerationNotReadyKeepsRowAndIsRetried(t *testing.T) {
+	f := newFX(t, 30)
+	ctx := context.Background()
+	healthy := f.svc
+	_, bk, res := f.reserveFor("u1", "A1")
+	f.svc = f.newSvc(f.gate, notReadyGen{})
+	if _, err := f.svc.Release(ctx, bk, res.Seats, "PAYMENT_FAILED"); err != nil {
+		t.Fatalf("release must not fail: %v", err)
+	}
+	if f.rowsOf(bk) != 0 {
+		t.Fatal("postgres did not free the seat")
+	}
+	if f.cleanupRows() != 1 {
+		t.Fatalf("redis_cleanup rows = %d, want 1: the row must survive an unverified generation", f.cleanupRows())
+	}
+	if f.rdb.Exists(ctx, "uhold:{"+f.show+"}:u1").Val() != 1 {
+		t.Fatal("precondition: the stale hold key should still exist")
+	}
+	// Still not ready: the sweeper keeps the row too.
+	f.cleanupDue()
+	if n, err := f.newSweeper().RetryCleanups(ctx); err != nil || n != 0 || f.cleanupRows() != 1 {
+		t.Fatalf("retry while not ready: n=%d err=%v rows=%d", n, err, f.cleanupRows())
+	}
+	f.svc = healthy
+	f.cleanupDue()
+	if n, err := f.newSweeper().RetryCleanups(ctx); err != nil || n != 1 || f.cleanupRows() != 0 {
+		t.Fatalf("retry when ready: n=%d err=%v rows=%d", n, err, f.cleanupRows())
+	}
+	if f.rdb.Exists(ctx, "uhold:{"+f.show+"}:u1").Val() != 0 {
+		t.Fatal("stale hold key survived the later sweep")
+	}
+}
