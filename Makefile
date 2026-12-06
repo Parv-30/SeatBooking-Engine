@@ -4,8 +4,9 @@ SHELL := bash
 
 COMPOSE := docker compose -f deploy/compose/docker-compose.yml
 RACE ?= -race
+GO_MODULES := libs/events libs/platform services/seat services/waiting-room
 
-.PHONY: help env up down reset ps logs smoke seed-dev-users test test-go test-java lint schema-compat
+.PHONY: help env up down reset ps logs smoke seed-dev-users test test-go test-int test-java lint schema-compat
 
 help: ## list targets
 > @grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-18s %s\n", $$1, $$2}'
@@ -41,13 +42,16 @@ smoke: ## run infrastructure checks against the running stack
 
 test: test-go test-java ## run unit tests in every module
 test-go:
-> cd libs/events && go test $(RACE) ./...
+> set -e; for m in $(GO_MODULES); do test -f $$m/go.mod || continue; echo "== $$m"; (cd $$m && go test $(RACE) ./...); done
+
+test-int: ## integration tests against the running stack (make up first)
+> set -e; for m in $(GO_MODULES); do test -f $$m/go.mod || continue; echo "== $$m"; (cd $$m && go test -tags integration $(RACE) ./...); done
 
 test-java:
 > mvn -B -q -f libs/events/java/pom.xml test
 
 lint: env ## gofmt, go vet, shell syntax and compose validation
-> cd libs/events && go vet ./... && test -z "$$(gofmt -l .)"
+> set -e; for m in $(GO_MODULES); do test -f $$m/go.mod || continue; echo "== $$m"; (cd $$m && go vet ./... && test -z "$$(gofmt -l .)"); done
 > bash -n tools/lib.sh tools/checks/*.sh tools/keycloak/*.sh tools/schema-compat.sh
 > $(COMPOSE) --profile core --profile tools config -q
 

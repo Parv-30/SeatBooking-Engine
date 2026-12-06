@@ -130,6 +130,7 @@ Proposed layout; follow what actually exists in the repo if it differs and updat
   /admin            (React admin console, separate bundle)
 /libs
   /events           JSON Schema envelope, fixtures, Go module (seatflow/libs/events), Java module (libs/events/java, Maven), schema compat checker
+  /platform         Go module (seatflow/libs/platform): logx (JSON logs), httpx (correlation/recover/request-log middleware), envx (envelope builder)
 /deploy
   /compose          docker-compose.yml with profiles
   /helm             charts for kind/k3d
@@ -155,12 +156,13 @@ make up            # core profile: Postgres, Redis, Kafka (+topics), Keycloak (+
 make down          # stop (keeps data)
 make reset         # stop and delete data volumes
 make smoke         # infrastructure checks (tools/checks/*.sh)
-make test          # Go + Java unit tests (RACE= to disable -race without a C compiler)
-make lint          # gofmt, go vet, shell syntax, compose validation
+make test          # Go (all modules in GO_MODULES) + Java unit tests (RACE= to disable -race without a C compiler)
+make lint          # gofmt, go vet (all Go modules), shell syntax, compose validation
+make test-int       # Go integration tests (-tags integration) against the running stack
 make schema-compat # event schema backward-compatibility vs BASE (default origin/main)
 ```
 
-Targets `up-obs`, `up-ledger`, `test-int`, `seed`, `loadtest`, `reconcile` are added by later sub-projects; do not stub them earlier.
+Targets `up-obs`, `up-ledger`, `seed`, `loadtest`, `reconcile` are added by later sub-projects; do not stub them earlier.
 
 Makefile recipes use `.RECIPEPREFIX := >` (not tabs); run `make` from Git Bash.
 
