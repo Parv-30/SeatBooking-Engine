@@ -413,6 +413,14 @@ func TestSeatLifecycleHoldReserveConfirmCancelHoldAgain(t *testing.T) {
 
 func (f *fx) cleanupRows() int64 { return f.q1(`SELECT count(*) FROM redis_cleanup`) }
 
+// cleanupDue skips the initial grace of fresh redis_cleanup rows.
+func (f *fx) cleanupDue() {
+	f.t.Helper()
+	if _, err := f.pool.Exec(context.Background(), `UPDATE redis_cleanup SET next_attempt_at = now()`); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 // A CONFIRMED seat's persistent marker must not be stranded when the Redis
 // clear after a CANCELLED release fails: Postgres frees the seat, a durable row
 // remains, the sweeper clears Redis later and the seat can be held again.
@@ -442,6 +450,11 @@ func TestCancelledReleaseWithRedisDownIsHealedBySweeper(t *testing.T) {
 	}
 	// Redis recovers; the sweeper's retry pass heals it.
 	f.svc = healthy
+	// A fresh row is in its grace period: the sweeper must not race the inline cleanup.
+	if n, err := f.newSweeper().RetryCleanups(ctx); err != nil || n != 0 || f.cleanupRows() != 1 {
+		t.Fatalf("row retried inside its grace period: n=%d err=%v", n, err)
+	}
+	f.cleanupDue()
 	n, err := f.newSweeper().RetryCleanups(ctx)
 	if err != nil || n != 1 {
 		t.Fatalf("retry: n=%d err=%v", n, err)
@@ -517,6 +530,7 @@ func TestRetriedCleanupNeverHarmsANewOwner(t *testing.T) {
 	f.rdb.Del(ctx, f.seatKey("A1"))
 	_, bkB, _ := f.reserveFor("u2", "A1")
 	before := f.rdb.Get(ctx, f.seatKey("A1")).Val()
+	f.cleanupDue()
 	if n, err := f.newSweeper().RetryCleanups(ctx); err != nil || n != 1 {
 		t.Fatalf("retry: %d %v", n, err)
 	}
@@ -548,7 +562,8 @@ func TestExpiryWithRedisDownQueuesCleanupAndBacksOff(t *testing.T) {
 	if f.cleanupRows() != 1 {
 		t.Fatalf("cleanup rows = %d", f.cleanupRows())
 	}
-	// Retry while Redis is still down: attempt counted, row pushed into the future.
+	// Retry while Redis is still down: claim counted, row pushed into the future.
+	f.cleanupDue()
 	if n, err := f.newSweeper().RetryCleanups(ctx); err != nil || n != 0 {
 		t.Fatalf("failing retry: %d %v", n, err)
 	}
