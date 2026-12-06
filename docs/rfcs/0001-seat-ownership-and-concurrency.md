@@ -1,0 +1,171 @@
+# RFC 0001: Seat Ownership and Concurrency
+
+- Status: Draft (for review; gate for sub-project 2, Seat Service + Waiting Room)
+- Date: 2026-12-06
+- Authority: design spec rev 3 (`docs/superpowers/specs/2026-12-06-booking-engine-design.md`, sections 4.1-4.5, 6). If this RFC and the spec disagree, the spec wins and this RFC is wrong.
+- Scope: Seat Service ownership model, Redis hold script, generation fencing, `ReserveSeats` / `ConfirmSeats` / release, expiry, recovery, show-change handling, live feed. Out of scope: booking and payment sagas (RFC 0002), waiting-room internals beyond the token contract.
+
+## 1. Problem
+
+10,000 users compete for ~500 seats on one show. Requirements, in priority order:
+
+1. A seat is never owned by two bookings (hard invariant, checked by reconciliation).
+2. A customer is never charged for a seat they cannot get.
+3. The hot path (hold) stays under p99 150 ms.
+4. Loss of Redis never loses a paid-for or payment-pending seat.
+
+Redis is fast but not durable enough to be authoritative. Postgres is authoritative but too slow to arbitrate 10k racers directly. The design is therefore: **Redis is a front gate that sheds contention; Postgres is the only source of truth for ownership.**
+
+## 2. Ownership model
+
+Two layers, strictly ordered:
+
+| Layer | Holds | Authority | Lifetime |
+|---|---|---|---|
+| Redis hold | `HELD`, `RESERVING`, `RESERVED` | Advisory (optimization) | 5 min TTL (`HELD`), ~10 s (`RESERVING`), reservation deadline (`RESERVED`) |
+| Postgres `seat_booking` | `PENDING_PAYMENT`, `CONFIRMED` | **Final** | Until release or show end |
+
+Rules:
+
+- `seat_booking` primary key is `(show_id, seat_id)`. One row per currently-owned seat; a released seat has no row, so it can be rebooked without key conflicts. History goes to `seat_hold_history` (every ownership transition).
+- Each row carries `booking_id`, `ownership_version` (drawn from a per-show sequence, never reused), `status`, `reserved_until`.
+- Every mutation is conditional on `(booking_id, ownership_version)`. No unconditional delete or update exists in the codebase. A delayed or duplicated cancel therefore cannot free a seat now owned by another booking.
+- If Redis and Postgres disagree, Postgres wins; Redis is rebuilt from it.
+
+## 3. Redis hold script (`hold.lua`)
+
+One versioned `.lua` file with unit tests against a real Redis. Inputs: `showId`, `userId`, `holdId` (random UUIDv4), `seatIds[]`, `ttl`, `generation`, `showVersion`.
+
+**Validate everything first** (Lua cannot roll back partial writes), and return the first failing class:
+
+1. `generation` equals the current known generation (else `STALE_GENERATION`, fail closed).
+2. Seat count 1..6 (`CAP_EXCEEDED`), no duplicate IDs (`DUPLICATE_SEAT`), every ID exists in the show layout (`UNKNOWN_SEAT`).
+3. User has no other active hold for this show (`ACTIVE_HOLD_EXISTS`).
+4. Every `hold:{show}:{seat}` key is free; otherwise return the **list of failing seat IDs** (`SEAT_HELD`).
+
+**Then write**, atomically: each seat key = `{holdId,userId}` with TTL; `hold:{holdId}` record (`userId, showId, showVersion, seatIds, createdAt, expiresAt, generation, state=HELD`); `INCR` the per-show counter; set `user-hold:{show}:{user}` -> `holdId` with the same TTL.
+
+Returned fencing token: `(generation, counter)`.
+
+Other scripts (all `.lua`, all tested): `renew.lua` (one renewal only, requires `holdId` + owner), `release_hold.lua`, `to_reserving.lua` (`HELD -> RESERVING`, verifies `holdId`/`userId`/generation, short TTL), `to_reserved.lua` / `abort_reserving.lua`.
+
+Keys use a hash tag per show (`{show}`) so a future Redis Cluster keeps one show's keys in one slot. MVP runs a single Redis; this costs nothing and avoids a rewrite.
+
+## 4. Generation fencing
+
+`redis_generation` is one Postgres row: `(generation, redis_run_id)`.
+
+- On startup and every N seconds each replica compares Redis `INFO server` `run_id` with the stored one.
+- Mismatch (restart, restored snapshot, failover): take `pg_advisory_lock`, re-read, and if still mismatched bump `generation` and store the new `run_id` in **one transaction**; release the lock.
+- Until the bump finishes, every replica **fails closed** for holds (503). A replica that loses the lock race re-reads and adopts the new generation.
+- Old-generation holds never match the new generation; they are simply dead. Acceptable because paying customers are already protected by Postgres rows.
+
+We never try to prove Redis continuity; we bump whenever continuity cannot be proven.
+
+## 5. `ReserveSeats` (two-stage handoff)
+
+Called by Booking: `ReserveSeats(holdId, userId, fencingToken, showVersion, bookingId, deadline)`.
+
+1. **Redis:** `to_reserving.lua` atomically moves `HELD -> RESERVING` (verifies `holdId`, `userId`, generation) with ~10 s TTL. Other users still cannot take the seats.
+2. **Postgres transaction:**
+   - `SELECT ... FOR SHARE` on `redis_generation` row and on the show's `show_state` row. A generation bump takes the first `FOR UPDATE`; a show-change event takes the second `FOR UPDATE`; both serialize against reservations.
+   - Check generation equals the token's, `showVersion` equals `show_state.show_version`, `show_state.status` is open for booking.
+   - `INSERT` one `PENDING_PAYMENT` row per seat with `booking_id`, new `ownership_version`, `reserved_until = deadline`; write history rows and the `SeatsReserved` outbox event.
+   - Commit. A unique violation means another booking owns the seat: return `CONFLICT` with the seat IDs, nothing committed.
+3. **Redis:** `to_reserved.lua` marks `RESERVED` and sets key TTL to the reservation deadline so the seat map stays accurate. On Postgres failure, `abort_reserving.lua` releases the keys.
+4. **Crash between steps:** the `RESERVING` TTL (~10 s) frees the Redis keys. A recovery worker rebuilds Redis from Postgres `PENDING_PAYMENT` + `CONFIRMED` rows.
+
+Idempotency: `ReserveSeats` is keyed by `bookingId`. A retry for the same booking whose rows already exist returns success with the existing `ownership_version`s.
+
+Why this order: the Postgres rows exist **before** payment starts, so a customer never pays for a seat that someone else's insert can still win.
+
+## 6. `ConfirmSeats` and release
+
+`ConfirmSeats(bookingId)` (caller: Booking, after `PaymentSettled`):
+
+```sql
+UPDATE seat_booking SET status='CONFIRMED'
+ WHERE booking_id = $1 AND ownership_version = $2 AND status = 'PENDING_PAYMENT';
+```
+
+Zero rows with all rows already `CONFIRMED` for this booking = success (idempotent). Zero rows otherwise (reservation expired or lost) = `RESERVATION_LOST`, which Booking turns into the automatic 100% refund. `SeatsConfirmed` is written to the outbox in the same transaction.
+
+Release (payment failed, cancel, expiry):
+
+```sql
+DELETE FROM seat_booking WHERE show_id=$1 AND seat_id=$2
+   AND booking_id=$3 AND ownership_version=$4;   -- conditional, never bare
+```
+
+plus a `seat_hold_history` row and `SeatsReleased` outbox event in the same transaction, then best-effort Redis key cleanup (Redis is cosmetic here; TTL cleans up anyway).
+
+## 7. Expiry
+
+- Redis TTL expires unreserved holds with no coordination needed.
+- An **expiry sweeper** (Seat Service) releases `PENDING_PAYMENT` rows past `reserved_until`, using the conditional delete above. It **skips** rows whose booking is `PAYMENT_UNKNOWN` until reconciled or the hard cap passes (the "payment unknown" signal arrives as an event on `booking.events`; Seat keeps a small local table fed by it, never queries Booking's schema).
+- Sweeper work is `FOR UPDATE SKIP LOCKED`, batch-sized, so replicas never fight.
+
+## 8. Show changes
+
+Catalog publishes `show_version` bumps and cancellations on `catalog.events`. Seat consumer (inbox-deduplicated):
+
+1. Takes `show_state` row `FOR UPDATE` (serializes with in-flight `ReserveSeats`).
+2. Updates version/status, commits.
+3. Invalidates outstanding Redis holds for that show (delete keys by show hash tag set).
+
+`ReserveSeats` with an outdated `showVersion` is rejected. Reservations created in the lag window are compensated by the show-change saga (100% refund; RFC 0002). Reschedule = cancel + refund for MVP.
+
+## 9. Live seat feed
+
+- Client gets a snapshot with `showVersion`/`feedVersion`, then subscribes over WebSocket.
+- Updates carry a monotonically increasing `feedVersion` (per show, `INCR` in Redis). A gap triggers a fresh snapshot. Cross-replica fan-out via Redis pub/sub.
+- The feed is a display aid only. It is never read by any booking decision.
+
+## 10. API (internal gRPC/HTTP; final shape in the Seat plan)
+
+| Operation | Caller | Idempotency | Auth |
+|---|---|---|---|
+| `Hold(showId, seatIds, admissionToken)` | Gateway (user JWT) | `holdId` returned; retry with same request-id returns the same hold | JWT re-validated in Seat; admission token for hot shows |
+| `Renew(holdId)` | user | one renewal only | JWT + owner |
+| `Release(holdId)` | user | safe to repeat | JWT + owner |
+| `ReserveSeats(...)` | Booking | by `bookingId` | service identity |
+| `ConfirmSeats(bookingId)` | Booking | by `bookingId` | service identity |
+| `ReleaseSeats(bookingId)` | Booking | conditional | service identity |
+
+Status codes: `409 SEAT_ALREADY_HELD` (expected contention, carries failing seat IDs), `429`, `503 SEAT_SERVICE_OVERLOADED` (also generation recovery / Redis down). Per-show concurrency bounded and metered.
+
+## 11. Failure matrix
+
+| Event | Outcome |
+|---|---|
+| Redis down | Holds fail closed (503). Existing Postgres reservations and confirms unaffected. No Postgres fallback that skips the lock. |
+| Redis restart/restored/failover | `run_id` mismatch -> generation bump -> old holds dead; recovery rebuilds Redis from Postgres. |
+| Two replicas detect mismatch together | Advisory lock; one bumps, the other adopts. |
+| Seat crashes after step 1, before Postgres | `RESERVING` TTL frees keys; user retries hold. |
+| Seat crashes after Postgres commit, before step 3 | Rows exist; recovery marks Redis `RESERVED` from Postgres; retry of `ReserveSeats` is idempotent. |
+| Postgres down | `ReserveSeats`/`ConfirmSeats` fail; holds still work until TTL but nobody can pay; users see expiry. |
+| Duplicate `ConfirmSeats` | No-op success. |
+| Delayed release after rebook | `ownership_version` mismatch -> zero rows, no effect. |
+| Duplicate/reordered `catalog.events` | Inbox dedupe + version compare (older version ignored). |
+| Kafka down | Outbox accumulates; reservations and confirms still commit. |
+| Clock skew between replicas | Deadlines are computed from Postgres `now()` for `reserved_until`; Redis TTLs are relative. |
+
+## 12. Test plan
+
+- **Lua unit tests** (real Redis, table-driven, `-race`): every validation branch; all-or-nothing under injected conflicts; no partial writes; failing-seat list exact; renew-once; state transitions.
+- **Concurrency tests** (real Redis + Postgres): N goroutines race the same seats; exactly one wins; invariant SQL shows zero duplicates.
+- **Fencing tests**: simulate `run_id` change mid-flight; stale generation rejected; two replicas bump once.
+- **ReserveSeats fault injection** (Toxiproxy): kill between each step; assert recovery converges and no seat is double-owned.
+- **Idempotency tests**: repeat `ReserveSeats`/`ConfirmSeats`/release; stale-version release is a no-op.
+- **Early k6** (build-order item 2): single hot show, ramp to 1k then 10k VUs, then run the invariant SQL (`loadtest/`). Pass: zero discrepancies, hold p99 < 150 ms.
+
+## 13. Decisions requested
+
+1. **Hash-tagged keys per show** (section 3): accepted unless you object; negligible cost.
+2. **Expiry sweeper in Seat Service**, not a separate job: simpler, uses `SKIP LOCKED`.
+3. **Local "payment unknown" table in Seat fed by events** (section 7) vs. Booking calling Seat to extend deadlines. Recommendation: events (no cross-service query, matches the spec).
+4. **`reserved_until` hard cap** value (suggest 15 min total, 10 min base + one bounded extension): confirm.
+
+## 14. Non-goals
+
+Partial-seat cancellation, seat transfers, multi-region Redis, Redis Cluster operation (key layout is ready for it, nothing more).
