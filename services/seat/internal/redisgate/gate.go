@@ -1,0 +1,184 @@
+// Package redisgate is the Redis side of seat holds: six atomic Lua scripts
+// behind a typed wrapper. Redis is an optimization; Postgres is the authority
+// on seats (CLAUDE.md invariant 1). Every script validates before it writes
+// (Lua cannot roll back) and touches only keys declared in KEYS.
+package redisgate
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+)
+
+//go:embed scripts/*.lua
+var scriptFS embed.FS
+
+// Result is the decoded script outcome.
+type Result struct {
+	OK          bool     `json:"ok"`
+	Err         string   `json:"err,omitempty"`
+	FailedSeats []string `json:"seats,omitempty"`
+	Counter     int64    `json:"counter,omitempty"`
+}
+
+// HoldParams are the inputs of Hold.
+type HoldParams struct {
+	ShowID      string
+	UserID      string
+	HoldID      string
+	SeatIDs     []string
+	ShowVersion int64
+	Generation  int64
+	TTL         time.Duration
+	MaxSeats    int
+	Now         time.Time
+}
+
+// Gate runs the hold scripts against one Redis.
+type Gate struct {
+	rdb                                                        *redis.Client
+	hold, renew, release, toReserving, toReserved, abortReserv *redis.Script
+}
+
+// New loads and registers the embedded scripts.
+func New(rdb *redis.Client) *Gate {
+	load := func(name string) *redis.Script {
+		b, err := scriptFS.ReadFile("scripts/" + name + ".lua")
+		if err != nil {
+			panic(fmt.Sprintf("redisgate: missing script %s: %v", name, err))
+		}
+		return redis.NewScript(string(b))
+	}
+	return &Gate{rdb: rdb, hold: load("hold"), renew: load("renew"), release: load("release"),
+		toReserving: load("to_reserving"), toReserved: load("to_reserved"), abortReserv: load("abort_reserving")}
+}
+
+func genKey() string                { return "sf:gen" }
+func layoutKey(s string) string     { return "layout:{" + s + "}" }
+func ctrKey(s string) string        { return "ctr:{" + s + "}" }
+func uholdKey(s, u string) string   { return "uhold:{" + s + "}:" + u }
+func holdrecKey(s, h string) string { return "holdrec:{" + s + "}:" + h }
+func seatKey(s, seat string) string { return "hold:{" + s + "}:" + seat }
+
+func run(ctx context.Context, sc *redis.Script, rdb *redis.Client, keys []string, args []any) (Result, error) {
+	txt, err := sc.Run(ctx, rdb, keys, args...).Text()
+	if err != nil {
+		return Result{}, fmt.Errorf("redisgate: script: %w", err)
+	}
+	var r Result
+	if err := json.Unmarshal([]byte(txt), &r); err != nil {
+		return Result{}, fmt.Errorf("redisgate: decode result: %w", err)
+	}
+	return r, nil
+}
+
+// Hold atomically holds all requested seats or none.
+func (g *Gate) Hold(ctx context.Context, p HoldParams) (Result, error) {
+	keys := make([]string, 0, 5+len(p.SeatIDs))
+	keys = append(keys, genKey(), layoutKey(p.ShowID), ctrKey(p.ShowID), uholdKey(p.ShowID, p.UserID), holdrecKey(p.ShowID, p.HoldID))
+	args := make([]any, 0, 7+len(p.SeatIDs))
+	args = append(args, p.Generation, p.UserID, p.HoldID, p.TTL.Milliseconds(), p.Now.UnixMilli(), p.MaxSeats, p.ShowVersion)
+	for _, s := range p.SeatIDs {
+		keys = append(keys, seatKey(p.ShowID, s))
+		args = append(args, s)
+	}
+	return run(ctx, g.hold, g.rdb, keys, args)
+}
+
+// holdScript runs one of the follow-up scripts. The seat list is read from the
+// hold record only to declare the keys; the script re-checks it atomically.
+func (g *Gate) holdScript(ctx context.Context, sc *redis.Script, showID, userID, holdID string, gen int64, ms int64) (Result, error) {
+	seatsCSV, err := g.rdb.HGet(ctx, holdrecKey(showID, holdID), "seats").Result()
+	if err == redis.Nil {
+		return Result{Err: "HOLD_NOT_FOUND"}, nil
+	}
+	if err != nil {
+		return Result{}, fmt.Errorf("redisgate: read hold: %w", err)
+	}
+	seats := strings.Split(seatsCSV, ",")
+	keys := make([]string, 0, 3+len(seats))
+	keys = append(keys, genKey(), uholdKey(showID, userID), holdrecKey(showID, holdID))
+	args := make([]any, 0, 5+len(seats))
+	args = append(args, gen, userID, holdID, ms, time.Now().UnixMilli())
+	for _, s := range seats {
+		keys = append(keys, seatKey(showID, s))
+		args = append(args, s)
+	}
+	return run(ctx, sc, g.rdb, keys, args)
+}
+
+// Renew extends a HELD hold once.
+func (g *Gate) Renew(ctx context.Context, showID, userID, holdID string, gen int64, ttl time.Duration) (Result, error) {
+	return g.holdScript(ctx, g.renew, showID, userID, holdID, gen, ttl.Milliseconds())
+}
+
+// Release deletes the seat keys that still name this hold plus its records.
+func (g *Gate) Release(ctx context.Context, showID, userID, holdID string, gen int64) (Result, error) {
+	return g.holdScript(ctx, g.release, showID, userID, holdID, gen, 0)
+}
+
+// ToReserving moves HELD -> RESERVING and resets every key TTL to ttl.
+func (g *Gate) ToReserving(ctx context.Context, showID, userID, holdID string, gen int64, ttl time.Duration) (Result, error) {
+	return g.holdScript(ctx, g.toReserving, showID, userID, holdID, gen, ttl.Milliseconds())
+}
+
+// ToReserved moves RESERVING -> RESERVED, expiring every key at until.
+func (g *Gate) ToReserved(ctx context.Context, showID, userID, holdID string, gen int64, until time.Time) (Result, error) {
+	return g.holdScript(ctx, g.toReserved, showID, userID, holdID, gen, until.UnixMilli())
+}
+
+// AbortReserving cleans up a hold stuck in RESERVING (Postgres reserve failed).
+func (g *Gate) AbortReserving(ctx context.Context, showID, userID, holdID string, gen int64) (Result, error) {
+	return g.holdScript(ctx, g.abortReserv, showID, userID, holdID, gen, 0)
+}
+
+// LoadLayout replaces the show's seat-id set.
+func (g *Gate) LoadLayout(ctx context.Context, showID string, seatIDs []string) error {
+	args := make([]any, len(seatIDs))
+	for i, s := range seatIDs {
+		args[i] = s
+	}
+	_, err := g.rdb.TxPipelined(ctx, func(p redis.Pipeliner) error {
+		p.Del(ctx, layoutKey(showID))
+		if len(args) > 0 {
+			p.SAdd(ctx, layoutKey(showID), args...)
+		}
+		return nil
+	})
+	return err
+}
+
+// SeatStates reports FREE or HELD per seat with one MGET.
+func (g *Gate) SeatStates(ctx context.Context, showID string, seatIDs []string) (map[string]string, error) {
+	out := make(map[string]string, len(seatIDs))
+	if len(seatIDs) == 0 {
+		return out, nil
+	}
+	keys := make([]string, len(seatIDs))
+	for i, s := range seatIDs {
+		keys[i] = seatKey(showID, s)
+	}
+	vals, err := g.rdb.MGet(ctx, keys...).Result()
+	if err != nil {
+		return nil, fmt.Errorf("redisgate: mget: %w", err)
+	}
+	for i, v := range vals {
+		if v == nil {
+			out[seatIDs[i]] = "FREE"
+		} else {
+			out[seatIDs[i]] = "HELD"
+		}
+	}
+	return out, nil
+}
+
+// SetGeneration publishes the current generation (generation manager only).
+func (g *Gate) SetGeneration(ctx context.Context, gen int64) error {
+	return g.rdb.Set(ctx, genKey(), strconv.FormatInt(gen, 10), 0).Err()
+}
