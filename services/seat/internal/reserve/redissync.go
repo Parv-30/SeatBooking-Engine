@@ -2,6 +2,7 @@ package reserve
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -63,14 +64,16 @@ func (s *Service) ownedNow(ctx context.Context, bookingID string) ([]ownedSeat, 
 // uhold key does not block the user's next hold until the old reserved_until.
 // Release removes only keys that still name this hold, so it cannot touch an
 // owner marker written before it. Best effort; a stale or missing hold is fine.
-func (s *Service) dropStaleHold(ctx context.Context, h holdRef) {
+func (s *Service) dropStaleHold(ctx context.Context, h holdRef) error {
 	gen, ok := s.d.Gen.Current()
 	if !ok {
-		return
+		return nil // generation recovering: every old hold is dead anyway
 	}
 	if _, err := s.d.Gate.Release(ctx, h.showID, h.userID, h.holdID, gen); err != nil {
-		logx.FromContext(ctx).Warn("could not release the stale hold in redis (its TTL is the backstop)", "holdId", h.holdID, "error", err.Error())
+		logx.FromContext(ctx).Warn("could not release the stale hold in redis", "holdId", h.holdID, "error", err.Error())
+		return err
 	}
+	return nil
 }
 
 // syncConfirmedRedis makes every CONFIRMED seat of the booking a non-expiring
@@ -116,7 +119,7 @@ func (s *Service) syncConfirmedRedis(ctx context.Context, bookingID string) erro
 	}
 	if haveHold {
 		c, cancel := context.WithTimeout(ctx, s.cfg.OpTimeout)
-		s.dropStaleHold(c, hold)
+		_ = s.dropStaleHold(c, hold) // best effort here: the redis_repair row is already kept on marker failure
 		cancel()
 	}
 	return nil
@@ -202,38 +205,73 @@ func (s *Service) ExtendReservation(ctx context.Context, bookingID string) error
 	return s.verifyMarks(ctx, bookingID, showID, marks)
 }
 
-// cleanupReleased is the best-effort Redis cleanup after rows were deleted from
-// Postgres (release, expiry): remove the owner markers of the deleted seats
-// (compare by marker, never another owner's key) and, when the booking has no
-// seats left, the consumed hold (its seat keys that still name it, holdrec and
-// uhold) so the user's next hold is not blocked until reserved_until. Failures
-// are logged only: the TTL cleans up anyway.
-func (s *Service) cleanupReleased(ctx context.Context, showID, bookingID string, seats []Seat, allGone bool) {
-	log := logx.FromContext(ctx)
-	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.OpTimeout+s.cfg.TxTimeout)
+// cleanupJob is one pending Redis cleanup (a redis_cleanup row).
+type cleanupJob struct {
+	id                int64 // 0 = not persisted (replay heal)
+	showID, bookingID string
+	seatIDs           []string
+	holdID, userID    string
+	attempts          int
+}
+
+// queueCleanup records, in the transaction that deleted the rows, that Redis
+// must forget these seats (owner markers, compare-by-marker) and the consumed
+// hold. Returns the job so the caller can run it after the commit.
+func (s *Service) queueCleanup(ctx context.Context, tx pgx.Tx, showID, bookingID string, seats []Seat) (cleanupJob, error) {
+	job := cleanupJob{showID: showID, bookingID: bookingID}
+	marks := map[string]string{}
+	for _, st := range seats {
+		job.seatIDs = append(job.seatIDs, st.SeatID)
+		marks[st.SeatID] = redisgate.OwnerMarkPrefix + bookingID
+	}
+	err := tx.QueryRow(ctx, `SELECT hold_id, user_id FROM reservation WHERE booking_id = $1`, bookingID).Scan(&job.holdID, &job.userID)
+	if err != nil && !isNoRows(err) {
+		return job, err
+	}
+	raw, _ := json.Marshal(marks)
+	err = tx.QueryRow(ctx,
+		`INSERT INTO redis_cleanup (booking_id, show_id, seats, hold_id, user_id) VALUES ($1,$2,$3,$4,$5) RETURNING id`,
+		bookingID, showID, raw, job.holdID, job.userID).Scan(&job.id)
+	return job, err
+}
+
+// runCleanup performs the Redis side of a job: clear the owner markers that
+// still carry this booking's marker (never a newer owner's key) and drop the
+// consumed hold (only keys naming that holdId). Idempotent.
+func (s *Service) runCleanup(ctx context.Context, j cleanupJob) error {
+	c, cancel := context.WithTimeout(ctx, s.cfg.OpTimeout)
+	marks := make([]redisgate.OwnerMark, len(j.seatIDs))
+	for i, id := range j.seatIDs {
+		marks[i] = redisgate.OwnerMark{SeatID: id, BookingID: j.bookingID}
+	}
+	_, err := s.d.Gate.ClearOwnerMarks(c, j.showID, marks)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("clear owner markers: %w", err)
+	}
+	if j.holdID != "" {
+		c, cancel := context.WithTimeout(ctx, s.cfg.OpTimeout)
+		defer cancel()
+		if err := s.dropStaleHold(c, holdRef{showID: j.showID, holdID: j.holdID, userID: j.userID}); err != nil {
+			return fmt.Errorf("drop stale hold: %w", err)
+		}
+	}
+	return nil
+}
+
+// cleanupAfterCommit runs a queued job right after the commit and deletes its
+// row on success. A failure leaves the row for the sweeper (RetryCleanups).
+func (s *Service) cleanupAfterCommit(ctx context.Context, j cleanupJob) {
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*s.cfg.OpTimeout+s.cfg.TxTimeout)
 	defer cancel()
-	marks := make([]redisgate.OwnerMark, len(seats))
-	for i, st := range seats {
-		marks[i] = redisgate.OwnerMark{SeatID: st.SeatID, BookingID: bookingID}
-	}
-	oc, ocancel := context.WithTimeout(c, s.cfg.OpTimeout)
-	_, err := s.d.Gate.ClearOwnerMarks(oc, showID, marks)
-	ocancel()
-	if err != nil {
-		log.Warn("could not clear owner markers after release (TTL is the backstop)", "bookingId", bookingID, "error", err.Error())
-	}
-	if !allGone {
+	if err := s.runCleanup(c, j); err != nil {
+		logx.FromContext(ctx).Warn("redis cleanup after release failed; the sweeper retries it", "bookingId", j.bookingID, "error", err.Error())
 		return
 	}
-	hold, ok, err := s.reservationHold(c, bookingID)
-	if err != nil {
-		log.Warn("could not read reservation to drop its hold", "bookingId", bookingID, "error", err.Error())
-		return
-	}
-	if ok {
-		oc, ocancel := context.WithTimeout(c, s.cfg.OpTimeout)
-		s.dropStaleHold(oc, hold)
-		ocancel()
+	if j.id != 0 {
+		if _, err := s.d.Pool.Exec(c, `DELETE FROM redis_cleanup WHERE id = $1`, j.id); err != nil {
+			logx.FromContext(ctx).Warn("could not delete redis_cleanup row", "id", j.id, "error", err.Error())
+		}
 	}
 }
 

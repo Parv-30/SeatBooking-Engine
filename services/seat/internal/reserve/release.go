@@ -58,28 +58,30 @@ func (s *Service) Release(ctx context.Context, bookingID string, seats []Seat, r
 	if verr != nil {
 		return ReleaseResult{}, verr
 	}
-	res, err := s.releaseTx(ctx, bookingID, want, reason)
+	res, job, err := s.releaseTx(ctx, bookingID, want, reason)
 	if err != nil {
 		return ReleaseResult{}, err
 	}
 	if len(res.Released) > 0 {
-		s.cleanupReleased(ctx, res.ShowID, bookingID, res.Released, true)
+		s.cleanupAfterCommit(ctx, job)
+	} else {
+		s.healReplay(ctx, bookingID, res.AlreadyReleased)
 	}
 	return res, nil
 }
 
-func (s *Service) releaseTx(ctx context.Context, bookingID string, want []Seat, reason string) (ReleaseResult, error) {
+func (s *Service) releaseTx(ctx context.Context, bookingID string, want []Seat, reason string) (ReleaseResult, cleanupJob, error) {
 	tctx, cancel := context.WithTimeout(ctx, s.cfg.TxTimeout)
 	defer cancel()
 	tx, err := s.d.Pool.Begin(tctx)
 	if err != nil {
-		return ReleaseResult{}, dbErr(ctx, "begin release", err)
+		return ReleaseResult{}, cleanupJob{}, dbErr(ctx, "begin release", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 
 	rows, err := lockBookingRows(tctx, tx, bookingID)
 	if err != nil {
-		return ReleaseResult{}, dbErr(ctx, "lock booking rows", err)
+		return ReleaseResult{}, cleanupJob{}, dbErr(ctx, "lock booking rows", err)
 	}
 	wantSeat := make(map[string]bool, len(want))
 	for _, w := range want {
@@ -88,7 +90,7 @@ func (s *Service) releaseTx(ctx context.Context, bookingID string, want []Seat, 
 	byseat := make(map[string]bookingRow, len(rows))
 	for _, r := range rows {
 		if !wantSeat[r.seatID] {
-			return ReleaseResult{}, errf(http.StatusBadRequest, "VALIDATION_ERROR", "ownershipVersions must name every seat of the booking")
+			return ReleaseResult{}, cleanupJob{}, errf(http.StatusBadRequest, "VALIDATION_ERROR", "ownershipVersions must name every seat of the booking")
 		}
 		byseat[r.seatID] = r
 	}
@@ -118,20 +120,20 @@ func (s *Service) releaseTx(ctx context.Context, bookingID string, want []Seat, 
 			  WHERE h.booking_id = $1 AND h.seat_id = u.seat AND h.ownership_version = u.ver
 			    AND h.transition IN ('RELEASED', 'EXPIRED')`, bookingID, ids, vers)
 		if err != nil {
-			return ReleaseResult{}, dbErr(ctx, "read release history", err)
+			return ReleaseResult{}, cleanupJob{}, dbErr(ctx, "read release history", err)
 		}
 		done := map[string]bool{}
 		for hist.Next() {
 			var seat string
 			if err := hist.Scan(&seat); err != nil {
 				hist.Close()
-				return ReleaseResult{}, dbErr(ctx, "scan release history", err)
+				return ReleaseResult{}, cleanupJob{}, dbErr(ctx, "scan release history", err)
 			}
 			done[seat] = true
 		}
 		hist.Close()
 		if err := hist.Err(); err != nil {
-			return ReleaseResult{}, dbErr(ctx, "read release history", err)
+			return ReleaseResult{}, cleanupJob{}, dbErr(ctx, "read release history", err)
 		}
 		var stale []string
 		for _, u := range unmatched {
@@ -143,16 +145,16 @@ func (s *Service) releaseTx(ctx context.Context, bookingID string, want []Seat, 
 		}
 		if len(stale) > 0 {
 			sort.Strings(stale)
-			return ReleaseResult{}, &Error{Status: http.StatusConflict, Code: "STALE_OWNERSHIP",
+			return ReleaseResult{}, cleanupJob{}, &Error{Status: http.StatusConflict, Code: "STALE_OWNERSHIP",
 				Message: "ownership version does not match for: seats are owned at another version or never were", SeatIDs: stale}
 		}
 	}
 	if confirmedRefused {
-		return ReleaseResult{}, errConfirmedSeat
+		return ReleaseResult{}, cleanupJob{}, errConfirmedSeat
 	}
 	out := ReleaseResult{BookingID: bookingID, ShowID: showID, Released: del, AlreadyReleased: already}
 	if len(del) == 0 {
-		return out, nil // pure replay: nothing to write
+		return out, cleanupJob{}, nil // pure replay: nothing to write
 	}
 
 	ids := make([]string, len(del))
@@ -166,30 +168,61 @@ func (s *Service) releaseTx(ctx context.Context, bookingID string, want []Seat, 
 		    AND ($5::boolean OR sb.status = 'PENDING_PAYMENT')`,
 		showID, bookingID, ids, vers, reason == ReasonCancelled)
 	if err != nil {
-		return ReleaseResult{}, dbErr(ctx, "release delete", err)
+		return ReleaseResult{}, cleanupJob{}, dbErr(ctx, "release delete", err)
 	}
 	if int(tag.RowsAffected()) != len(del) {
 		// The rows are locked, so this cannot happen; refuse rather than half-release.
-		return ReleaseResult{}, &Error{Status: http.StatusConflict, Code: "STALE_OWNERSHIP", Message: "ownership changed during release"}
+		return ReleaseResult{}, cleanupJob{}, &Error{Status: http.StatusConflict, Code: "STALE_OWNERSHIP", Message: "ownership changed during release"}
 	}
 	if _, err := tx.Exec(tctx,
 		`INSERT INTO seat_hold_history (show_id, seat_id, booking_id, ownership_version, transition, reason)
 		 SELECT $1, u.seat, $2, u.ver, 'RELEASED', $5 FROM unnest($3::text[], $4::bigint[]) AS u(seat, ver)`,
 		showID, bookingID, ids, vers, reason); err != nil {
-		return ReleaseResult{}, dbErr(ctx, "write release history", err)
+		return ReleaseResult{}, cleanupJob{}, dbErr(ctx, "write release history", err)
 	}
 	env, err := envx.New(Producer, "SeatsReleased", showID, 0, envx.Actor{ID: "seat-service", Role: "system"}, ctx,
 		map[string]any{"bookingId": bookingID, "showId": showID, "seats": del, "reason": reason})
 	if err != nil {
-		return ReleaseResult{}, errf(http.StatusInternalServerError, "INTERNAL", "could not build SeatsReleased: "+err.Error())
+		return ReleaseResult{}, cleanupJob{}, errf(http.StatusInternalServerError, "INTERNAL", "could not build SeatsReleased: "+err.Error())
+	}
+	job, err := s.queueCleanup(tctx, tx, showID, bookingID, del)
+	if err != nil {
+		return ReleaseResult{}, cleanupJob{}, dbErr(ctx, "queue redis cleanup", err)
 	}
 	if err := s.d.Outbox.Add(tctx, tx, env, Topic, showID); err != nil { // last
-		return ReleaseResult{}, dbErr(ctx, "write outbox", err)
+		return ReleaseResult{}, cleanupJob{}, dbErr(ctx, "write outbox", err)
 	}
 	if err := tx.Commit(tctx); err != nil {
 		logx.FromContext(ctx).Error("release commit failed, outcome unknown", "bookingId", bookingID, "error", err.Error())
-		return ReleaseResult{}, &Error{Status: http.StatusServiceUnavailable, Code: "DB_UNAVAILABLE",
+		return ReleaseResult{}, cleanupJob{}, &Error{Status: http.StatusServiceUnavailable, Code: "DB_UNAVAILABLE",
 			Message: "release outcome unknown, retry (it is idempotent)", Err: err}
 	}
-	return out, nil
+	return out, job, nil
+}
+
+// healReplay re-runs the Redis cleanup for a pure replay (every seat already
+// released): a previous attempt may have failed after its commit. It is
+// compare-by-marker / by hold id, so a newer owner of the seat is never
+// touched; on success any pending redis_cleanup rows of the booking go too.
+func (s *Service) healReplay(ctx context.Context, bookingID string, seats []Seat) {
+	if len(seats) == 0 {
+		return
+	}
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*s.cfg.OpTimeout+s.cfg.TxTimeout)
+	defer cancel()
+	job := cleanupJob{bookingID: bookingID}
+	for _, st := range seats {
+		job.seatIDs = append(job.seatIDs, st.SeatID)
+	}
+	if err := s.d.Pool.QueryRow(c, `SELECT show_id FROM seat_hold_history WHERE booking_id = $1 LIMIT 1`, bookingID).Scan(&job.showID); err != nil {
+		return
+	}
+	if h, ok, err := s.reservationHold(c, bookingID); err == nil && ok {
+		job.holdID, job.userID = h.holdID, h.userID
+	}
+	if err := s.runCleanup(c, job); err != nil {
+		logx.FromContext(ctx).Warn("redis heal on release replay failed", "bookingId", bookingID, "error", err.Error())
+		return
+	}
+	_, _ = s.d.Pool.Exec(c, `DELETE FROM redis_cleanup WHERE booking_id = $1`, bookingID)
 }

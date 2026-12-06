@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+	"time"
 
 	"seatflow/services/seat/internal/reserve"
 )
@@ -405,5 +406,166 @@ func TestSeatLifecycleHoldReserveConfirmCancelHoldAgain(t *testing.T) {
 	}
 	if n := f.q1(`SELECT count(*) FROM seat_booking WHERE booking_id=$1`, bk1); n != 0 {
 		t.Fatalf("cancelled booking still owns %d rows", n)
+	}
+}
+
+// --- durable Redis cleanup (redis_cleanup) ---
+
+func (f *fx) cleanupRows() int64 { return f.q1(`SELECT count(*) FROM redis_cleanup`) }
+
+// A CONFIRMED seat's persistent marker must not be stranded when the Redis
+// clear after a CANCELLED release fails: Postgres frees the seat, a durable row
+// remains, the sweeper clears Redis later and the seat can be held again.
+func TestCancelledReleaseWithRedisDownIsHealedBySweeper(t *testing.T) {
+	f := newFX(t, 30)
+	ctx := context.Background()
+	healthy := f.svc
+	_, bk, res := f.reserveFor("u1", "A1", "A2")
+	if _, err := f.svc.Confirm(ctx, bk, res.Seats); err != nil {
+		t.Fatal(err)
+	}
+	f.svc = f.newSvc(&failGate{Gate: f.gate, failClear: true, failRelease: true}, f.gen)
+	if _, err := f.svc.Release(ctx, bk, res.Seats, reserve.ReasonCancelled); err != nil {
+		t.Fatalf("release must not fail on Redis errors: %v", err)
+	}
+	if f.rowsOf(bk) != 0 {
+		t.Fatal("postgres did not free the seats")
+	}
+	if f.cleanupRows() != 1 {
+		t.Fatalf("redis_cleanup rows = %d, want 1", f.cleanupRows())
+	}
+	if ttl := f.rdb.PTTL(ctx, f.seatKey("A1")).Val(); ttl != -1 {
+		t.Fatalf("precondition: stranded persistent marker expected, PTTL=%v", ttl)
+	}
+	if _, r := f.hold("u2", "A1"); r.OK {
+		t.Fatal("precondition: the stranded marker should still block the seat in Redis")
+	}
+	// Redis recovers; the sweeper's retry pass heals it.
+	f.svc = healthy
+	n, err := f.newSweeper().RetryCleanups(ctx)
+	if err != nil || n != 1 {
+		t.Fatalf("retry: n=%d err=%v", n, err)
+	}
+	if f.cleanupRows() != 0 {
+		t.Fatal("cleanup row not deleted after success")
+	}
+	if _, ok := f.marker("A1"); ok {
+		t.Fatal("marker still in Redis")
+	}
+	if _, r := f.hold("u2", "A1", "A2"); !r.OK {
+		t.Fatalf("seat cannot be held after the cleanup: %+v", r)
+	}
+	if f.rdb.Exists(ctx, "uhold:{"+f.show+"}:u1").Val() != 0 {
+		t.Fatal("u1's stale hold survived")
+	}
+}
+
+func TestSuccessfulReleaseLeavesNoCleanupRow(t *testing.T) {
+	f := newFX(t, 30)
+	_, bk, res := f.reserveFor("u1", "A1")
+	if _, err := f.svc.Release(context.Background(), bk, res.Seats, "PAYMENT_FAILED"); err != nil {
+		t.Fatal(err)
+	}
+	if f.cleanupRows() != 0 {
+		t.Fatalf("cleanup rows = %d after a successful release", f.cleanupRows())
+	}
+}
+
+func TestReleaseReplayHealsRedis(t *testing.T) {
+	f := newFX(t, 30)
+	ctx := context.Background()
+	healthy := f.svc
+	_, bk, res := f.reserveFor("u1", "A1")
+	if _, err := f.svc.Confirm(ctx, bk, res.Seats); err != nil {
+		t.Fatal(err)
+	}
+	f.svc = f.newSvc(&failGate{Gate: f.gate, failClear: true, failRelease: true}, f.gen)
+	if _, err := f.svc.Release(ctx, bk, res.Seats, reserve.ReasonCancelled); err != nil {
+		t.Fatal(err)
+	}
+	f.svc = healthy
+	got, err := f.svc.Release(ctx, bk, res.Seats, reserve.ReasonCancelled) // pure replay
+	if err != nil || len(got.Released) != 0 {
+		t.Fatalf("replay: %+v %v", got, err)
+	}
+	if _, ok := f.marker("A1"); ok {
+		t.Fatal("replay did not heal the stranded marker")
+	}
+	if f.cleanupRows() != 0 {
+		t.Fatal("replay left the cleanup row")
+	}
+	if _, r := f.hold("u2", "A1"); !r.OK {
+		t.Fatalf("hold after heal: %+v", r)
+	}
+}
+
+// A's retried cleanup must never harm B, who rebooked the seat.
+func TestRetriedCleanupNeverHarmsANewOwner(t *testing.T) {
+	f := newFX(t, 30)
+	ctx := context.Background()
+	healthy := f.svc
+	_, bkA, resA := f.reserveFor("u1", "A1")
+	if _, err := f.svc.Confirm(ctx, bkA, resA.Seats); err != nil {
+		t.Fatal(err)
+	}
+	f.svc = f.newSvc(&failGate{Gate: f.gate, failClear: true, failRelease: true}, f.gen)
+	if _, err := f.svc.Release(ctx, bkA, resA.Seats, reserve.ReasonCancelled); err != nil {
+		t.Fatal(err)
+	}
+	f.svc = healthy
+	// A's marker expires/is rebuilt away by other means; B takes the seat.
+	f.rdb.Del(ctx, f.seatKey("A1"))
+	_, bkB, _ := f.reserveFor("u2", "A1")
+	before := f.rdb.Get(ctx, f.seatKey("A1")).Val()
+	if n, err := f.newSweeper().RetryCleanups(ctx); err != nil || n != 1 {
+		t.Fatalf("retry: %d %v", n, err)
+	}
+	if after := f.rdb.Get(ctx, f.seatKey("A1")).Val(); after != before || before == "" {
+		t.Fatalf("B's key changed: %q -> %q", before, after)
+	}
+	if ttl := f.rdb.PTTL(ctx, f.seatKey("A1")).Val(); ttl <= 0 {
+		t.Fatalf("B's key lost its TTL: %v", ttl)
+	}
+	if b, _, ok := f.statusOf("A1"); !ok || b != bkB {
+		t.Fatal("B's Postgres row damaged")
+	}
+	// B's own hold records are intact too.
+	if f.rdb.Exists(ctx, "uhold:{"+f.show+"}:u2").Val() != 1 {
+		t.Fatal("B's uhold removed")
+	}
+}
+
+func TestExpiryWithRedisDownQueuesCleanupAndBacksOff(t *testing.T) {
+	f := newFX(t, 30)
+	ctx := context.Background()
+	healthy := f.svc
+	_, bk, _ := f.reserveFor("u1", "A1")
+	f.expire(bk, time.Minute)
+	f.svc = f.newSvc(&failGate{Gate: f.gate, failClear: true, failRelease: true}, f.gen)
+	if got, err := f.newSweeper().Sweep(ctx); err != nil || got.Seats != 1 {
+		t.Fatalf("sweep: %+v %v", got, err)
+	}
+	if f.cleanupRows() != 1 {
+		t.Fatalf("cleanup rows = %d", f.cleanupRows())
+	}
+	// Retry while Redis is still down: attempt counted, row pushed into the future.
+	if n, err := f.newSweeper().RetryCleanups(ctx); err != nil || n != 0 {
+		t.Fatalf("failing retry: %d %v", n, err)
+	}
+	if a := f.q1(`SELECT attempts FROM redis_cleanup`); a != 1 {
+		t.Fatalf("attempts = %d", a)
+	}
+	f.svc = healthy
+	if n, _ := f.newSweeper().RetryCleanups(ctx); n != 0 || f.cleanupRows() != 1 {
+		t.Fatal("a backed-off row was retried early")
+	}
+	if _, err := f.pool.Exec(ctx, `UPDATE redis_cleanup SET next_attempt_at = now()`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := f.newSweeper().RetryCleanups(ctx); err != nil || n != 1 || f.cleanupRows() != 0 {
+		t.Fatalf("healed retry: n=%d err=%v rows=%d", n, err, f.cleanupRows())
+	}
+	if _, r := f.hold("u1", "A1"); !r.OK {
+		t.Fatalf("hold after cleanup: %+v", r)
 	}
 }
