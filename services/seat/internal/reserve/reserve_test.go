@@ -1,0 +1,609 @@
+//go:build integration
+
+package reserve_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"seatflow/libs/events"
+	"seatflow/services/seat/internal/reserve"
+)
+
+func seatIDs(r reserve.Result) []string {
+	var out []string
+	for _, s := range r.Seats {
+		out = append(out, s.SeatID)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func TestReserveHappyPath(t *testing.T) {
+	f := newFX(t, 30)
+	h := f.mustHold("u1", "A1", "A2", "A3")
+	bk := newBooking()
+	req := f.req(h, bk)
+	res, err := f.svc.Reserve(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.BookingID != bk || len(res.Seats) != 3 || res.Replayed {
+		t.Fatalf("result %+v", res)
+	}
+	if got := strings.Join(seatIDs(res), ","); got != "A1,A2,A3" {
+		t.Fatalf("seats %s", got)
+	}
+
+	// Postgres: PENDING_PAYMENT rows with unique ownership versions and reserved_until ~ deadline.
+	rows, err := f.pool.Query(context.Background(),
+		`SELECT seat_id, ownership_version, status, reserved_until FROM seat_booking WHERE booking_id=$1 ORDER BY seat_id`, bk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for rows.Next() {
+		var seat, status string
+		var ver int64
+		var until time.Time
+		if err := rows.Scan(&seat, &ver, &status, &until); err != nil {
+			t.Fatal(err)
+		}
+		if status != "PENDING_PAYMENT" || !containsVersion(res, seat, ver) {
+			t.Fatalf("row %s status=%s ver=%d result=%+v", seat, status, ver, res.Seats)
+		}
+		if d := until.Sub(req.Deadline); d < -3*time.Second || d > 3*time.Second {
+			t.Fatalf("reserved_until %v not ~ deadline %v", until, req.Deadline)
+		}
+		if !until.Equal(res.ReservedUntil) {
+			t.Fatalf("result reservedUntil %v != row %v", res.ReservedUntil, until)
+		}
+		n++
+	}
+	rows.Close()
+	if n != 3 {
+		t.Fatalf("rows=%d", n)
+	}
+	if got := f.q1(`SELECT count(*) FROM seat_hold_history WHERE booking_id=$1 AND transition='RESERVED'`, bk); got != 3 {
+		t.Fatalf("history rows=%d", got)
+	}
+
+	// Outbox: one valid SeatsReserved, aggregate = show, seq 1.
+	var body []byte
+	var topic, key, agg string
+	var seq int64
+	if err := f.pool.QueryRow(context.Background(), `SELECT body, topic, key, aggregate_id, aggregate_seq FROM outbox WHERE aggregate_id=$1`, f.show).
+		Scan(&body, &topic, &key, &agg, &seq); err != nil {
+		t.Fatalf("outbox: %v", err)
+	}
+	env, err := events.Parse(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := events.ValidatePayload("SeatsReserved", env.Payload); err != nil {
+		t.Fatal(err)
+	}
+	if env.Type != "SeatsReserved" || env.Producer != "seat" || topic != "seat.events" || key != f.show || seq != 1 || env.AggregateSeq != 1 {
+		t.Fatalf("env=%+v topic=%s key=%s seq=%d", env, topic, key, seq)
+	}
+	var p struct {
+		BookingID string `json:"bookingId"`
+		HoldID    string `json:"holdId"`
+		UserID    string `json:"userId"`
+		Seats     []struct {
+			SeatID           string `json:"seatId"`
+			OwnershipVersion int64  `json:"ownershipVersion"`
+		} `json:"seats"`
+	}
+	if err := json.Unmarshal(env.Payload, &p); err != nil || p.BookingID != bk || p.HoldID != h.id || p.UserID != "u1" || len(p.Seats) != 3 {
+		t.Fatalf("payload %s err=%v", env.Payload, err)
+	}
+
+	// Redis: RESERVED, keys expire ~ deadline.
+	ctx := context.Background()
+	if st := f.rdb.HGet(ctx, "holdrec:{"+f.show+"}:"+h.id, "state").Val(); st != "RESERVED" {
+		t.Fatalf("holdrec state %q", st)
+	}
+	for _, s := range h.seats {
+		ttl := f.rdb.PTTL(ctx, f.seatKey(s)).Val()
+		if ttl < 9*time.Minute+50*time.Second-3*time.Second || ttl > 10*time.Minute+3*time.Second {
+			t.Fatalf("seat %s ttl %v not ~ deadline", s, ttl)
+		}
+	}
+}
+
+func containsVersion(r reserve.Result, seat string, ver int64) bool {
+	for _, s := range r.Seats {
+		if s.SeatID == seat && s.OwnershipVersion == ver {
+			return true
+		}
+	}
+	return false
+}
+
+func TestReserveIdempotentRetry(t *testing.T) {
+	f := newFX(t, 30)
+	h := f.mustHold("u1", "B1", "B2")
+	bk := newBooking()
+	first, err := f.svc.Reserve(context.Background(), f.req(h, bk))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := f.svc.Reserve(context.Background(), f.req(h, bk))
+	if err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if !second.Replayed || len(second.Seats) != len(first.Seats) || !second.ReservedUntil.Equal(first.ReservedUntil) {
+		t.Fatalf("first=%+v second=%+v", first, second)
+	}
+	for _, s := range first.Seats {
+		if !containsVersion(second, s.SeatID, s.OwnershipVersion) {
+			t.Fatalf("version changed on retry: %+v vs %+v", first, second)
+		}
+	}
+	if f.rowsOf(bk) != 2 || f.q1(`SELECT count(*) FROM outbox`) != 1 || f.q1(`SELECT count(*) FROM seat_hold_history WHERE booking_id=$1`, bk) != 2 {
+		t.Fatal("retry wrote extra rows")
+	}
+
+	// Even with the hold gone from Redis the retry succeeds and re-marks the seats.
+	if _, err := f.gate.Release(context.Background(), f.show, "u1", h.id, h.gen); err != nil {
+		t.Fatal(err)
+	}
+	f.rdb.Del(context.Background(), f.seatKey("B1"), f.seatKey("B2"))
+	again, err := f.svc.Reserve(context.Background(), f.req(h, bk))
+	if err != nil || !again.Replayed {
+		t.Fatalf("retry after redis loss: %+v %v", again, err)
+	}
+	for s, st := range f.states("B1", "B2") {
+		if st != "HELD" {
+			t.Fatalf("seat %s not re-marked: %s", s, st)
+		}
+	}
+	if f.q1(`SELECT count(*) FROM outbox`) != 1 {
+		t.Fatal("extra outbox rows")
+	}
+}
+
+func TestReserveBookingIDBoundToShow(t *testing.T) {
+	f := newFX(t, 30)
+	h := f.mustHold("u1", "A1")
+	bk := newBooking()
+	if _, err := f.svc.Reserve(context.Background(), f.req(h, bk)); err != nil {
+		t.Fatal(err)
+	}
+	other := f.req(h, bk)
+	other.ShowID = "some-other-show"
+	_, err := f.svc.Reserve(context.Background(), other)
+	f.wantCode(err, http.StatusConflict, "BOOKING_ID_CONFLICT")
+}
+
+func TestCrashAfterToReservingFreesKeysAfterTTL(t *testing.T) {
+	f := newFX(t, 30, func(c *reserve.Config) { c.ReservingTTL = 300 * time.Millisecond })
+	h := f.mustHold("u1", "A1", "A2")
+	f.svc.Hooks.AfterToReserving = func(context.Context) error { return errCrash }
+	bk := newBooking()
+	if _, err := f.svc.Reserve(context.Background(), f.req(h, bk)); err == nil || !strings.Contains(err.Error(), errCrash.Error()) {
+		t.Fatalf("want crash, got %v", err)
+	}
+	if f.rowsOf(bk) != 0 || f.q1(`SELECT count(*) FROM outbox`) != 0 {
+		t.Fatal("rows written by a crashed reserve")
+	}
+	for s, st := range f.states("A1", "A2") {
+		if st != "HELD" {
+			t.Fatalf("seat %s should still be blocked while RESERVING: %s", s, st)
+		}
+	}
+	time.Sleep(600 * time.Millisecond)
+	for s, st := range f.states("A1", "A2") {
+		if st != "FREE" {
+			t.Fatalf("seat %s not freed by the RESERVING TTL: %s", s, st)
+		}
+	}
+	// Hold works again for another user.
+	if h2, res := f.hold("u2", "A1", "A2"); !res.OK {
+		t.Fatalf("hold after TTL: %+v %+v", res, h2)
+	}
+}
+
+func TestCrashAfterCommitBeforeToReservedThenRetryRepairs(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		ttl   time.Duration
+		sleep time.Duration
+	}{
+		{"hold still RESERVING", 10 * time.Second, 0},
+		{"reserving ttl lapsed before retry", 200 * time.Millisecond, 500 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFX(t, 30, func(c *reserve.Config) { c.ReservingTTL = tc.ttl })
+			h := f.mustHold("u1", "B1", "B2", "B3")
+			f.svc.Hooks.AfterCommit = func(context.Context) error { return errCrash }
+			bk := newBooking()
+			if _, err := f.svc.Reserve(context.Background(), f.req(h, bk)); err == nil || !strings.Contains(err.Error(), errCrash.Error()) {
+				t.Fatalf("want crash, got %v", err)
+			}
+			if f.rowsOf(bk) != 3 || f.q1(`SELECT count(*) FROM outbox`) != 1 {
+				t.Fatal("commit did not persist rows + outbox")
+			}
+			time.Sleep(tc.sleep)
+			f.svc.Hooks = reserve.Hooks{}
+			res, err := f.svc.Reserve(context.Background(), f.req(h, bk))
+			if err != nil || !res.Replayed || len(res.Seats) != 3 {
+				t.Fatalf("retry: %+v %v", res, err)
+			}
+			if f.rowsOf(bk) != 3 || f.q1(`SELECT count(*) FROM outbox`) != 1 {
+				t.Fatal("retry wrote extra rows")
+			}
+			for _, s := range h.seats {
+				ttl := f.rdb.PTTL(context.Background(), f.seatKey(s)).Val()
+				if ttl < 9*time.Minute {
+					t.Fatalf("seat %s not repaired, ttl %v", s, ttl)
+				}
+			}
+		})
+	}
+}
+
+func TestBeforeCommitFailureRollsBackAndFreesKeys(t *testing.T) {
+	f := newFX(t, 30)
+	h := f.mustHold("u1", "B4", "B5")
+	f.svc.Hooks.BeforeCommit = func(context.Context) error { return errCrash }
+	bk := newBooking()
+	if _, err := f.svc.Reserve(context.Background(), f.req(h, bk)); err == nil {
+		t.Fatal("want failure")
+	}
+	if f.rowsOf(bk) != 0 || f.q1(`SELECT count(*) FROM outbox`) != 0 || f.q1(`SELECT count(*) FROM seat_hold_history`) != 0 ||
+		f.q1(`SELECT count(*) FROM aggregate_seq`) != 0 {
+		t.Fatal("rollback left rows behind (including aggregate_seq)")
+	}
+	for s, st := range f.states("B4", "B5") {
+		if st != "FREE" {
+			t.Fatalf("seat %s not freed by AbortReserving: %s", s, st)
+		}
+	}
+	if n := f.rdb.Exists(context.Background(), "holdrec:{"+f.show+"}:"+h.id).Val(); n != 0 {
+		t.Fatal("holdrec not removed")
+	}
+}
+
+func TestConflictReportsAllConflictingSeatsAndLeavesNoPartialRows(t *testing.T) {
+	f := newFX(t, 30)
+	// Redis forgot (forced): another booking already owns A2 and A3 in Postgres.
+	for _, s := range []string{"A2", "A3"} {
+		if _, err := f.pool.Exec(context.Background(),
+			`INSERT INTO seat_booking (show_id, seat_id, booking_id, ownership_version, status, reserved_until)
+			 VALUES ($1,$2,'other-bk',nextval('ownership_seq'),'PENDING_PAYMENT', now() + interval '10 minutes')`, f.show, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := f.mustHold("u1", "A1", "A2", "A3", "A4")
+	bk := newBooking()
+	_, err := f.svc.Reserve(context.Background(), f.req(h, bk))
+	e := f.wantCode(err, http.StatusConflict, "SEAT_CONFLICT")
+	sort.Strings(e.SeatIDs)
+	if strings.Join(e.SeatIDs, ",") != "A2,A3" {
+		t.Fatalf("conflicting seats %v, want A2,A3", e.SeatIDs)
+	}
+	if f.rowsOf(bk) != 0 || f.q1(`SELECT count(*) FROM seat_booking`) != 2 || f.q1(`SELECT count(*) FROM outbox`) != 0 {
+		t.Fatal("partial rows left behind")
+	}
+	for s, st := range f.states("A1", "A4") {
+		if st != "FREE" {
+			t.Fatalf("hold not released after conflict: %s %s", s, st)
+		}
+	}
+}
+
+func TestFencingGenerationBumpInvalidatesOldToken(t *testing.T) {
+	f := newFX(t, 30)
+	h := f.mustHold("u1", "A1")
+	f.runID.Store("reserve-test-run-2") // Redis "restarted"
+	if err := f.gen.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.svc.Reserve(context.Background(), f.req(h, newBooking()))
+	f.wantCode(err, http.StatusConflict, "HOLD_INVALID")
+	if f.q1(`SELECT count(*) FROM seat_booking`) != 0 {
+		t.Fatal("rows written with a stale token")
+	}
+}
+
+func TestFencingGenerationReCheckedUnderShareLock(t *testing.T) {
+	f := newFX(t, 30)
+	h := f.mustHold("u1", "A1")
+	// The generation moves in Postgres between ToReserving and the transaction.
+	f.svc.Hooks.AfterToReserving = func(ctx context.Context) error {
+		_, err := f.pool.Exec(ctx, `UPDATE redis_generation SET generation = generation + 1`)
+		return err
+	}
+	_, err := f.svc.Reserve(context.Background(), f.req(h, newBooking()))
+	f.wantCode(err, http.StatusConflict, "HOLD_INVALID")
+	if f.q1(`SELECT count(*) FROM seat_booking`) != 0 {
+		t.Fatal("rows written under a stale generation")
+	}
+}
+
+func TestForgedCounterOrHoldRejected(t *testing.T) {
+	f := newFX(t, 30)
+	h := f.mustHold("u1", "A1")
+	for name, mut := range map[string]func(*reserve.Request){
+		"counter":    func(r *reserve.Request) { r.Fencing.Counter++ },
+		"holdId":     func(r *reserve.Request) { r.HoldID = "00000000-0000-4000-8000-000000000000" },
+		"userId":     func(r *reserve.Request) { r.UserID = "u2" },
+		"future gen": func(r *reserve.Request) { r.Fencing.Generation++ },
+	} {
+		req := f.req(h, newBooking())
+		mut(&req)
+		_, err := f.svc.Reserve(context.Background(), req)
+		e := asErr(t, err)
+		if e.Code != "HOLD_INVALID" {
+			t.Fatalf("%s: %+v", name, e)
+		}
+	}
+	// None of the rejected attempts may have disturbed the real hold.
+	if st := f.rdb.HGet(context.Background(), "holdrec:{"+f.show+"}:"+h.id, "state").Val(); st != "HELD" {
+		t.Fatalf("hold state %q after rejected attempts", st)
+	}
+	if _, err := f.svc.Reserve(context.Background(), f.req(h, newBooking())); err != nil {
+		t.Fatalf("legit reserve after forged attempts: %v", err)
+	}
+}
+
+func TestOutdatedShowVersionRejected(t *testing.T) {
+	f := newFX(t, 30)
+	h := f.mustHold("u1", "A1")
+	// Lag window: Postgres moved on, Redis holds not yet invalidated.
+	if _, err := f.pool.Exec(context.Background(), `UPDATE show_state SET show_version = 4 WHERE show_id=$1`, f.show); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.svc.Reserve(context.Background(), f.req(h, newBooking()))
+	f.wantCode(err, http.StatusConflict, "SHOW_VERSION_MISMATCH")
+	if f.q1(`SELECT count(*) FROM seat_booking`) != 0 {
+		t.Fatal("rows written for an outdated show version")
+	}
+
+	// A request whose version differs from the version the hold was made at.
+	f2 := newFX(t, 30)
+	h2 := f2.mustHold("u1", "A1")
+	r := f2.req(h2, newBooking())
+	r.ShowVersion = showVersion - 1
+	_, err = f2.svc.Reserve(context.Background(), r)
+	f2.wantCode(err, http.StatusConflict, "SHOW_VERSION_MISMATCH")
+}
+
+func TestClosedOrCancelledShowRejected(t *testing.T) {
+	for _, status := range []string{"CANCELLED", "CLOSED"} {
+		t.Run(status, func(t *testing.T) {
+			f := newFX(t, 30)
+			h := f.mustHold("u1", "A1")
+			if _, err := f.pool.Exec(context.Background(), `UPDATE show_state SET status=$2 WHERE show_id=$1`, f.show, status); err != nil {
+				t.Fatal(err)
+			}
+			_, err := f.svc.Reserve(context.Background(), f.req(h, newBooking()))
+			f.wantCode(err, http.StatusConflict, "SHOW_NOT_BOOKABLE")
+			if f.q1(`SELECT count(*) FROM seat_booking`) != 0 {
+				t.Fatal("rows written for a non-open show")
+			}
+		})
+	}
+}
+
+func TestUnknownShowRejected(t *testing.T) {
+	f := newFX(t, 30)
+	h := f.mustHold("u1", "A1")
+	if _, err := f.pool.Exec(context.Background(), `DELETE FROM show_layout WHERE show_id=$1`, f.show); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(context.Background(), `DELETE FROM show_state WHERE show_id=$1`, f.show); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.svc.Reserve(context.Background(), f.req(h, newBooking()))
+	f.wantCode(err, http.StatusNotFound, "SHOW_NOT_FOUND")
+}
+
+func TestStaleOrReleasedHoldRejected(t *testing.T) {
+	f := newFX(t, 30)
+	h := f.mustHold("u1", "A1", "A2")
+	if res, err := f.gate.Release(context.Background(), f.show, "u1", h.id, h.gen); err != nil || !res.OK {
+		t.Fatalf("release: %+v %v", res, err)
+	}
+	_, err := f.svc.Reserve(context.Background(), f.req(h, newBooking()))
+	f.wantCode(err, http.StatusConflict, "HOLD_INVALID")
+
+	// A hold that expired / was lost: seat keys gone but uhold + holdrec remain.
+	h2 := f.mustHold("u2", "B1")
+	f.rdb.Del(context.Background(), f.seatKey("B1"))
+	_, err = f.svc.Reserve(context.Background(), f.req(h2, newBooking()))
+	f.wantCode(err, http.StatusConflict, "HOLD_INVALID")
+	if f.q1(`SELECT count(*) FROM seat_booking`) != 0 {
+		t.Fatal("rows written for a lost hold")
+	}
+}
+
+func TestDeadlineClampedToHardCap(t *testing.T) {
+	f := newFX(t, 30)
+	h := f.mustHold("u1", "A1")
+	req := f.req(h, newBooking())
+	req.Deadline = time.Now().Add(3 * time.Hour)
+	res, err := f.svc.Reserve(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var secs float64
+	if err := f.pool.QueryRow(context.Background(), `SELECT extract(epoch FROM reserved_until - now()) FROM seat_booking WHERE booking_id=$1`, req.BookingID).Scan(&secs); err != nil {
+		t.Fatal(err)
+	}
+	if secs > 15*60 || secs < 15*60-5 {
+		t.Fatalf("reserved_until is %.1fs ahead, want ~900 (hard cap)", secs)
+	}
+	_ = res
+
+	h2 := f.mustHold("u2", "A2")
+	past := f.req(h2, newBooking())
+	past.Deadline = time.Now().Add(-time.Minute)
+	_, err = f.svc.Reserve(context.Background(), past)
+	f.wantCode(err, http.StatusBadRequest, "VALIDATION_ERROR")
+	zero := f.req(h2, newBooking())
+	zero.Deadline = time.Time{}
+	_, err = f.svc.Reserve(context.Background(), zero)
+	f.wantCode(err, http.StatusBadRequest, "VALIDATION_ERROR")
+}
+
+func TestRequestValidation(t *testing.T) {
+	f := newFX(t, 30)
+	h := f.mustHold("u1", "A1")
+	for name, mut := range map[string]func(*reserve.Request){
+		"empty booking": func(r *reserve.Request) { r.BookingID = "" },
+		"bad booking":   func(r *reserve.Request) { r.BookingID = "a b" },
+		"brace show":    func(r *reserve.Request) { r.ShowID = "x{y}" },
+		"empty hold":    func(r *reserve.Request) { r.HoldID = "" },
+		"empty user":    func(r *reserve.Request) { r.UserID = "" },
+		"comma user":    func(r *reserve.Request) { r.UserID = "a,b" },
+		"neg version":   func(r *reserve.Request) { r.ShowVersion = -1 },
+		"zero gen":      func(r *reserve.Request) { r.Fencing.Generation = 0 },
+	} {
+		req := f.req(h, newBooking())
+		mut(&req)
+		_, err := f.svc.Reserve(context.Background(), req)
+		if e := asErr(t, err); e.Status != http.StatusBadRequest || e.Code != "VALIDATION_ERROR" {
+			t.Fatalf("%s: %+v", name, e)
+		}
+	}
+}
+
+func TestFailsClosedWhenGenerationNotReadyOrRedisDown(t *testing.T) {
+	f := newFX(t, 30)
+	h := f.mustHold("u1", "A1")
+
+	// Generation manager not ready: 503, nothing touched.
+	notReady := f.newSvc(f.gate, notOK{})
+	_, err := notReady.Reserve(context.Background(), f.req(h, newBooking()))
+	f.wantCode(err, http.StatusServiceUnavailable, "GENERATION_RECOVERING")
+
+	// Redis unreachable: 503 and, crucially, no Postgres-only fallback.
+	down := newDownGate()
+	svc := f.newSvc(down, f.gen)
+	bk := newBooking()
+	_, err = svc.Reserve(context.Background(), f.req(h, bk))
+	f.wantCode(err, http.StatusServiceUnavailable, "REDIS_UNAVAILABLE")
+	if f.q1(`SELECT count(*) FROM seat_booking`) != 0 || f.q1(`SELECT count(*) FROM outbox`) != 0 {
+		t.Fatal("reserve wrote Postgres rows without the Redis ToReserving step")
+	}
+}
+
+// A retry that arrives while an earlier attempt crashed after ToReserving (still
+// RESERVING, no rows) must not be told the hold is dead: it is told to retry.
+func TestRetryWhileReservingIsInFlight(t *testing.T) {
+	f := newFX(t, 30)
+	h := f.mustHold("u1", "A1", "A2")
+	f.svc.Hooks.AfterToReserving = func(context.Context) error { return errCrash }
+	bk := newBooking()
+	_, _ = f.svc.Reserve(context.Background(), f.req(h, bk))
+	f.svc.Hooks = reserve.Hooks{}
+	_, err := f.svc.Reserve(context.Background(), f.req(h, bk))
+	f.wantCode(err, http.StatusConflict, "RESERVE_IN_PROGRESS")
+	if f.rowsOf(bk) != 0 {
+		t.Fatal("rows written")
+	}
+}
+
+// Concurrent duplicates of one booking: exactly one set of rows, one outbox
+// event, and every caller gets either the identical rows or RESERVE_IN_PROGRESS.
+func TestConcurrentDuplicateReserve(t *testing.T) {
+	f := newFX(t, 30)
+	h := f.mustHold("u1", "A1", "A2", "A3")
+	bk := newBooking()
+	const n = 12
+	type out struct {
+		res reserve.Result
+		err error
+	}
+	outs := make(chan out, n)
+	start := make(chan struct{})
+	for i := 0; i < n; i++ {
+		go func() {
+			<-start
+			r, err := f.svc.Reserve(context.Background(), f.req(h, bk))
+			outs <- out{r, err}
+		}()
+	}
+	close(start)
+	var ok []reserve.Result
+	for i := 0; i < n; i++ {
+		o := <-outs
+		switch {
+		case o.err == nil:
+			ok = append(ok, o.res)
+		case code(o.err) == "RESERVE_IN_PROGRESS":
+		default:
+			t.Fatalf("unexpected: %v", o.err)
+		}
+	}
+	if len(ok) == 0 {
+		t.Fatal("nobody succeeded")
+	}
+	for _, r := range ok {
+		for _, s := range ok[0].Seats {
+			if !containsVersion(r, s.SeatID, s.OwnershipVersion) {
+				t.Fatalf("different versions across duplicates: %+v vs %+v", r, ok[0])
+			}
+		}
+	}
+	if f.rowsOf(bk) != 3 || f.q1(`SELECT count(*) FROM outbox`) != 1 || f.q1(`SELECT count(*) FROM seat_hold_history`) != 3 {
+		t.Fatal("duplicates wrote extra rows")
+	}
+	if _, err := f.svc.Reserve(context.Background(), f.req(h, bk)); err != nil {
+		t.Fatalf("final retry: %v", err)
+	}
+}
+
+// Two bookings race for overlapping seats inside Postgres: the second insert
+// blocks on the first's uncommitted unique-index entry, then loses with ALL its
+// conflicting seats once the first commits. Redis amnesia (deleted keys) is how
+// two live holds on the same seats can coexist.
+func TestSecondInsertBlocksOnUncommittedFirstThenConflicts(t *testing.T) {
+	f := newFX(t, 30)
+	hA := f.mustHold("uA", "A1", "A2", "A3")
+	inTx := make(chan struct{})
+	release := make(chan struct{})
+	f.svc.Hooks.BeforeCommit = func(context.Context) error {
+		close(inTx)
+		<-release
+		return nil
+	}
+	aDone := make(chan error, 1)
+	bkA := newBooking()
+	go func() { _, err := f.svc.Reserve(context.Background(), f.req(hA, bkA)); aDone <- err }()
+	<-inTx // A has inserted its rows and holds them uncommitted
+
+	// Redis loses A's seat keys; B holds an overlapping set and reserves with a
+	// hook-free service. Its INSERT must wait for A.
+	f.rdb.Del(context.Background(), f.seatKey("A1"), f.seatKey("A2"), f.seatKey("A3"))
+	hB := f.mustHold("uB", "A2", "A3", "A4")
+	svcB := f.newSvc(f.gate, f.gen)
+	bDone := make(chan error, 1)
+	bkB := newBooking()
+	go func() { _, err := svcB.Reserve(context.Background(), f.req(hB, bkB)); bDone <- err }()
+	select {
+	case err := <-bDone:
+		t.Fatalf("B finished before A committed: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(release)
+	if err := <-aDone; err != nil {
+		t.Fatal(err)
+	}
+	e := f.wantCode(<-bDone, http.StatusConflict, "SEAT_CONFLICT")
+	sort.Strings(e.SeatIDs)
+	if strings.Join(e.SeatIDs, ",") != "A2,A3" {
+		t.Fatalf("B conflicts %v, want A2,A3", e.SeatIDs)
+	}
+	if f.rowsOf(bkA) != 3 || f.rowsOf(bkB) != 0 {
+		t.Fatalf("rows A=%d B=%d", f.rowsOf(bkA), f.rowsOf(bkB))
+	}
+}

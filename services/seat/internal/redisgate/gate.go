@@ -53,8 +53,8 @@ type HoldParams struct {
 
 // Gate runs the hold scripts against one Redis.
 type Gate struct {
-	rdb                                                                        *redis.Client
-	hold, renew, release, toReserving, toReserved, abortReserv, invalidateHold *redis.Script
+	rdb                                                                                     *redis.Client
+	hold, renew, release, toReserving, toReserved, abortReserv, invalidateHold, clearMarker *redis.Script
 }
 
 // New loads and registers the embedded scripts.
@@ -67,7 +67,7 @@ func New(rdb *redis.Client) *Gate {
 		return redis.NewScript(string(b))
 	}
 	return &Gate{rdb: rdb, hold: load("hold"), renew: load("renew"), release: load("release"),
-		toReserving: load("to_reserving"), toReserved: load("to_reserved"), abortReserv: load("abort_reserving"), invalidateHold: load("invalidate_hold")}
+		toReserving: load("to_reserving"), toReserved: load("to_reserved"), abortReserv: load("abort_reserving"), invalidateHold: load("invalidate_hold"), clearMarker: load("clear_marker")}
 }
 
 func genKey() string                { return "sf:gen" }
