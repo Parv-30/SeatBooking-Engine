@@ -55,7 +55,7 @@ test-int: ## integration tests against the running stack (make up first); packag
 > set -e; \
 >  running="$$($(COMPOSE) --profile core ps --status running --services seat waiting-room | tr '\r\n' '  ')"; \
 >  if [ -n "$$(echo $$running)" ]; then echo "stopping $$running during the run (their sweeper, generation manager and relay would race the tests on the same Postgres/Redis)"; $(COMPOSE) --profile core stop $$running; fi; \
->  trap 'if [ -n "$$(echo $$running)" ]; then $(COMPOSE) --profile core start $$running; fi' EXIT; \
+>  trap 'if [ -n "$$(echo $$running)" ]; then $(COMPOSE) --profile core up -d --wait $$running; fi' EXIT; \
 >  for m in $(GO_MODULES); do test -f $$m/go.mod || continue; echo "== $$m"; (cd $$m && go test -tags integration -p 1 $(RACE) ./...); done
 
 test-java:
@@ -65,13 +65,14 @@ lint: env ## gofmt, go vet, shell syntax and compose validation
 > set -e; for m in $(GO_MODULES); do test -f $$m/go.mod || continue; echo "== $$m"; (cd $$m && go vet ./... && test -z "$$(gofmt -l .)"); done
 > bash -n tools/lib.sh tools/checks/*.sh tools/keycloak/*.sh tools/schema-compat.sh
 > $(COMPOSE) --profile core --profile tools config -q
+> $(COMPOSE) -f deploy/compose/docker-compose.loadtest.yml --profile core config -q
 
 schema-compat: ## fail on backward-incompatible event schema changes (BASE=origin/main)
 > bash tools/schema-compat.sh $(or $(BASE),origin/main)
 
 loadtest: ## k6 spike on the hot show (k6 runs outside Compose; needs the loadtest override up, a seeded show, see loadtest/README.md). SCRIPT=hot-show.js|waiting-room.js, VUS=, ...
 > @command -v k6 >/dev/null || { echo "k6 is not installed (see https://grafana.com/docs/k6/latest/set-up/install-k6/); it runs outside Compose" >&2; exit 1; }
-> @test -f loadtest/.generated/users.json || (cd loadtest && go run ./tokens)
+> @f=loadtest/.generated/users.json; if [ ! -f $$f ] || [ -n "$$(find $$f -mmin +90 2>/dev/null)" ]; then echo "minting loadtest tokens (users.json missing or older than 90 minutes)"; (cd loadtest && go run ./tokens); fi
 > cd loadtest && k6 run $(or $(SCRIPT),hot-show.js)
 
 reconcile: ## post-run check: loadtest/invariants.sql + Redis-vs-Postgres comparison; exit 1 on any discrepancy (SHOW=id[,id] limits the Redis comparison)

@@ -67,7 +67,14 @@ http DELETE "$SEAT_URL/internal/v1/reservations/$booking" "$svc" \
   "$(printf '{"ownershipVersions":{"A1":%s},"reason":"PAYMENT_FAILED"}' "${ov:-0}")"
 assert_eq "release of a CONFIRMED seat with a non-cancel reason is refused (409)" "409" "$HTTP_CODE"
 
+# The snapshot reads seat_booking in Postgres first, so state CONFIRMED proves the
+# durable row (not just a lingering Redis hold) is what keeps the seat unavailable.
+http GET "$SEAT_URL/v1/shows/$SHOW/seats" "$c2"
+a1_state="$(printf '%s' "$HTTP_BODY" | js 'let o; try { o = JSON.parse(require("fs").readFileSync(0,"utf8")); } catch (e) { process.exit(0); }
+  const s = (o.seats || []).find((x) => x.seatId === "A1"); if (s) process.stdout.write(s.state);')"
+assert_eq "snapshot shows A1 as CONFIRMED (Postgres row)" "CONFIRMED" "$a1_state"
+
 http POST "$SEAT_URL/v1/shows/$SHOW/holds" "$c2" "$(hold_body A1)" -H "Idempotency-Key: $(uuid)"
-assert_eq "confirmed seat stays unavailable (409)" "409" "$HTTP_CODE"
+assert_eq "confirmed seat cannot be held by another user (409)" "409" "$HTTP_CODE"
 
 finish

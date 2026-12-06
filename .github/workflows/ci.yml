@@ -19,10 +19,18 @@ jobs:
       fail-fast: false
       matrix:
         module: [libs/events, libs/platform, services/seat, services/waiting-room, loadtest, tools/reconcile]
+        go-version: [""] # "" = the version in the module's go.mod
+        include:
+          # the release images build with Go 1.24 (see the Dockerfiles)
+          - module: services/seat
+            go-version: "1.24"
+          - module: services/waiting-room
+            go-version: "1.24"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
+          go-version: ${{ matrix.go-version }}
           go-version-file: ${{ matrix.module }}/go.mod
           cache-dependency-path: ${{ matrix.module }}/go.sum
       - name: lint
@@ -105,6 +113,26 @@ jobs:
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+  scan-images:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [seat, waiting-room]
+    steps:
+      - uses: actions/checkout@v4
+      - name: build the ${{ matrix.service }} image
+        run: docker build -f services/${{ matrix.service }}/Dockerfile -t seatflow/${{ matrix.service }}:ci .
+      - name: Trivy image scan (vulnerabilities and secrets)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: seatflow/${{ matrix.service }}:ci
+          scan-type: image
           scanners: vuln,secret
           severity: HIGH,CRITICAL
           ignore-unfixed: true

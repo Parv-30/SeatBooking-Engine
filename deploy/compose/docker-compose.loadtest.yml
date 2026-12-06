@@ -4,14 +4,15 @@
 # Seat and Waiting Room verify JWTs against a static JWKS instead of Keycloak, so k6
 # can mint 10k distinct users locally without hammering the identity provider.
 # The token minter (Task 14) writes loadtest/.generated/jwks.json (gitignored) and
-# signs tokens with the matching key; this file only mounts that directory.
+# signs tokens with the matching key; this file only mounts that one file (never the directory: it also holds users.json).
 # The issuer stays the Keycloak realm issuer, so the minter must use the same `iss`.
 services:
   jwks:
-    image: nginx:1.27.3-alpine
+    image: nginx:1.27.3-alpine@sha256:814a8e88df978ade80e584cc5b333144b9372a8e3c98872d07137dbf3b44d0e4
     profiles: ["core"]
     volumes:
-      - ../../loadtest/.generated:/usr/share/nginx/html:ro
+      # only the public JWKS; .generated also holds users.json (bearer tokens)
+      - ../../loadtest/.generated/jwks.json:/usr/share/nginx/html/jwks.json:ro
     mem_limit: 32m
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/jwks.json"]
