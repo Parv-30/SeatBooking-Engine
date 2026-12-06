@@ -31,15 +31,15 @@ sql_as booking_owner "$(pw booking OWNER)" "CREATE TABLE booking.smoke_t (id int
 
 assert_succeeds "audit_app can INSERT"   sql_as audit_app "$(pw audit APP)" "INSERT INTO audit.smoke_t VALUES (1)"
 assert_eq "audit_app can SELECT" "1" "$(sql_as audit_app "$(pw audit APP)" "SELECT count(*) FROM audit.smoke_t")"
-assert_fails "audit_app cannot UPDATE"   sql_as audit_app "$(pw audit APP)" "UPDATE audit.smoke_t SET id = 2"
-assert_fails "audit_app cannot DELETE"   sql_as audit_app "$(pw audit APP)" "DELETE FROM audit.smoke_t"
-assert_fails "audit_app cannot TRUNCATE" sql_as audit_app "$(pw audit APP)" "TRUNCATE audit.smoke_t"
+assert_fails_with "audit_app cannot UPDATE" "permission denied" sql_as audit_app "$(pw audit APP)" "UPDATE audit.smoke_t SET id = 2"
+assert_fails_with "audit_app cannot DELETE" "permission denied" sql_as audit_app "$(pw audit APP)" "DELETE FROM audit.smoke_t"
+assert_fails_with "audit_app cannot TRUNCATE" "permission denied" sql_as audit_app "$(pw audit APP)" "TRUNCATE audit.smoke_t"
 
 assert_succeeds "booking_app can INSERT and UPDATE its own schema" \
   sql_as booking_app "$(pw booking APP)" "INSERT INTO booking.smoke_t VALUES (1); UPDATE booking.smoke_t SET id = 2"
-assert_fails "seat_app cannot read the booking schema" \
+assert_fails_with "seat_app cannot read the booking schema" "permission denied" \
   sql_as seat_app "$(pw seat APP)" "SELECT * FROM booking.smoke_t"
-assert_fails "wrong password is rejected" \
+assert_fails_with "wrong password is rejected" "password authentication failed" \
   sql_as audit_app "wrong-password" "SELECT 1"
 
 finish

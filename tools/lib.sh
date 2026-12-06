@@ -32,6 +32,19 @@ assert_fails() {
   local name="$1"; shift
   if "$@" >/dev/null 2>&1; then bad "$name (command succeeded but must fail)"; else ok "$name"; fi
 }
+# assert_fails_with <name> <expected-substring> <command...>
+# Like assert_fails, but the failure must also mention <expected-substring> in its
+# stdout/stderr, so an unrelated failure (bad password, container down) cannot pass.
+assert_fails_with() {
+  local name="$1" want="$2" out; shift 2
+  if out="$("$@" 2>&1)"; then
+    bad "$name (command succeeded but must fail)"
+  elif [[ "$out" == *"$want"* ]]; then
+    ok "$name"
+  else
+    bad "$name (failed, but output did not contain '$want': $(echo "$out" | head -n 1))"
+  fi
+}
 finish() {
   echo "  -> $PASS passed, $FAIL failed"
   [ "$FAIL" -eq 0 ]
