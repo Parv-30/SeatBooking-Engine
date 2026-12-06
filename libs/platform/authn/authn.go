@@ -24,13 +24,22 @@ import (
 	"seatflow/libs/platform/httpx"
 )
 
+// ErrJWKSUnavailable is returned when no signing keys are known and they cannot
+// be fetched right now. The middleware maps it to 503.
+var ErrJWKSUnavailable = errors.New("authn: signing keys unavailable")
+
 // Config configures a Verifier.
 type Config struct {
 	Issuer      string
 	JWKSURL     string
 	Audience    string
 	JWKSRefresh time.Duration // cache lifetime of the JWKS; default 10m
-	HTTPClient  *http.Client  // default: 5s timeout
+	// MinFetchInterval is the minimum gap between JWKS fetch attempts for TTL
+	// refreshes and cold-start retries (default 2s). Failed fetches are bounded by it.
+	MinFetchInterval time.Duration
+	// ForcedRefreshInterval bounds fetches forced by an unknown kid (default 5s).
+	ForcedRefreshInterval time.Duration
+	HTTPClient            *http.Client // default: 5s timeout
 }
 
 // User is the authenticated caller.
@@ -62,18 +71,21 @@ func WithUser(ctx context.Context, u User) context.Context {
 	return context.WithValue(ctx, ctxKey{}, u)
 }
 
-// minForcedRefresh bounds how often an unknown kid can force a JWKS fetch, so
-// garbage tokens cannot turn the service into a JWKS-endpoint hammer.
-const minForcedRefresh = 5 * time.Second
+type fetchCall struct {
+	done chan struct{}
+	err  error
+}
 
 // Verifier validates bearer tokens.
 type Verifier struct {
 	cfg Config
 
-	mu         sync.Mutex
-	keys       map[string]any
-	fetchedAt  time.Time
-	lastForced time.Time
+	mu          sync.Mutex
+	keys        map[string]any
+	fetchedAt   time.Time
+	lastAttempt time.Time
+	lastForced  time.Time
+	inflight    *fetchCall
 }
 
 // New builds a Verifier. The JWKS is fetched lazily on first use so a service can
@@ -85,26 +97,48 @@ func New(cfg Config) (*Verifier, error) {
 	if cfg.JWKSRefresh <= 0 {
 		cfg.JWKSRefresh = 10 * time.Minute
 	}
+	if cfg.MinFetchInterval <= 0 {
+		cfg.MinFetchInterval = 2 * time.Second
+	}
+	if cfg.ForcedRefreshInterval <= 0 {
+		cfg.ForcedRefreshInterval = 5 * time.Second
+	}
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = &http.Client{Timeout: 5 * time.Second}
 	}
 	return &Verifier{cfg: cfg}, nil
 }
 
+func unauthorized(w http.ResponseWriter, msg string) {
+	w.Header().Set("WWW-Authenticate", "Bearer")
+	httpx.WriteError(w, http.StatusUnauthorized, "UNAUTHORIZED", msg, nil)
+}
+
+func bearer(h string) (string, bool) {
+	if len(h) > 7 && strings.EqualFold(h[:7], "Bearer ") {
+		return strings.TrimSpace(h[7:]), true
+	}
+	return "", false
+}
+
 // Middleware requires a valid bearer token and, if roles are given, at least one
-// of them. 401 for authentication failures, 403 for role mismatch.
+// of them. 401 for authentication failures, 403 for role mismatch, 503 when the
+// signing keys cannot be obtained at all.
 func (v *Verifier) Middleware(roles ...string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			h := r.Header.Get("Authorization")
-			raw, ok := strings.CutPrefix(h, "Bearer ")
+			raw, ok := bearer(r.Header.Get("Authorization"))
 			if !ok || raw == "" {
-				httpx.WriteError(w, http.StatusUnauthorized, "UNAUTHORIZED", "missing bearer token", nil)
+				unauthorized(w, "missing bearer token")
 				return
 			}
 			u, err := v.Verify(r.Context(), raw)
 			if err != nil {
-				httpx.WriteError(w, http.StatusUnauthorized, "UNAUTHORIZED", "invalid token", nil)
+				if errors.Is(err, ErrJWKSUnavailable) {
+					httpx.WriteError(w, http.StatusServiceUnavailable, "AUTH_UNAVAILABLE", "signing keys unavailable", nil)
+					return
+				}
+				unauthorized(w, "invalid token")
 				return
 			}
 			if len(roles) > 0 {
@@ -163,51 +197,107 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (User, error) {
 	return u, nil
 }
 
+// key returns the verification key for kid. Rules:
+//   - cold cache: one shared fetch, callers wait for it; failures are retried at
+//     most once per MinFetchInterval and meanwhile yield ErrJWKSUnavailable;
+//   - stale cache (TTL passed): keep serving the old keys, refresh in the background;
+//   - unknown kid on a warm cache: at most one forced refresh per ForcedRefreshInterval.
+//
+// The mutex is never held across network I/O.
 func (v *Verifier) key(ctx context.Context, kid string) (any, error) {
 	v.mu.Lock()
-	defer v.mu.Unlock()
 	now := time.Now()
 	fetched := false
-	if v.keys == nil || now.Sub(v.fetchedAt) > v.cfg.JWKSRefresh {
-		if err := v.fetchLocked(ctx, now); err != nil {
-			return nil, err
+	if v.keys == nil {
+		if v.inflight != nil || now.Sub(v.lastAttempt) >= v.cfg.MinFetchInterval {
+			c := v.startLocked(now)
+			v.mu.Unlock()
+			if err := v.wait(ctx, c); err != nil && !errors.Is(err, ErrJWKSUnavailable) {
+				return nil, err
+			}
+			v.mu.Lock()
+			fetched = true
 		}
-		fetched = true
+	} else if now.Sub(v.fetchedAt) > v.cfg.JWKSRefresh && v.inflight == nil && now.Sub(v.lastAttempt) >= v.cfg.MinFetchInterval {
+		v.startLocked(now) // background; this request uses the stale cache
+	}
+	if v.keys == nil {
+		v.mu.Unlock()
+		return nil, ErrJWKSUnavailable
 	}
 	if k, ok := v.keys[kid]; ok {
+		v.mu.Unlock()
 		return k, nil
 	}
-	// Unknown kid on a fresh cache: key rotation may have happened. One refresh,
-	// rate limited, then give up.
-	if !fetched && now.Sub(v.lastForced) >= minForcedRefresh {
+	if !fetched && now.Sub(v.lastForced) >= v.cfg.ForcedRefreshInterval {
 		v.lastForced = now
-		if err := v.fetchLocked(ctx, now); err != nil {
-			return nil, err
-		}
-		if k, ok := v.keys[kid]; ok {
+		c := v.startLocked(now)
+		v.mu.Unlock()
+		_ = v.wait(ctx, c)
+		v.mu.Lock()
+		k, ok := v.keys[kid]
+		v.mu.Unlock()
+		if ok {
 			return k, nil
 		}
+		return nil, errors.New("unknown kid")
 	}
-	return nil, fmt.Errorf("unknown kid")
+	v.mu.Unlock()
+	return nil, errors.New("unknown kid")
 }
 
-func (v *Verifier) fetchLocked(ctx context.Context, now time.Time) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, v.cfg.JWKSURL, nil)
+func (v *Verifier) wait(ctx context.Context, c *fetchCall) error {
+	select {
+	case <-c.done:
+		return c.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// startLocked starts (or joins) the single in-flight fetch. Caller holds v.mu.
+func (v *Verifier) startLocked(now time.Time) *fetchCall {
+	if v.inflight != nil {
+		return v.inflight
+	}
+	c := &fetchCall{done: make(chan struct{})}
+	v.inflight = c
+	v.lastAttempt = now
+	go func() {
+		keys, err := v.fetch()
+		v.mu.Lock()
+		if err == nil {
+			v.keys, v.fetchedAt = keys, time.Now()
+		}
+		v.inflight = nil
+		v.mu.Unlock()
+		if err != nil {
+			err = fmt.Errorf("%w: %v", ErrJWKSUnavailable, err)
+		}
+		c.err = err
+		close(c.done)
+	}()
+	return c
+}
+
+func (v *Verifier) fetch() (map[string]any, error) {
+	req, err := http.NewRequest(http.MethodGet, v.cfg.JWKSURL, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	resp, err := v.cfg.HTTPClient.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("jwks: status %d", resp.StatusCode)
+		return nil, fmt.Errorf("jwks: status %d", resp.StatusCode)
 	}
 	var doc struct {
 		Keys []struct {
 			Kty string `json:"kty"`
 			Kid string `json:"kid"`
+			Use string `json:"use"`
 			Crv string `json:"crv"`
 			N   string `json:"n"`
 			E   string `json:"e"`
@@ -216,14 +306,17 @@ func (v *Verifier) fetchLocked(ctx context.Context, now time.Time) error {
 		} `json:"keys"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&doc); err != nil {
-		return err
+		return nil, err
 	}
 	keys := make(map[string]any, len(doc.Keys))
 	for _, k := range doc.Keys {
+		if k.Use != "" && k.Use != "sig" {
+			continue
+		}
 		switch k.Kty {
 		case "RSA":
 			n, e := b64Int(k.N), b64Int(k.E)
-			if n == nil || e == nil || !e.IsInt64() {
+			if n == nil || e == nil || !e.IsInt64() || n.BitLen() < 2048 {
 				continue
 			}
 			keys[k.Kid] = &rsa.PublicKey{N: n, E: int(e.Int64())}
@@ -232,21 +325,16 @@ func (v *Verifier) fetchLocked(ctx context.Context, now time.Time) error {
 				continue
 			}
 			x, y := b64Int(k.X), b64Int(k.Y)
-			if x == nil || y == nil {
+			if x == nil || y == nil || !elliptic.P256().IsOnCurve(x, y) {
 				continue
 			}
-			pub := &ecdsa.PublicKey{Curve: elliptic.P256(), X: x, Y: y}
-			if !pub.Curve.IsOnCurve(x, y) {
-				continue
-			}
-			keys[k.Kid] = pub
+			keys[k.Kid] = &ecdsa.PublicKey{Curve: elliptic.P256(), X: x, Y: y}
 		}
 	}
 	if len(keys) == 0 {
-		return errors.New("jwks: no usable keys")
+		return nil, errors.New("jwks: no usable keys")
 	}
-	v.keys, v.fetchedAt = keys, now
-	return nil
+	return keys, nil
 }
 
 func b64Int(s string) *big.Int {

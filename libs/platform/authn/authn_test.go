@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,6 +25,8 @@ type jwksServer struct {
 	*httptest.Server
 	hits atomic.Int32
 	keys atomic.Pointer[map[string]*rsa.PublicKey]
+	down atomic.Bool
+	hang atomic.Int64 // nanoseconds to stall before answering
 }
 
 func newJWKS(t *testing.T, keys map[string]*rsa.PublicKey) *jwksServer {
@@ -32,6 +35,13 @@ func newJWKS(t *testing.T, keys map[string]*rsa.PublicKey) *jwksServer {
 	s.keys.Store(&keys)
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.hits.Add(1)
+		if d := time.Duration(s.hang.Load()); d > 0 {
+			time.Sleep(d)
+		}
+		if s.down.Load() {
+			http.Error(w, "down", http.StatusInternalServerError)
+			return
+		}
 		var out struct {
 			Keys []map[string]string `json:"keys"`
 		}
@@ -149,28 +159,6 @@ func TestRejections(t *testing.T) {
 	}
 }
 
-func TestUnknownKidRefreshesOnceThen401(t *testing.T) {
-	v, _, js := setup(t)
-	rogue := genKey(t)
-	before := js.hits.Load()
-	code, _, _ := call(v, sign(t, rogue, "nope", claims(nil)))
-	if code != 401 {
-		t.Fatalf("want 401, got %d", code)
-	}
-	if got := js.hits.Load() - before; got != 1 {
-		t.Fatalf("want exactly 1 JWKS refresh, got %d", got)
-	}
-}
-
-func TestUnknownKidRefreshPicksUpRotatedKey(t *testing.T) {
-	v, _, js := setup(t)
-	newKey := genKey(t)
-	js.keys.Store(&map[string]*rsa.PublicKey{"k2": &newKey.PublicKey})
-	if code, _, _ := call(v, sign(t, newKey, "k2", claims(nil))); code != 200 {
-		t.Fatalf("want 200 after rotation, got %d", code)
-	}
-}
-
 func TestRoles(t *testing.T) {
 	v, key, _ := setup(t)
 	cust := sign(t, key, "k1", claims(nil))
@@ -194,5 +182,124 @@ func TestRoles(t *testing.T) {
 func TestNewValidatesConfig(t *testing.T) {
 	if _, err := New(Config{}); err == nil {
 		t.Fatal("empty config must fail")
+	}
+}
+
+func warm(t *testing.T, v *Verifier, key *rsa.PrivateKey) {
+	t.Helper()
+	if code, _, _ := call(v, sign(t, key, "k1", claims(nil))); code != 200 {
+		t.Fatalf("warm-up failed: %d", code)
+	}
+}
+
+func TestForcedRefreshUnknownKid(t *testing.T) {
+	v, key, js := setup(t)
+	warm(t, v, key)
+	rogue := genKey(t)
+	base := js.hits.Load()
+
+	// (a) unknown kid: exactly one extra JWKS hit, 401
+	if code, _, _ := call(v, sign(t, rogue, "nope", claims(nil))); code != 401 {
+		t.Fatalf("want 401, got %d", code)
+	}
+	if got := js.hits.Load() - base; got != 1 {
+		t.Fatalf("want 1 forced refresh, got %d", got)
+	}
+	// (b) second bad kid inside the rate window: no further hit
+	for i := 0; i < 5; i++ {
+		if code, _, _ := call(v, sign(t, rogue, "other", claims(nil))); code != 401 {
+			t.Fatalf("want 401, got %d", code)
+		}
+	}
+	if got := js.hits.Load() - base; got != 1 {
+		t.Fatalf("rate limit violated: %d hits", got)
+	}
+}
+
+func TestForcedRefreshPicksUpRotatedKey(t *testing.T) { // (c)
+	v, key, js := setup(t)
+	warm(t, v, key)
+	newKey := genKey(t)
+	js.keys.Store(&map[string]*rsa.PublicKey{"k2": &newKey.PublicKey})
+	base := js.hits.Load()
+	if code, _, _ := call(v, sign(t, newKey, "k2", claims(nil))); code != 200 {
+		t.Fatalf("want 200 after rotation, got %d", code)
+	}
+	if got := js.hits.Load() - base; got != 1 {
+		t.Fatalf("want 1 hit, got %d", got)
+	}
+}
+
+func TestStaleCacheServedWhenJWKSDown(t *testing.T) { // (d)
+	key := genKey(t)
+	js := newJWKS(t, map[string]*rsa.PublicKey{"k1": &key.PublicKey})
+	v, _ := New(Config{Issuer: testIss, JWKSURL: js.URL, Audience: testAud,
+		JWKSRefresh: 50 * time.Millisecond, MinFetchInterval: 400 * time.Millisecond,
+		HTTPClient: &http.Client{Timeout: 3 * time.Second}})
+	warm(t, v, key)
+	js.down.Store(true)
+	js.hang.Store(int64(2 * time.Second)) // a slow, failing JWKS must not stall requests
+	time.Sleep(450 * time.Millisecond)    // TTL and min fetch interval have both passed
+	base := js.hits.Load()
+
+	start := time.Now()
+	for i := 0; i < 20; i++ {
+		if code, _, _ := call(v, sign(t, key, "k1", claims(nil))); code != 200 {
+			t.Fatalf("stale cache must keep serving, got %d", code)
+		}
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("requests blocked on the JWKS fetch: %v", d)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := js.hits.Load() - base; got != 1 {
+		t.Fatalf("want exactly 1 fetch attempt inside the min interval, got %d", got)
+	}
+}
+
+func TestColdStartJWKSDownBoundedFetches(t *testing.T) { // (e)
+	key := genKey(t)
+	js := newJWKS(t, map[string]*rsa.PublicKey{"k1": &key.PublicKey})
+	js.down.Store(true)
+	v, _ := New(Config{Issuer: testIss, JWKSURL: js.URL, Audience: testAud})
+	tok := sign(t, key, "k1", claims(nil))
+	var wg sync.WaitGroup
+	codes := make([]int, 50)
+	start := time.Now()
+	for i := range codes {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			codes[i], _, _ = call(v, tok)
+		}(i)
+	}
+	wg.Wait()
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("not prompt: %v", d)
+	}
+	for _, c := range codes {
+		if c != 401 && c != 503 {
+			t.Fatalf("want 401/503, got %d", c)
+		}
+	}
+	if got := js.hits.Load(); got > 2 {
+		t.Fatalf("unbounded fetches: %d", got)
+	}
+}
+
+func TestBearerCaseInsensitiveAndChallenge(t *testing.T) {
+	v, key, _ := setup(t)
+	h := v.Middleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("Authorization", "bearer "+sign(t, key, "k1", claims(nil)))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("lowercase bearer: %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	if rec.Code != 401 || rec.Header().Get("WWW-Authenticate") != "Bearer" {
+		t.Fatalf("code=%d hdr=%q", rec.Code, rec.Header().Get("WWW-Authenticate"))
 	}
 }

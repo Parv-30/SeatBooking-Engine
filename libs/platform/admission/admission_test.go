@@ -78,11 +78,18 @@ func TestVerifyErrors(t *testing.T) {
 		{"no dot", pub, "abc", now, ErrBadSignature},
 		{"bad base64", pub, "!!!.???", now, ErrBadSignature},
 		{"empty", pub, "", now, ErrBadSignature},
+		{"non-JSON payload validly signed", pub, signRaw(priv, []byte("not json")), now, ErrBadSignature},
+		{"truncated signature", pub, parts[0] + "." + parts[1][:len(parts[1])-4], now, ErrBadSignature},
+		{"oversized signature", pub, good + good, now, ErrBadSignature},
+		{"wrong-length public key", pub[:10], good, now, ErrBadSignature},
+		{"nil public key", nil, good, now, ErrBadSignature},
+		{"extra dots", pub, good + ".extra", now, ErrBadSignature},
+		{"non-ASCII", pub, "héllo.wörld00e9", now, ErrBadSignature},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := Verify(tc.pub, tc.token, tc.at); !errors.Is(err, tc.want) {
-				t.Fatalf("want %v, got %v", tc.want, err)
+			if got, err := Verify(tc.pub, tc.token, tc.at); !errors.Is(err, tc.want) || got != (Claims{}) {
+				t.Fatalf("want %v with zero claims, got %v %+v", tc.want, err, got)
 			}
 		})
 	}
@@ -96,5 +103,33 @@ func TestOtherUserShowTokenIsValidAndReturned(t *testing.T) {
 	got, err := Verify(pub, tok, now)
 	if err != nil || got.UserID != "someone-else" || got.ShowID != "other-show" {
 		t.Fatalf("got %+v err %v", got, err)
+	}
+}
+
+func signRaw(priv ed25519.PrivateKey, payload []byte) string {
+	p := base64.RawURLEncoding.EncodeToString(payload)
+	return p + "." + base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, []byte(p)))
+}
+
+func TestSignRejectsInvalidClaims(t *testing.T) {
+	_, priv := keys(t)
+	tests := []struct {
+		name string
+		mod  func(*Claims)
+	}{
+		{"empty user", func(c *Claims) { c.UserID = "" }},
+		{"empty show", func(c *Claims) { c.ShowID = "" }},
+		{"empty jti", func(c *Claims) { c.JTI = "" }},
+		{"zero expiry", func(c *Claims) { c.ExpiresAt = time.Time{} }},
+		{"expiry before issue", func(c *Claims) { c.ExpiresAt = c.IssuedAt.Add(-time.Second) }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := claims()
+			tc.mod(&c)
+			if _, err := Sign(priv, c); err == nil {
+				t.Fatal("want error")
+			}
+		})
 	}
 }

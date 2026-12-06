@@ -45,6 +45,12 @@ func Sign(priv ed25519.PrivateKey, c Claims) (string, error) {
 	if len(priv) != ed25519.PrivateKeySize {
 		return "", errors.New("admission: invalid private key")
 	}
+	if c.UserID == "" || c.ShowID == "" || c.JTI == "" {
+		return "", errors.New("admission: UserID, ShowID and JTI are required")
+	}
+	if c.ExpiresAt.IsZero() || !c.ExpiresAt.After(c.IssuedAt) {
+		return "", errors.New("admission: ExpiresAt must be after IssuedAt")
+	}
 	b, err := json.Marshal(wire{Aud: Audience, Sub: c.UserID, Show: c.ShowID, JTI: c.JTI, Iat: c.IssuedAt.Unix(), Exp: c.ExpiresAt.Unix()})
 	if err != nil {
 		return "", err
@@ -79,7 +85,7 @@ func Verify(pub ed25519.PublicKey, token string, now time.Time) (Claims, error) 
 	}
 	c := Claims{UserID: w.Sub, ShowID: w.Show, JTI: w.JTI, IssuedAt: time.Unix(w.Iat, 0).UTC(), ExpiresAt: time.Unix(w.Exp, 0).UTC()}
 	if !now.Before(c.ExpiresAt) {
-		return c, ErrExpired
+		return Claims{}, ErrExpired
 	}
 	return c, nil
 }
