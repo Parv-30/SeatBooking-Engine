@@ -67,7 +67,11 @@ func (s *Service) ownedNow(ctx context.Context, bookingID string) ([]ownedSeat, 
 func (s *Service) dropStaleHold(ctx context.Context, h holdRef) error {
 	gen, ok := s.d.Gen.Current()
 	if !ok {
-		return nil // generation recovering: every old hold is dead anyway
+		// Not "nothing to do": the old hold's keys are only dead once the
+		// generation is verified again. An error keeps the redis_cleanup /
+		// redis_repair row, so the drop is retried after recovery instead of
+		// stranding a HELD key.
+		return ErrNotReady
 	}
 	if _, err := s.d.Gate.Release(ctx, h.showID, h.userID, h.holdID, gen); err != nil {
 		logx.FromContext(ctx).Warn("could not release the stale hold in redis", "holdId", h.holdID, "error", err.Error())
@@ -123,8 +127,11 @@ func (s *Service) syncConfirmedRedis(ctx context.Context, bookingID string) erro
 	}
 	if haveHold {
 		c, cancel := context.WithTimeout(ctx, s.cfg.OpTimeout)
-		_ = s.dropStaleHold(c, hold) // best effort here: the redis_repair row is already kept on marker failure
+		err := s.dropStaleHold(c, hold)
 		cancel()
+		if err != nil {
+			return fmt.Errorf("drop stale hold: %w", err) // keeps the redis_repair row for a retry
+		}
 	}
 	return nil
 }
