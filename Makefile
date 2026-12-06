@@ -5,7 +5,7 @@ SHELL := bash
 COMPOSE := docker compose -f deploy/compose/docker-compose.yml
 RACE ?= -race
 
-.PHONY: help env up down reset ps logs smoke seed-dev-users
+.PHONY: help env up down reset ps logs smoke seed-dev-users test test-go test-java lint
 
 help: ## list targets
 > @grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-18s %s\n", $$1, $$2}'
@@ -38,3 +38,15 @@ smoke: ## run infrastructure checks against the running stack
 > bash tools/checks/redis.sh
 > bash tools/checks/kafka.sh
 > bash tools/checks/keycloak.sh
+
+test: test-go test-java ## run unit tests in every module
+test-go:
+> cd libs/events && go test $(RACE) ./...
+
+test-java:
+> mvn -B -q -f libs/events/java/pom.xml test
+
+lint: ## gofmt, go vet, shell syntax and compose validation
+> cd libs/events && go vet ./... && test -z "$$(gofmt -l .)"
+> bash -n tools/lib.sh tools/checks/*.sh tools/keycloak/*.sh tools/schema-compat.sh
+> $(COMPOSE) --profile core --profile tools config -q
