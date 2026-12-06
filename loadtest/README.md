@@ -19,10 +19,15 @@ k6 runs outside Compose. Nothing here writes result files by itself: results are
 2. Start the stack with the static-JWKS override (the nginx `jwks` service serves `.generated/jwks.json` over HTTP, which Seat and Waiting Room require):
    `docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/docker-compose.loadtest.yml --profile core up -d --build --wait`
    The issuer stays the Keycloak realm issuer, so the tokens match exactly.  Keycloak dev users are not needed for the load test.
+   Only `.generated/jwks.json` is mounted into nginx (never `users.json`, which holds bearer tokens).
+   Every mint uses a new RSA key and a random `kid`. Seat and Waiting Room need no restart: on a token with an unknown `kid` they re-fetch the JWKS (at most once per `ForcedRefreshInterval`, default 5 s), so the first requests after a re-mint can get 401 for a few seconds. Wait about 10 s before starting k6 after minting against a running stack.
+   `make loadtest` re-mints automatically when `users.json` is missing or older than 90 minutes (tokens live 2 h).
 3. Seed the hot show (SEAT_DEV_SEED is set by the override):
    `docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/docker-compose.loadtest.yml exec -T seat /seat-cli seed-show --show 6c0a7f10-0000-4000-8000-000000000500 --seats 500 --hot`
 4. Run: `make loadtest VUS=50 RAMP_S=10 HOLD_S=20` (dry run), then `VUS=1000`, then `VUS=10000`. `SCRIPT=waiting-room.js` runs scenario C. All knobs are environment variables (`SEAT_URL`, `WR_URL`, `SHOW`, `SEATS`, `VUS`, `MID_VUS`, `RAMP_S`, `HOLD_S`, `THINK_MS`, `CONFIRM`, `ADMIT_PER_SEC`, `USERS_FILE`).
-5. After every run: `make reconcile` (add `SHOW=<id>` to limit the Redis comparison). It must print `RECONCILE OK: 0 discrepancies`.
+5. After every run: `make reconcile` (add `SHOW=<id>` to limit the Redis comparison). It must print `RECONCILE OK: 0 discrepancies`. Run it only after the load has drained (all VUs finished, hold TTLs and async cleanups settled); reconciling mid-run reports in-flight holds as discrepancies.
+
+Reading the thresholds: a hold that answers 503 because Redis or the generation gate is unavailable is the intended fail-closed behavior (CLAUDE.md invariant 5). It is counted in `overloaded_503`, not in `server_errors_5xx`, so it does not trip the zero-5xx threshold; judge it from the `overloaded_503` count and the hold-success latency instead.
 
 Close heavy applications first and watch memory: 10,000 VUs need several GB on the k6 side. Record bottlenecks honestly in the results file (Redis CPU, Postgres pool, Go scheduler); do not tune silently.
 
