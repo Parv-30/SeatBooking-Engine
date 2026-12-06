@@ -301,7 +301,7 @@ func TestResyncAfterSubscriberReconnect(t *testing.T) {
 	})
 	list, err := base.Do(context.Background(), "CLIENT", "LIST", "TYPE", "pubsub").Text()
 	if err != nil {
-		t.Skipf("cannot list clients: %v", err)
+		t.Fatalf("cannot list clients: %v", err)
 	}
 	killed := 0
 	for _, line := range strings.Split(list, "\n") {
