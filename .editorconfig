@@ -6,7 +6,10 @@ end_of_line = lf
 insert_final_newline = true
 trim_trailing_whitespace = true
 
-[*.{go,Makefile}]
+[*.go]
+indent_style = tab
+
+[Makefile]
 indent_style = tab
 
 [*.{java,xml,json,yml,yaml,sh,md}]
