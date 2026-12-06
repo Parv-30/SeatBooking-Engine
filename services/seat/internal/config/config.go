@@ -30,6 +30,7 @@ type Config struct {
 	ReserveBase    time.Duration
 	ReserveHardCap time.Duration
 	ReservingTTL   time.Duration
+	SweepInterval  time.Duration // SWEEP_INTERVAL: expiry sweeper / Redis repair period
 	MaxSeats       int
 
 	// HoldConcurrencyPerShow bounds in-flight hold/renew/release calls per show
@@ -86,6 +87,7 @@ func LoadFrom(get func(string) string) (Config, error) {
 		ReserveBase:           dur("RESERVE_BASE", 10*time.Minute),
 		ReserveHardCap:        dur("RESERVE_HARD_CAP", 15*time.Minute),
 		ReservingTTL:          dur("RESERVING_TTL", 10*time.Second),
+		SweepInterval:         dur("SWEEP_INTERVAL", 5*time.Second),
 		MaxSeats:              6,
 
 		HoldConcurrencyPerShow: 512,

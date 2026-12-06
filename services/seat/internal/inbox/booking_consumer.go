@@ -1,0 +1,102 @@
+package inbox
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"seatflow/libs/events"
+)
+
+// BookingConsumerName is the consumer-group / inbox consumer name.
+const BookingConsumerName = "seat-service-booking"
+
+// Extender keeps the Redis side of a payment-unknown reservation alive
+// (reserve.Service implements it).
+type Extender interface {
+	ExtendReservation(ctx context.Context, bookingID string) error
+}
+
+// BookingConsumer applies booking.events to booking_hold_flag, the table the
+// expiry sweeper consults before releasing a reservation:
+//
+//	PaymentUnknown                                   payment_unknown = true
+//	PaymentResolved, BookingConfirmed, BookingFailed payment_unknown = false
+//
+// Every other event type is ignored. The flag change commits in the same
+// transaction as the processed_event row (inbox.Do, per consumer). Only the
+// bookingId of the payload is used; the Booking schema may grow fields later
+// but its events registered here stay minimal.
+type BookingConsumer struct {
+	pool *pgxpool.Pool
+	ext  Extender
+}
+
+// NewBookingConsumer wires the consumer. ext may be nil (no Redis TTL extension).
+func NewBookingConsumer(pool *pgxpool.Pool, ext Extender) *BookingConsumer {
+	return &BookingConsumer{pool: pool, ext: ext}
+}
+
+type bookingPayload struct {
+	BookingID string `json:"bookingId"`
+}
+
+// Handle processes one raw booking event. Invalid envelopes/payloads return an
+// error and write nothing (the Kafka wrapper routes them to the DLQ).
+//
+// For PaymentUnknown the Redis seat keys are extended after the commit, also
+// for a duplicate delivery (idempotent), so a Redis outage at the first
+// delivery heals on redelivery; the failure is reported as ErrPostCommit.
+func (c *BookingConsumer) Handle(ctx context.Context, msg []byte) error {
+	env, err := events.Parse(msg)
+	if err != nil {
+		return fmt.Errorf("booking consumer: %w", err)
+	}
+	var unknown bool
+	switch env.Type {
+	case "PaymentUnknown":
+		unknown = true
+	case "PaymentResolved", "BookingConfirmed", "BookingFailed":
+	default:
+		return nil
+	}
+	if env.Version != 1 {
+		return fmt.Errorf("booking consumer: unsupported %s version %d", env.Type, env.Version)
+	}
+	if err := events.ValidatePayload(env.Type, env.Payload); err != nil {
+		return fmt.Errorf("booking consumer: %w", err)
+	}
+	eventID, err := uuid.Parse(env.EventID)
+	if err != nil {
+		return fmt.Errorf("booking consumer: eventId: %w", err)
+	}
+	var p bookingPayload
+	if err := json.Unmarshal(env.Payload, &p); err != nil {
+		return fmt.Errorf("booking consumer: decode: %w", err)
+	}
+
+	if _, err := Do(ctx, c.pool, BookingConsumerName, eventID, func(tx pgx.Tx) error {
+		_, e := tx.Exec(ctx,
+			`INSERT INTO booking_hold_flag (booking_id, payment_unknown) VALUES ($1, $2)
+			 ON CONFLICT (booking_id) DO UPDATE SET payment_unknown = EXCLUDED.payment_unknown, updated_at = now()`,
+			p.BookingID, unknown)
+		return e
+	}); err != nil {
+		return fmt.Errorf("booking consumer: %w", err)
+	}
+	if unknown && c.ext != nil {
+		// The method itself checks the current flag, so a late duplicate after
+		// PaymentResolved extends nothing.
+		c2, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if err := c.ext.ExtendReservation(c2, p.BookingID); err != nil {
+			return fmt.Errorf("%w: %v", ErrPostCommit, err)
+		}
+	}
+	return nil
+}

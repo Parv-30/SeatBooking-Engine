@@ -31,6 +31,17 @@ func TestLoadFrom(t *testing.T) {
 				t.Fatalf("brokers: %v", c.KafkaBrokers)
 			}
 		}},
+		{"sweep interval default", func(map[string]string) {}, "", func(t *testing.T, c Config) {
+			if c.SweepInterval != 5*time.Second {
+				t.Fatalf("%+v", c)
+			}
+		}},
+		{"sweep interval override", func(m map[string]string) { m["SWEEP_INTERVAL"] = "250ms" }, "", func(t *testing.T, c Config) {
+			if c.SweepInterval != 250*time.Millisecond {
+				t.Fatalf("%+v", c)
+			}
+		}},
+		{"bad sweep interval", func(m map[string]string) { m["SWEEP_INTERVAL"] = "0s" }, "SWEEP_INTERVAL", nil},
 		{"overrides", func(m map[string]string) { m["HOLD_TTL"] = "30s"; m["MAX_SEATS"] = "4" }, "", func(t *testing.T, c Config) {
 			if c.HoldTTL != 30*time.Second || c.MaxSeats != 4 {
 				t.Fatalf("%+v", c)
