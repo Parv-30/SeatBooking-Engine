@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://seatflow.dev/schemas/payloads/seat.seat-hold-released.v1.json",
+  "title": "SeatHoldReleased payload v1 (seat.events)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["showId", "holdId", "reason", "generation"],
+  "properties": {
+    "showId": { "type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9_.:-]+$" },
+    "holdId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "reason": { "type": "string", "minLength": 1 },
+    "generation": { "type": "integer", "minimum": 0 }
+  }
+}
