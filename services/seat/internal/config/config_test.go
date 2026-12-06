@@ -31,6 +31,19 @@ func TestLoadFrom(t *testing.T) {
 				t.Fatalf("brokers: %v", c.KafkaBrokers)
 			}
 		}},
+		{"pool defaults", func(map[string]string) {}, "", func(t *testing.T, c Config) {
+			if c.DBMaxConns != 40 || c.DBHoldMaxConns != 20 || c.RedisPoolSize != 200 {
+				t.Fatalf("%+v", c)
+			}
+		}},
+		{"pool overrides", func(m map[string]string) {
+			m["SEAT_DB_MAX_CONNS"], m["SEAT_DB_HOLD_MAX_CONNS"], m["REDIS_POOL_SIZE"] = "10", "5", "50"
+		}, "", func(t *testing.T, c Config) {
+			if c.DBMaxConns != 10 || c.DBHoldMaxConns != 5 || c.RedisPoolSize != 50 {
+				t.Fatalf("%+v", c)
+			}
+		}},
+		{"main pool needs 2 connections", func(m map[string]string) { m["SEAT_DB_MAX_CONNS"] = "1" }, "SEAT_DB_MAX_CONNS", nil},
 		{"feed defaults", func(map[string]string) {}, "", func(t *testing.T, c Config) {
 			if c.FeedMaxSockets != 20000 || c.FeedMaxSocketsPerUser != 5 || len(c.FeedAllowedOrigins) != 0 {
 				t.Fatalf("%+v", c)

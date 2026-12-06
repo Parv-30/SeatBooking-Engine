@@ -17,6 +17,7 @@ type Config struct {
 	ListenAddr string
 
 	RedisAddr     string
+	RedisPoolSize int // REDIS_POOL_SIZE (default 100)
 	RedisPassword string
 
 	KeycloakIssuer   string
@@ -84,6 +85,7 @@ func LoadFrom(get func(string) string) (Config, error) {
 	c := Config{
 		ListenAddr:       opt("LISTEN_ADDR", ":8080"),
 		RedisAddr:        req("REDIS_ADDR"),
+		RedisPoolSize:    num("REDIS_POOL_SIZE", 100, 10000),
 		RedisPassword:    get("REDIS_PASSWORD"),
 		KeycloakIssuer:   req("KEYCLOAK_ISSUER"),
 		KeycloakJWKSURL:  req("KEYCLOAK_JWKS_URL"),

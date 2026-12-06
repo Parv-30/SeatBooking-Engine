@@ -10,6 +10,9 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    # Seat opens SEAT_DB_MAX_CONNS + SEAT_DB_HOLD_MAX_CONNS (40 + 20) connections per replica
+    # and Keycloak a pool of its own: the default max_connections=100 is too tight.
+    command: ["postgres", "-c", "max_connections=200"]
     mem_limit: 512m
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
@@ -151,6 +154,9 @@ services:
       KEYCLOAK_JWKS_URL: http://keycloak:8080/realms/seatflow/protocol/openid-connect/certs
       ADMISSION_PUBLIC_KEY_B64: ${ADMISSION_PUBLIC_KEY_B64:?run make env to generate the admission keys}
       HOLD_CONCURRENCY_PER_SHOW: ${HOLD_CONCURRENCY_PER_SHOW:-512}
+      SEAT_DB_MAX_CONNS: ${SEAT_DB_MAX_CONNS:-40}
+      SEAT_DB_HOLD_MAX_CONNS: ${SEAT_DB_HOLD_MAX_CONNS:-20}
+      REDIS_POOL_SIZE: ${SEAT_REDIS_POOL_SIZE:-200}
       FEED_MAX_SOCKETS: ${FEED_MAX_SOCKETS:-20000}
       FEED_MAX_SOCKETS_PER_USER: ${FEED_MAX_SOCKETS_PER_USER:-5}
       FEED_ALLOWED_ORIGINS: ${FEED_ALLOWED_ORIGINS:-}
@@ -186,6 +192,7 @@ services:
       ADMISSION_PRIVATE_KEY_B64: ${ADMISSION_PRIVATE_KEY_B64:?run make env to generate the admission keys}
       ADMIT_PER_SEC: ${ADMIT_PER_SEC:-50}
       JOIN_RATE_PER_SEC: ${JOIN_RATE_PER_SEC:-2}
+      REDIS_POOL_SIZE: ${WAITING_ROOM_REDIS_POOL_SIZE:-100}
     ports:
       - "127.0.0.1:${WAITING_ROOM_HOST_PORT:-8091}:8080"
     mem_limit: 128m

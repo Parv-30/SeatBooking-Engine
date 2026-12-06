@@ -29,6 +29,8 @@ k6 runs outside Compose. Nothing here writes result files by itself: results are
 
 Reading the thresholds: a hold that answers 503 because Redis or the generation gate is unavailable is the intended fail-closed behavior (CLAUDE.md invariant 5). It is counted in `overloaded_503`, not in `server_errors_5xx`, so it does not trip the zero-5xx threshold; judge it from the `overloaded_503` count and the hold-success latency instead.
 
+The load-test compose override raises the Seat container to `mem_limit: 1g` (`GOMEMLIMIT=900MiB`) and the Waiting Room to `512m` (`GOMEMLIMIT=450MiB`); the core profile keeps 256m/128m. Watch Postgres pool waits in the seat log line `postgres pool` (every 30 s; `emptyAcquire` and `acquireWaitMs` grow when the pool is the bottleneck).
+
 Close heavy applications first and watch memory: 10,000 VUs need several GB on the k6 side. Record bottlenecks honestly in the results file (Redis CPU, Postgres pool, Go scheduler); do not tune silently.
 
 ## Reconcile

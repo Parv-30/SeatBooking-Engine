@@ -49,12 +49,19 @@ func main() {
 	}
 }
 
+func redisOptions(cfg config.Config) *redis.Options {
+	return &redis.Options{Addr: cfg.RedisAddr, Password: cfg.RedisPassword,
+		DialTimeout: 3 * time.Second, ReadTimeout: cfg.RedisOpTimeout, WriteTimeout: cfg.RedisOpTimeout,
+		ContextTimeoutEnabled: true, MaxRetries: 1, PoolSize: cfg.RedisPoolSize, PoolTimeout: time.Second}
+}
+
 func serve(log *slog.Logger, cfg config.Config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 
-	rdb := redis.NewClient(&redis.Options{Addr: cfg.RedisAddr, Password: cfg.RedisPassword,
-		DialTimeout: 3 * time.Second, ReadTimeout: cfg.RedisOpTimeout, WriteTimeout: cfg.RedisOpTimeout})
+	// ContextTimeoutEnabled: per-call context deadlines apply to the round trip.
+	// One retry only; PoolTimeout bounds the wait for a pooled connection.
+	rdb := redis.NewClient(redisOptions(cfg))
 	defer rdb.Close()
 
 	verifier, err := authn.New(authn.Config{Issuer: cfg.KeycloakIssuer, JWKSURL: cfg.KeycloakJWKSURL, Audience: cfg.KeycloakAudience})

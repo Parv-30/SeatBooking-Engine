@@ -28,6 +28,9 @@ services:
       KEYCLOAK_JWKS_URL: http://jwks/jwks.json
       SEAT_DEV_SEED: "1"
       HOLD_CONCURRENCY_PER_SHOW: ${HOLD_CONCURRENCY_PER_SHOW:-4096}
+      GOMEMLIMIT: 900MiB
+    # 10k sockets/connections need far more than the core 256m; core limits stay as they are.
+    mem_limit: 1g
 
   waiting-room:
     depends_on:
@@ -35,3 +38,5 @@ services:
         condition: service_healthy
     environment:
       KEYCLOAK_JWKS_URL: http://jwks/jwks.json
+      GOMEMLIMIT: 450MiB
+    mem_limit: 512m
