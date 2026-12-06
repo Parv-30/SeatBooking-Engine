@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://seatflow.dev/schemas/payloads/seat.seats-expired.v1.json",
+  "title": "SeatsExpired payload v1 (seat.events)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["bookingId", "showId", "seats", "reservedUntil"],
+  "properties": {
+    "bookingId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$" },
+    "showId": { "type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9_.:-]+$" },
+    "seats": { "type": "array", "minItems": 1, "maxItems": 6, "uniqueItems": true,
+      "items": { "type": "object", "additionalProperties": false, "required": ["seatId", "ownershipVersion"],
+        "properties": { "seatId": { "type": "string", "minLength": 1, "maxLength": 32 },
+                        "ownershipVersion": { "type": "integer", "minimum": 1 } } } },
+    "reservedUntil": { "type": "string", "format": "date-time" }
+  }
+}
