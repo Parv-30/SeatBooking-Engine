@@ -20,9 +20,9 @@ import (
 const CatalogConsumerName = "seat-service-catalog"
 
 // ErrPostCommit means the Postgres change committed but invalidating Redis did
-// not. Redelivery would be deduplicated, so this is NOT retried by the inbox;
-// the safety net is that stale holds expire by TTL (5 min) and ReserveSeats
-// rejects an outdated showVersion in Postgres.
+// not. The caller should redeliver: a duplicate of the current-version event
+// re-runs the idempotent invalidation and heals it. Backstops: stale holds
+// expire by TTL (5 min) and ReserveSeats rejects an outdated showVersion.
 var ErrPostCommit = errors.New("catalog consumer: committed, redis invalidation failed")
 
 // CatalogConsumer applies catalog.events (ShowUpserted / ShowCancelled).
@@ -81,31 +81,32 @@ func (c *CatalogConsumer) Handle(ctx context.Context, msg []byte) error {
 	}
 
 	var (
-		showID  string
-		applied bool
-		reload  bool
+		showID    string
+		version   int64
+		applied   bool
+		processed bool
+		cancelled = env.Type == "ShowCancelled"
 	)
-	switch env.Type {
-	case "ShowUpserted":
+	if !cancelled {
 		var p upsertedPayload
 		if err := json.Unmarshal(env.Payload, &p); err != nil {
 			return fmt.Errorf("catalog consumer: decode: %w", err)
 		}
-		showID, reload = p.ShowID, true
+		showID, version = p.ShowID, p.ShowVersion
 		snap := layout.ShowSnapshot{ShowID: p.ShowID, ShowVersion: p.ShowVersion, Status: p.Status,
 			Hot: p.Hot, LayoutVersion: p.LayoutVersion, SeatIDs: p.SeatIDs}
-		_, err = Do(ctx, c.pool, CatalogConsumerName, eventID, func(tx pgx.Tx) error {
+		processed, err = Do(ctx, c.pool, CatalogConsumerName, eventID, func(tx pgx.Tx) error {
 			var e error
 			applied, e = c.store.Apply(ctx, tx, snap)
 			return e
 		})
-	case "ShowCancelled":
+	} else {
 		var p cancelledPayload
 		if err := json.Unmarshal(env.Payload, &p); err != nil {
 			return fmt.Errorf("catalog consumer: decode: %w", err)
 		}
-		showID = p.ShowID
-		_, err = Do(ctx, c.pool, CatalogConsumerName, eventID, func(tx pgx.Tx) error {
+		showID, version = p.ShowID, p.ShowVersion
+		processed, err = Do(ctx, c.pool, CatalogConsumerName, eventID, func(tx pgx.Tx) error {
 			applied = true
 			return c.store.Cancel(ctx, tx, p.ShowID, p.ShowVersion)
 		})
@@ -113,16 +114,34 @@ func (c *CatalogConsumer) Handle(ctx context.Context, msg []byte) error {
 	if err != nil {
 		return fmt.Errorf("catalog consumer: %w", err)
 	}
-	if !applied {
-		return nil // duplicate eventId, or older showVersion: nothing changed
+	if processed && applied {
+		return c.invalidate(ctx, showID, version, cancelled, !cancelled)
 	}
-	return c.invalidate(ctx, showID, reload)
+	// Duplicate or ignored event. Invalidation is idempotent and version
+	// selective, so re-running it heals a crash or Redis outage that followed
+	// the original commit, without touching holds made at the current version.
+	// Only done when the event is the current state of the show.
+	stored, err := c.store.Get(ctx, showID)
+	if errors.Is(err, layout.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("catalog consumer: %w", err)
+	}
+	isCancelled := stored.Status == layout.StatusCancelled
+	if cancelled && !isCancelled {
+		return nil
+	}
+	if !cancelled && version != stored.ShowVersion {
+		return nil
+	}
+	return c.invalidate(ctx, showID, stored.ShowVersion, isCancelled, !isCancelled)
 }
 
 // invalidate runs after the Postgres commit: drop the show's holds, then
 // replace layout:{S}. Retried a few times with backoff since the DB change can
 // no longer be re-driven by redelivery.
-func (c *CatalogConsumer) invalidate(ctx context.Context, showID string, reload bool) error {
+func (c *CatalogConsumer) invalidate(ctx context.Context, showID string, version int64, all, reload bool) error {
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
@@ -132,7 +151,7 @@ func (c *CatalogConsumer) invalidate(ctx context.Context, showID string, reload 
 			case <-time.After(time.Duration(50<<attempt) * time.Millisecond):
 			}
 		}
-		if _, err = c.gate.InvalidateHolds(ctx, showID); err != nil {
+		if _, err = c.gate.InvalidateHolds(ctx, showID, version, all); err != nil {
 			continue
 		}
 		if reload {

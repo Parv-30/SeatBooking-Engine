@@ -821,3 +821,108 @@ func TestUnsafeIdentifiersRejected(t *testing.T) {
 		}
 	})
 }
+
+func escGlob(s string) string {
+	return strings.NewReplacer(`*`, `\*`, `?`, `\?`, `[`, `\[`, `]`, `\]`).Replace(s)
+}
+
+func TestInvalidateHoldsExactShowOnly(t *testing.T) {
+	rdb := redistest.Client(t)
+	g := redisgate.New(rdb)
+	ctx := context.Background()
+	if err := g.SetGeneration(ctx, gen); err != nil {
+		t.Fatal(err)
+	}
+	base := redistest.ShowID(t, rdb) // unique suffix; its cleanup only covers {base}
+	// weird ids and lookalikes that an unescaped glob would also match
+	pairs := [][2]string{
+		{"a*" + base, "azz" + base},
+		{"c?" + base, "cq" + base},
+		{"e[ab]" + base, "ea" + base},
+	}
+	var all []string
+	for _, p := range pairs {
+		all = append(all, p[0], p[1])
+	}
+	t.Cleanup(func() {
+		for _, s := range all {
+			var cur uint64
+			for {
+				keys, next, err := rdb.Scan(context.Background(), cur, "*{"+escGlob(s)+"}*", 500).Result()
+				if err != nil {
+					return
+				}
+				if len(keys) > 0 {
+					rdb.Del(context.Background(), keys...)
+				}
+				if cur = next; cur == 0 {
+					break
+				}
+			}
+		}
+	})
+	hold := func(show, user string, ver int64, seat string) {
+		t.Helper()
+		p := redisgate.HoldParams{ShowID: show, UserID: user, HoldID: "h-" + user, SeatIDs: []string{seat},
+			ShowVersion: ver, Generation: gen, TTL: 5 * time.Minute, MaxSeats: 6, Now: time.Now()}
+		if r, err := g.Hold(ctx, p); err != nil || !r.OK {
+			t.Fatalf("hold %s: %+v %v", show, r, err)
+		}
+	}
+	for _, s := range all {
+		if err := g.LoadLayout(ctx, s, seats10); err != nil {
+			t.Fatal(err)
+		}
+		hold(s, "u1", 3, "A1")
+	}
+	exists := func(show string) int64 {
+		n, _ := rdb.Exists(ctx, "hold:{"+show+"}:A1", "holdrec:{"+show+"}:h-u1", "uhold:{"+show+"}:u1").Result()
+		return n
+	}
+	for _, p := range pairs {
+		if n, err := g.InvalidateHolds(ctx, p[0], 4, false); err != nil || n != 1 {
+			t.Fatalf("invalidate %q: n=%d err=%v", p[0], n, err)
+		}
+		if exists(p[0]) != 0 {
+			t.Fatalf("%q keys survived", p[0])
+		}
+		if exists(p[1]) != 3 {
+			t.Fatalf("lookalike %q was touched", p[1])
+		}
+	}
+	if _, err := g.InvalidateHolds(ctx, `a\b`, 1, true); !errors.Is(err, redisgate.ErrBadIdentifier) {
+		t.Fatalf("backslash id: %v", err)
+	}
+}
+
+func TestInvalidateHoldsIsVersionSelective(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	hold := func(user string, ver int64, seat string) {
+		p := e.params(user, "h-"+user, seat)
+		p.ShowVersion = ver
+		if r, err := e.g.Hold(ctx, p); err != nil || !r.OK {
+			t.Fatalf("hold: %+v %v", r, err)
+		}
+	}
+	hold("old", 3, "A1")
+	hold("cur", 4, "A2")
+	if n, err := e.g.InvalidateHolds(ctx, e.show, 4, false); err != nil || n != 1 {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+	if n, _ := e.rdb.Exists(ctx, "hold:{"+e.show+"}:A1", "uhold:{"+e.show+"}:old").Result(); n != 0 {
+		t.Fatal("stale hold survived")
+	}
+	if n, _ := e.rdb.Exists(ctx, "hold:{"+e.show+"}:A2", "holdrec:{"+e.show+"}:h-cur", "uhold:{"+e.show+"}:cur").Result(); n != 3 {
+		t.Fatal("current-version hold was removed")
+	}
+	if n, err := e.g.InvalidateHolds(ctx, e.show, 4, false); err != nil || n != 0 {
+		t.Fatalf("not idempotent: n=%d err=%v", n, err)
+	}
+	if n, err := e.g.InvalidateHolds(ctx, e.show, 4, true); err != nil || n != 1 {
+		t.Fatalf("all: n=%d err=%v", n, err)
+	}
+	if _, err := e.rdb.Get(ctx, "ctr:{"+e.show+"}").Result(); err != nil {
+		t.Fatal("counter must survive")
+	}
+}

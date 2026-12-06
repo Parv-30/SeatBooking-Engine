@@ -48,25 +48,25 @@ func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 // concurrent first inserts: the loser's ON CONFLICT DO NOTHING inserts nothing
 // and the re-select then blocks on the winner's row lock. The placeholder is
 // only ever visible inside the caller's transaction.
-func (s *Store) lock(ctx context.Context, tx pgx.Tx, showID string) (version int64, existed bool, err error) {
-	const sel = `SELECT show_version FROM show_state WHERE show_id = $1 FOR UPDATE`
-	err = tx.QueryRow(ctx, sel, showID).Scan(&version)
+func (s *Store) lock(ctx context.Context, tx pgx.Tx, showID string) (version int64, status string, existed bool, err error) {
+	const sel = `SELECT show_version, status FROM show_state WHERE show_id = $1 FOR UPDATE`
+	err = tx.QueryRow(ctx, sel, showID).Scan(&version, &status)
 	if err == nil {
-		return version, true, nil
+		return version, status, true, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return 0, false, fmt.Errorf("layout: lock show: %w", err)
+		return 0, "", false, fmt.Errorf("layout: lock show: %w", err)
 	}
 	tag, err := tx.Exec(ctx,
 		`INSERT INTO show_state (show_id, show_version, status) VALUES ($1, 0, 'CLOSED') ON CONFLICT (show_id) DO NOTHING`, showID)
 	if err != nil {
-		return 0, false, fmt.Errorf("layout: insert show: %w", err)
+		return 0, "", false, fmt.Errorf("layout: insert show: %w", err)
 	}
 	created := tag.RowsAffected() == 1
-	if err := tx.QueryRow(ctx, sel, showID).Scan(&version); err != nil {
-		return 0, false, fmt.Errorf("layout: relock show: %w", err)
+	if err := tx.QueryRow(ctx, sel, showID).Scan(&version, &status); err != nil {
+		return 0, "", false, fmt.Errorf("layout: relock show: %w", err)
 	}
-	return version, !created, nil
+	return version, status, !created, nil
 }
 
 func validate(s ShowSnapshot) error {
@@ -90,7 +90,7 @@ func (s *Store) Upsert(ctx context.Context, tx pgx.Tx, snap ShowSnapshot) error 
 	if err := validate(snap); err != nil {
 		return err
 	}
-	if _, _, err := s.lock(ctx, tx, snap.ShowID); err != nil {
+	if _, _, _, err := s.lock(ctx, tx, snap.ShowID); err != nil {
 		return err
 	}
 	return write(ctx, tx, snap)
@@ -113,14 +113,27 @@ func write(ctx context.Context, tx pgx.Tx, snap ShowSnapshot) error {
 
 // Apply is the version-guarded Upsert used by the catalog consumer: a snapshot
 // whose ShowVersion is not newer than the stored one is ignored (applied=false)
-// so reordered or replayed catalog events cannot roll a show back.
+// so reordered or replayed catalog events cannot roll a show back. A CANCELLED
+// show is never reopened, whatever the version (applied=false; the stored
+// version still advances to max).
 func (s *Store) Apply(ctx context.Context, tx pgx.Tx, snap ShowSnapshot) (applied bool, err error) {
 	if err := validate(snap); err != nil {
 		return false, err
 	}
-	stored, existed, err := s.lock(ctx, tx, snap.ShowID)
+	stored, status, existed, err := s.lock(ctx, tx, snap.ShowID)
 	if err != nil {
 		return false, err
+	}
+	if existed && status == StatusCancelled {
+		// Cancellation is terminal: a newer upsert must not reopen the show. Only
+		// the stored version advances, so later events compare against it.
+		if snap.ShowVersion > stored {
+			if _, err := tx.Exec(ctx, `UPDATE show_state SET show_version=$2, updated_at=now() WHERE show_id=$1`,
+				snap.ShowID, snap.ShowVersion); err != nil {
+				return false, fmt.Errorf("layout: bump cancelled version: %w", err)
+			}
+		}
+		return false, nil
 	}
 	if existed && snap.ShowVersion <= stored {
 		return false, nil
@@ -135,7 +148,7 @@ func (s *Store) Cancel(ctx context.Context, tx pgx.Tx, showID string, version in
 	if showID == "" {
 		return errors.New("layout: empty show id")
 	}
-	if _, _, err := s.lock(ctx, tx, showID); err != nil {
+	if _, _, _, err := s.lock(ctx, tx, showID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx,

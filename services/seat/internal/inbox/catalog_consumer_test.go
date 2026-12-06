@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 
 	"seatflow/services/seat/internal/db/dbtest"
 	"seatflow/services/seat/internal/inbox"
@@ -257,5 +258,72 @@ func TestConcurrentSameEvent(t *testing.T) {
 	_ = pool.QueryRow(context.Background(), `SELECT count(*) FROM processed_event`).Scan(&n)
 	if n != 1 {
 		t.Fatalf("inbox rows=%d", n)
+	}
+}
+
+func TestInvalidationHealsOnRedelivery(t *testing.T) {
+	pool := dbtest.Pool(t)
+	rdb := redistest.Client(t)
+	show := redistest.ShowID(t, rdb)
+	gate := redisgate.New(rdb)
+	st := layout.New(pool)
+	ctx := context.Background()
+	if err := gate.SetGeneration(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	good := inbox.NewCatalogConsumer(pool, st, gate, nil)
+	// Redis unreachable: the Postgres change commits, invalidation fails.
+	dead := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", DialTimeout: 50 * time.Millisecond, MaxRetries: -1})
+	t.Cleanup(func() { dead.Close() })
+	broken := inbox.NewCatalogConsumer(pool, st, redisgate.New(dead), nil)
+
+	if err := good.Handle(ctx, envelope(t, uuid.New(), "ShowUpserted", show, upserted(show, 1, "A1", "A2", "A3"))); err != nil {
+		t.Fatal(err)
+	}
+	hold := func(user string, seat string, ver int64) {
+		t.Helper()
+		r, err := gate.Hold(ctx, redisgate.HoldParams{ShowID: show, UserID: user, HoldID: "h-" + user, SeatIDs: []string{seat},
+			ShowVersion: ver, Generation: 1, TTL: 5 * time.Minute, MaxSeats: 6, Now: time.Now()})
+		if err != nil || !r.OK {
+			t.Fatalf("hold: %+v %v", r, err)
+		}
+	}
+	hold("stale", "A1", 1)
+
+	id := uuid.New()
+	msg := envelope(t, id, "ShowUpserted", show, upserted(show, 2, "A1", "A2", "A3"))
+	if err := broken.Handle(ctx, msg); !errors.Is(err, inbox.ErrPostCommit) {
+		t.Fatalf("want ErrPostCommit, got %v", err)
+	}
+	if got, _ := st.Get(ctx, show); got.ShowVersion != 2 {
+		t.Fatalf("pg change must be committed: %+v", got)
+	}
+	if ok, _ := rdb.Exists(ctx, "hold:{"+show+"}:A1").Result(); ok != 1 {
+		t.Fatal("stale hold should still exist before healing")
+	}
+	hold("fresh", "A2", 2) // made at the current version while still unhealed
+
+	// redelivery of the same eventId with a working Redis heals it
+	if err := good.Handle(ctx, msg); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := rdb.Exists(ctx, "hold:{"+show+"}:A1", "holdrec:{"+show+"}:h-stale", "uhold:{"+show+"}:stale").Result(); ok != 0 {
+		t.Fatal("stale hold not healed")
+	}
+	if ok, _ := rdb.Exists(ctx, "hold:{"+show+"}:A2", "holdrec:{"+show+"}:h-fresh", "uhold:{"+show+"}:fresh").Result(); ok != 3 {
+		t.Fatal("current-version hold must survive healing")
+	}
+
+	// same for a cancel: failed invalidation, then redelivery removes every hold
+	cid := uuid.New()
+	cmsg := envelope(t, cid, "ShowCancelled", show, map[string]any{"showId": show, "showVersion": 3, "reason": "x"})
+	if err := broken.Handle(ctx, cmsg); !errors.Is(err, inbox.ErrPostCommit) {
+		t.Fatalf("want ErrPostCommit, got %v", err)
+	}
+	if err := good.Handle(ctx, cmsg); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := rdb.Exists(ctx, "hold:{"+show+"}:A2").Result(); ok != 0 {
+		t.Fatal("cancel redelivery must remove all holds")
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"reflect"
-	"sort"
 	"sync"
 	"testing"
 
@@ -86,6 +85,18 @@ func TestUpsertGetApplyCancel(t *testing.T) {
 		t.Fatalf("cancel must keep max version: %+v", got)
 	}
 
+	// cancel is terminal: a strictly higher upsert must not reopen the show
+	s := snap
+	s.ShowVersion = 9
+	var applied bool
+	if err := inTx(t, pool, func(tx pgx.Tx) (e error) { applied, e = st.Apply(ctx, tx, s); return }); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.Get(ctx, "s-lay")
+	if applied || got.Status != "CANCELLED" || got.ShowVersion != 9 {
+		t.Fatalf("higher upsert after cancel: applied=%v %+v", applied, got)
+	}
+
 	// cancel of an unseen show creates a CANCELLED row without layout
 	if err := inTx(t, pool, func(tx pgx.Tx) error { return st.Cancel(ctx, tx, "s-unseen", 7) }); err != nil {
 		t.Fatal(err)
@@ -116,12 +127,6 @@ func TestConcurrentFirstApply(t *testing.T) {
 	if err != nil || got.ShowVersion != 8 {
 		t.Fatalf("final version must be max: %+v err=%v", got, err)
 	}
-}
-
-func members(t *testing.T, show string, rdbSMembers func(string) []string) []string {
-	m := rdbSMembers("layout:{" + show + "}")
-	sort.Strings(m)
-	return m
 }
 
 func TestEnsureLoadedIdempotentAndRestores(t *testing.T) {
@@ -173,5 +178,4 @@ func TestEnsureLoadedIdempotentAndRestores(t *testing.T) {
 	if err := st.EnsureLoaded(ctx, gate, "missing-show-xyz"); !errors.Is(err, layout.ErrNotFound) {
 		t.Fatalf("unknown show: %v", err)
 	}
-	_ = members
 }
