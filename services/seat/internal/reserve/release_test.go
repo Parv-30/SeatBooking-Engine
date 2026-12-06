@@ -584,3 +584,50 @@ func TestExpiryWithRedisDownQueuesCleanupAndBacksOff(t *testing.T) {
 		t.Fatalf("hold after cleanup: %+v", r)
 	}
 }
+
+// Double fault: a confirm whose Redis step failed leaves a redis_repair row; the
+// booking is then cancelled (Postgres frees the seat, cleanup finds nothing to
+// clear), and only afterwards a late attempt of the original Redis step lands
+// its marker. The repair pass finds no owned seat, but must still clear the
+// stranded marker instead of dropping its row and leaving the seat blocked.
+func TestRepairClearsMarkerOfBookingThatNoLongerOwnsSeat(t *testing.T) {
+	f := newFX(t, 30)
+	ctx := context.Background()
+	healthy := f.svc
+	f.svc = f.newSvc(&failGate{Gate: f.gate, failMark: true}, f.gen)
+	_, bk, res := f.reserveFor("u1", "A1", "A2")
+	if _, err := f.svc.Confirm(ctx, bk, res.Seats); err != nil {
+		t.Fatal(err)
+	}
+	if f.q1(`SELECT count(*) FROM redis_repair WHERE booking_id=$1`, bk) != 1 {
+		t.Fatal("precondition: repair row expected")
+	}
+	f.svc = healthy
+	if _, err := f.svc.Release(ctx, bk, res.Seats, reserve.ReasonCancelled); err != nil {
+		t.Fatal(err)
+	}
+	// The late marker write of the original attempt (persistent, this booking's).
+	for _, s := range []string{"A1", "A2"} {
+		f.rdb.Set(ctx, f.seatKey(s), `{"h":"booking:`+bk+`","u":""}`, 0)
+	}
+	// A new owner of A2 must not be harmed by the repair.
+	f.rdb.Del(ctx, f.seatKey("A2"))
+	_, bk2, _ := f.reserveFor("u2", "A2")
+	newOwner := f.rdb.Get(ctx, f.seatKey("A2")).Val()
+
+	if n, err := f.newSweeper().RepairRedis(ctx); err != nil || n != 1 {
+		t.Fatalf("repair: n=%d err=%v", n, err)
+	}
+	if _, ok := f.marker("A1"); ok {
+		t.Fatal("stranded marker of the cancelled booking survived the repair")
+	}
+	if got := f.rdb.Get(ctx, f.seatKey("A2")).Val(); got != newOwner || newOwner == "" {
+		t.Fatalf("new owner's key changed: %q -> %q", newOwner, got)
+	}
+	if b, _, ok := f.statusOf("A2"); !ok || b != bk2 {
+		t.Fatal("new owner's Postgres row damaged")
+	}
+	if _, r := f.hold("u3", "A1"); !r.OK {
+		t.Fatalf("seat still blocked in Redis: %+v", r)
+	}
+}
