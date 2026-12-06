@@ -15,8 +15,10 @@ import (
 
 func TestOutboxEventsWriteSchemaValidHoldEvents(t *testing.T) {
 	pool := dbtest.Pool(t)
-	ev := hold.NewOutboxEvents(pool, outbox.New())
-	ctx := context.Background()
+	ev := hold.NewAsyncEvents(pool, outbox.New(), hold.AsyncEventsConfig{FlushInterval: 10 * time.Millisecond})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { ev.Run(ctx); close(done) }()
 	if err := ev.SeatHeld(ctx, hold.SeatHeld{ShowID: "show-h", HoldID: "h1", UserID: "u1", SeatIDs: []string{"A1", "A2"},
 		ShowVersion: 2, Generation: 1, Counter: 7, ExpiresAt: time.Now().Add(5 * time.Minute)}); err != nil {
 		t.Fatal(err)
@@ -24,7 +26,9 @@ func TestOutboxEventsWriteSchemaValidHoldEvents(t *testing.T) {
 	if err := ev.SeatHoldReleased(ctx, hold.SeatHoldReleased{ShowID: "show-h", HoldID: "h1", UserID: "u1", Reason: "RELEASED", Generation: 1}); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := pool.Query(ctx, `SELECT topic, key, aggregate_seq, body FROM outbox ORDER BY id`)
+	cancel() // graceful shutdown flushes the queue
+	<-done
+	rows, err := pool.Query(context.Background(), `SELECT topic, key, aggregate_seq, body FROM outbox ORDER BY id`)
 	if err != nil {
 		t.Fatal(err)
 	}
