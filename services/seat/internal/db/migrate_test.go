@@ -5,6 +5,7 @@ package db_test
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -34,8 +35,8 @@ func TestMigrateAppliesOnEmptySchemaAndIsIdempotent(t *testing.T) {
 		t.Fatalf("second migrate: %v", err)
 	}
 	var n int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("schema_migrations rows = %d, err %v; want 1", n, err)
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&n); err != nil || n != nMigrations(t) {
+		t.Fatalf("schema_migrations rows = %d, err %v; want %d", n, err, nMigrations(t))
 	}
 	var tbl int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname='seat' AND tablename = ANY($1)`,
@@ -82,4 +83,14 @@ func TestSeatBookingPrimaryKeyRejectsDuplicate(t *testing.T) {
 	if !errors.As(err, &pe) || pe.Code != "23505" {
 		t.Fatalf("want unique violation (23505), got %v", err)
 	}
+}
+
+// nMigrations is the number of embedded migration files (every one must be applied exactly once).
+func nMigrations(t *testing.T) int {
+	t.Helper()
+	files, err := fs.Glob(migrations.FS, "*.sql")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no embedded migrations: %v", err)
+	}
+	return len(files)
 }
