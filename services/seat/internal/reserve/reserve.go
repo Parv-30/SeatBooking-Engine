@@ -659,7 +659,9 @@ func (s *Service) finishRedis(ctx context.Context, req Request, res Result, gen 
 	for i, st := range res.Seats {
 		marks[i] = redisgate.OwnerMark{SeatID: st.SeatID, BookingID: req.BookingID, TTL: remaining}
 	}
-	if merr := s.d.Gate.MarkOwned(c, req.ShowID, marks); merr != nil {
+	// Conditional: only over an absent key, this booking's marker or this request's
+	// own hold. A replay racing a release (and a new owner's key) is left alone.
+	if _, merr := s.d.Gate.MarkOwnedIf(c, req.ShowID, req.HoldID, marks); merr != nil {
 		log.Warn("redis repair after reserve failed; the retry or the recovery worker will fix it", "bookingId", req.BookingID, "error", merr.Error())
 		return
 	}

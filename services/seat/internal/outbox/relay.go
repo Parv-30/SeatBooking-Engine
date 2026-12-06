@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -66,6 +67,8 @@ type Relay struct {
 	cfg  RelayConfig
 	log  *slog.Logger
 
+	lastCount atomic.Int64 // unix nanos of the last unpublished() count
+
 	// afterProduce is a test seam called after the broker acked and before the
 	// rows are marked published.
 	afterProduce func(ctx context.Context)
@@ -89,14 +92,16 @@ func (r *Relay) Run(ctx context.Context) {
 		case err != nil:
 			failures++
 			wait := backoff(r.cfg.BackoffBase, r.cfg.BackoffMax, failures)
-			r.log.Warn("outbox relay failed", "error", err.Error(), "retryIn", wait.String(), "unpublished", r.unpublished(ctx))
+			r.log.Warn("outbox relay failed", "error", err.Error(), "retryIn", wait.String(), "unpublished", r.unpublishedThrottled(ctx))
 			sleep(ctx, wait)
 		case n == 0:
 			failures = 0
 			sleep(ctx, r.cfg.IdleInterval)
 		default:
 			failures = 0
-			r.log.Debug("outbox relay published", "count", n, "unpublished", r.unpublished(ctx))
+			if r.log.Enabled(ctx, slog.LevelDebug) { // the count is a table scan: only when it will be logged
+				r.log.Debug("outbox relay published", "count", n, "unpublished", r.unpublishedThrottled(ctx))
+			}
 		}
 	}
 }
@@ -195,6 +200,17 @@ func (r *Relay) RunOnce(ctx context.Context) (int, error) {
 		return len(acked), fmt.Errorf("relay: produce: %w", firstErr)
 	}
 	return len(acked), nil
+}
+
+// unpublishedThrottled is unpublished at most once per 30s (-1 in between), so
+// a failing relay does not run a count query on every retry.
+func (r *Relay) unpublishedThrottled(ctx context.Context) int64 {
+	now := time.Now().UnixNano()
+	last := r.lastCount.Load()
+	if now-last < int64(30*time.Second) || !r.lastCount.CompareAndSwap(last, now) {
+		return -1
+	}
+	return r.unpublished(ctx)
 }
 
 func (r *Relay) unpublished(ctx context.Context) int64 {
