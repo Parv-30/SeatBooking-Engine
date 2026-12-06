@@ -1,0 +1,27 @@
+# Build context is the repo root (services use replace directives into libs/).
+# Keep it to Go sources only.
+.git
+.github
+.superpowers
+.claude
+.tmp
+docs
+web
+loadtest
+deploy
+tools
+**/node_modules
+**/target
+**/dist
+**/*.exe
+**/*.log
+**/.env
+**/.env.*
+!**/.env.example
+services/booking
+services/catalog
+services/gateway
+services/notification
+services/audit
+services/payment
+libs/events/java

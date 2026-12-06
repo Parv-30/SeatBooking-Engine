@@ -11,3 +11,6 @@ dist/
 *.exe
 .idea/
 .vscode/
+
+# load-test generated artefacts (static JWKS, minted tokens)
+loadtest/.generated/

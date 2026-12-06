@@ -20,12 +20,11 @@ env: ## create deploy/compose/.env if missing; add generated dev keys/secrets th
 >  elif [ "$$p" = 0 ] || [ "$$b" = 0 ]; then echo "ERROR: $$f has only one of ADMISSION_PRIVATE_KEY_B64 / ADMISSION_PUBLIC_KEY_B64; delete both lines and re-run make env" >&2; exit 1; fi; \
 >  grep -q '^SVC_CLIENT_SECRET=' $$f || echo 'SVC_CLIENT_SECRET=change-me-dev-only-svc-secret' >> $$f
 
-up: env ## start the core profile, create topics and dev users
-> $(COMPOSE) --profile core up -d --wait
-> $(COMPOSE) --profile core --profile tools run --rm kafka-init
+up: env ## start the core profile (builds seat and waiting-room images), create topics and dev users
+> $(COMPOSE) --profile core up -d --build --wait
 > bash tools/keycloak/seed-dev-users.sh
 
-seed-dev-users: ## create dev users customer1/admin1/support1 in Keycloak
+seed-dev-users: ## create dev users customer1/customer2/admin1/support1 in Keycloak
 > bash tools/keycloak/seed-dev-users.sh
 
 down: ## stop the stack (data volumes are kept)
@@ -45,13 +44,19 @@ smoke: ## run infrastructure checks against the running stack
 > bash tools/checks/redis.sh
 > bash tools/checks/kafka.sh
 > bash tools/checks/keycloak.sh
+> bash tools/checks/seat.sh
+> bash tools/checks/waiting-room.sh
 
 test: test-go test-java ## run unit tests in every module
 test-go:
 > set -e; for m in $(GO_MODULES); do test -f $$m/go.mod || continue; echo "== $$m"; (cd $$m && go test $(RACE) ./...); done
 
-test-int: ## integration tests against the running stack (make up first); packages run serially (-p 1) as they share one schema
-> set -e; for m in $(GO_MODULES); do test -f $$m/go.mod || continue; echo "== $$m"; (cd $$m && go test -tags integration -p 1 $(RACE) ./...); done
+test-int: ## integration tests against the running stack (make up first); packages run serially (-p 1) as they share one schema; seat and waiting-room containers are stopped meanwhile and restarted after
+> set -e; \
+>  running="$$($(COMPOSE) --profile core ps --status running --services seat waiting-room | tr '\r\n' '  ')"; \
+>  if [ -n "$$(echo $$running)" ]; then echo "stopping $$running during the run (their sweeper, generation manager and relay would race the tests on the same Postgres/Redis)"; $(COMPOSE) --profile core stop $$running; fi; \
+>  trap 'if [ -n "$$(echo $$running)" ]; then $(COMPOSE) --profile core start $$running; fi' EXIT; \
+>  for m in $(GO_MODULES); do test -f $$m/go.mod || continue; echo "== $$m"; (cd $$m && go test -tags integration -p 1 $(RACE) ./...); done
 
 test-java:
 > mvn -B -q -f libs/events/java/pom.xml test

@@ -65,13 +65,31 @@ jobs:
 
   compose-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: start the core stack
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/seat/go.mod
+          cache-dependency-path: |
+            services/seat/go.sum
+            services/waiting-room/go.sum
+            libs/platform/go.sum
+            libs/events/go.sum
+      - name: start the core stack (builds the seat and waiting-room images)
         run: make up
-      - name: infrastructure smoke checks
+      - name: infrastructure and service smoke checks
         run: make smoke
+      - name: integration tests against the live stack
+        shell: bash
+        run: make test-int 2>&1 | tee test-int.log
+      - name: upload Go test output
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-integration-output
+          path: test-int.log
+          if-no-files-found: ignore
       - name: dump logs on failure
         if: failure()
         run: docker compose -f deploy/compose/docker-compose.yml --profile core logs --no-color --tail=200

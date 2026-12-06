@@ -42,6 +42,8 @@ Browser (React site + hidden /admin)
 | Audit | Go | `audit_event` (append-only, per-aggregate chains), `audit_checkpoint`, chain verifier, admin query API |
 | Notification | Java | Ticket and notice delivery |
 
+**Seat and Waiting Room HTTP surface (implemented):** Seat: `POST /v1/shows/{id}/holds` (+ `/renew`, `DELETE .../holds/{holdId}`), `GET /v1/shows/{id}/seats` (snapshot), `GET /v1/shows/{id}/feed` (WebSocket, JWT validated before upgrade), service-only `/internal/v1/reservations` (reserve, `/{bookingId}/confirm`, `DELETE`), `/healthz`, `/readyz`. Waiting Room: `POST /v1/shows/{id}/queue`, `GET|DELETE .../queue/me`, service-only `DELETE /internal/v1/shows/{id}/leases/{userId}` (revocation), `/healthz`, `/readyz`. Seat holds the admission PUBLIC key only; the Waiting Room alone holds the private key. Seat feed limits are per replica: `FEED_MAX_SOCKETS` (20000), `FEED_MAX_SOCKETS_PER_USER` (5), `FEED_ALLOWED_ORIGINS` (comma-separated Origin host patterns, empty = same host only).
+
 **Language rule:** Go for the hot path (Seat, Waiting Room, Audit). Java/Spring Boot for transactional services (Catalog, Booking, Payment, Notification, Gateway). Do not introduce a third language into a service.
 
 ## 3. Non-negotiable invariants
@@ -122,29 +124,31 @@ Proposed layout; follow what actually exists in the repo if it differs and updat
   /booking          (Java)
   /payment          (Java)
   /notification     (Java)
-  /seat             (Go)
-  /waiting-room     (Go)
+  /seat             (Go; Dockerfile, builds seat and seat-cli)
+  /waiting-room     (Go; Dockerfile)
   /audit            (Go)
 /web
   /site             (React customer site)
   /admin            (React admin console, separate bundle)
 /libs
   /events           JSON Schema envelope, fixtures, Go module (seatflow/libs/events), Java module (libs/events/java, Maven), schema compat checker
-  /platform         Go module (seatflow/libs/platform): logx (JSON logs), httpx (correlation/recover/request-log middleware), envx (envelope builder)
+  /platform         Go module (seatflow/libs/platform): logx (JSON logs), httpx (correlation/recover/request-log middleware), envx (envelope builder), authn (JWT/JWKS), admission (signed admission tokens), healthcheck (`-healthcheck` probe for distroless images)
 /deploy
-  /compose          docker-compose.yml with profiles
+  /compose          docker-compose.yml with profiles; docker-compose.loadtest.yml (override: static JWKS, SEAT_DEV_SEED=1, higher hold concurrency; never part of core)
   /helm             charts for kind/k3d
 /loadtest           k6 scripts + invariant check SQL
 /tools              seed scripts, TMDB importer, reconciliation helpers
-                    checks/ (infrastructure smoke checks), keycloak/ (dev user seeding), schema-compat.sh
+                    checks/ (infrastructure + seat + waiting-room smoke checks), keycloak/ (dev user seeding), devkeys/ (admission key pair), schema-compat.sh
 /docs               spec, plans, ADRs
 ```
 
 ## 7. Local environment
 
-- **Docker Compose profiles:** `core` (Postgres, Redis, Kafka, Keycloak, services), `obs` (Prometheus, Grafana, Loki, Tempo, OTel collector), `ledger` (existing Ledger Platform). k6 runs outside Compose.
+- **Docker Compose profiles:** `core` (Postgres, Redis, Kafka + topics, Keycloak, seat, waiting-room, later the other services), `obs` (Prometheus, Grafana, Loki, Tempo, OTel collector), `ledger` (existing Ledger Platform). k6 runs outside Compose.
 - **Memory budget is 16 GB total.** Do not start `obs` and `ledger` together with everything else unless needed. One Postgres container with a separate schema per service. If Kafka is too heavy, switch to Redpanda rather than trimming other services.
 - **Database per service** means separate schemas and separate DB roles. Services must never query another service's schema.
+- **Service images:** multi-stage Dockerfiles (`services/<svc>/Dockerfile`, build context = repo root because of the `replace` directives into `libs/`), `CGO_ENABLED=0 -trimpath -ldflags "-s -w"`, `golang:1.24-bookworm` and `gcr.io/distroless/static-debian12:nonroot`, both pinned by digest. Distroless has no shell or curl, so each binary has a `-healthcheck` flag (GET `/readyz` on `LISTEN_ADDR`) used by the Compose healthcheck. Seat migrates as `seat_owner` on start (`SEAT_RUN_MIGRATIONS=1`, `SEAT_MIGRATE_DB_URL`) and then runs as `seat_app`. Host ports (bound to 127.0.0.1): `SEAT_HOST_PORT` 8090, `WAITING_ROOM_HOST_PORT` 8091 (Keycloak/Postgres overrides: `KEYCLOAK_HOST_PORT`, `POSTGRES_HOST_PORT`). Services get explicit `environment:` entries, never the whole `.env`.
+- `make test-int` stops the seat and waiting-room containers while it runs and restarts them: their sweeper, generation manager and relay would otherwise race the integration tests on the same Postgres/Redis.
 - Secrets come from environment variables or Kubernetes secrets. Never commit secrets, TMDB API keys, or Keycloak admin credentials.
 
 ### Commands
@@ -152,13 +156,13 @@ Proposed layout; follow what actually exists in the repo if it differs and updat
 The commands below are the intended conventions. If a target does not exist yet, create it (a root `Makefile` is preferred) rather than inventing ad hoc invocations, and update this section.
 
 ```
-make up            # core profile: Postgres, Redis, Kafka (+topics), Keycloak (+dev users)
+make up            # core profile: Postgres, Redis, Kafka (+topics), Keycloak (+dev users), seat, waiting-room (images are built)
 make down          # stop (keeps data)
 make reset         # stop and delete data volumes
-make smoke         # infrastructure checks (tools/checks/*.sh)
+make smoke         # infrastructure + seat + waiting-room checks (tools/checks/*.sh)
 make test          # Go (all modules in GO_MODULES) + Java unit tests (RACE= to disable -race without a C compiler)
 make lint          # gofmt, go vet (all Go modules), shell syntax, compose validation
-make test-int       # Go integration tests (-tags integration) against the running stack
+make test-int      # Go integration tests (-tags integration) against the running stack (pauses seat/waiting-room meanwhile)
 make schema-compat # event schema backward-compatibility vs BASE (default origin/main)
 ```
 
