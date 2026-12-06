@@ -50,8 +50,8 @@ test: test-go test-java ## run unit tests in every module
 test-go:
 > set -e; for m in $(GO_MODULES); do test -f $$m/go.mod || continue; echo "== $$m"; (cd $$m && go test $(RACE) ./...); done
 
-test-int: ## integration tests against the running stack (make up first)
-> set -e; for m in $(GO_MODULES); do test -f $$m/go.mod || continue; echo "== $$m"; (cd $$m && go test -tags integration $(RACE) ./...); done
+test-int: ## integration tests against the running stack (make up first); packages run serially (-p 1) as they share one schema
+> set -e; for m in $(GO_MODULES); do test -f $$m/go.mod || continue; echo "== $$m"; (cd $$m && go test -tags integration -p 1 $(RACE) ./...); done
 
 test-java:
 > mvn -B -q -f libs/events/java/pom.xml test
