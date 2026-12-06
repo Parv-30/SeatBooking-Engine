@@ -1,0 +1,61 @@
+package config
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+
+func base() map[string]string {
+	return map[string]string{
+		"SEAT_DB_URL": "postgres://x", "REDIS_ADDR": "r:6379", "KAFKA_BROKERS": "a:9092, b:9092",
+		"KEYCLOAK_ISSUER": "http://k/realms/s", "KEYCLOAK_JWKS_URL": "http://k/jwks", "ADMISSION_PUBLIC_KEY_B64": "AAAA",
+	}
+}
+
+func TestLoadFrom(t *testing.T) {
+	tests := []struct {
+		name    string
+		mut     func(map[string]string)
+		wantErr string
+		check   func(*testing.T, Config)
+	}{
+		{"defaults", func(map[string]string) {}, "", func(t *testing.T, c Config) {
+			if c.HoldTTL != 5*time.Minute || c.ReserveBase != 10*time.Minute || c.ReserveHardCap != 15*time.Minute ||
+				c.ReservingTTL != 10*time.Second || c.MaxSeats != 6 || c.ListenAddr != ":8080" {
+				t.Fatalf("bad defaults: %+v", c)
+			}
+			if len(c.KafkaBrokers) != 2 || c.KafkaBrokers[1] != "b:9092" {
+				t.Fatalf("brokers: %v", c.KafkaBrokers)
+			}
+		}},
+		{"overrides", func(m map[string]string) { m["HOLD_TTL"] = "30s"; m["MAX_SEATS"] = "4" }, "", func(t *testing.T, c Config) {
+			if c.HoldTTL != 30*time.Second || c.MaxSeats != 4 {
+				t.Fatalf("%+v", c)
+			}
+		}},
+		{"missing required", func(m map[string]string) { delete(m, "SEAT_DB_URL") }, "SEAT_DB_URL is required", nil},
+		{"bad duration", func(m map[string]string) { m["HOLD_TTL"] = "abc" }, "HOLD_TTL", nil},
+		{"cap below base", func(m map[string]string) { m["RESERVE_HARD_CAP"] = "1m" }, "RESERVE_HARD_CAP", nil},
+		{"bad max seats", func(m map[string]string) { m["MAX_SEATS"] = "0" }, "MAX_SEATS", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := base()
+			tt.mut(m)
+			c, err := LoadFrom(env(m))
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("want error containing %q, got %v", tt.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			tt.check(t, c)
+		})
+	}
+}

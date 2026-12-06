@@ -1,0 +1,104 @@
+// Package config loads Seat Service settings from the environment.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Config is the full runtime configuration of the Seat Service.
+type Config struct {
+	DBURL        string // app role (seat_app)
+	MigrateDBURL string // owner role (seat_owner); empty disables migration at start-up
+
+	RedisAddr     string
+	RedisPassword string
+	KafkaBrokers  []string
+
+	KeycloakIssuer        string
+	KeycloakJWKSURL       string
+	AdmissionPublicKeyB64 string
+
+	ListenAddr string
+
+	HoldTTL        time.Duration
+	ReserveBase    time.Duration
+	ReserveHardCap time.Duration
+	ReservingTTL   time.Duration
+	MaxSeats       int
+}
+
+// Load reads configuration from the process environment.
+func Load() (Config, error) {
+	return LoadFrom(os.Getenv)
+}
+
+// LoadFrom is Load with an injectable lookup function (for tests).
+func LoadFrom(get func(string) string) (Config, error) {
+	var errs []error
+	req := func(k string) string {
+		v := strings.TrimSpace(get(k))
+		if v == "" {
+			errs = append(errs, fmt.Errorf("%s is required", k))
+		}
+		return v
+	}
+	opt := func(k, def string) string {
+		if v := strings.TrimSpace(get(k)); v != "" {
+			return v
+		}
+		return def
+	}
+	dur := func(k string, def time.Duration) time.Duration {
+		v := strings.TrimSpace(get(k))
+		if v == "" {
+			return def
+		}
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			errs = append(errs, fmt.Errorf("%s: invalid positive duration %q", k, v))
+			return def
+		}
+		return d
+	}
+
+	c := Config{
+		DBURL:                 req("SEAT_DB_URL"),
+		MigrateDBURL:          strings.TrimSpace(get("SEAT_MIGRATE_DB_URL")),
+		RedisAddr:             req("REDIS_ADDR"),
+		RedisPassword:         get("REDIS_PASSWORD"),
+		KeycloakIssuer:        req("KEYCLOAK_ISSUER"),
+		KeycloakJWKSURL:       req("KEYCLOAK_JWKS_URL"),
+		AdmissionPublicKeyB64: req("ADMISSION_PUBLIC_KEY_B64"),
+		ListenAddr:            opt("LISTEN_ADDR", ":8080"),
+		HoldTTL:               dur("HOLD_TTL", 5*time.Minute),
+		ReserveBase:           dur("RESERVE_BASE", 10*time.Minute),
+		ReserveHardCap:        dur("RESERVE_HARD_CAP", 15*time.Minute),
+		ReservingTTL:          dur("RESERVING_TTL", 10*time.Second),
+		MaxSeats:              6,
+	}
+	for _, b := range strings.Split(req("KAFKA_BROKERS"), ",") {
+		if b = strings.TrimSpace(b); b != "" {
+			c.KafkaBrokers = append(c.KafkaBrokers, b)
+		}
+	}
+	if v := strings.TrimSpace(get("MAX_SEATS")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			errs = append(errs, fmt.Errorf("MAX_SEATS: invalid positive integer %q", v))
+		} else {
+			c.MaxSeats = n
+		}
+	}
+	if c.ReserveHardCap < c.ReserveBase {
+		errs = append(errs, errors.New("RESERVE_HARD_CAP must be >= RESERVE_BASE"))
+	}
+	if len(errs) > 0 {
+		return Config{}, errors.Join(errs...)
+	}
+	return c, nil
+}
