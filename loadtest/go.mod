@@ -1,6 +1,6 @@
 module seatflow/loadtest
 
-go 1.23
+go 1.25.0
 
 require seatflow/libs/platform v0.0.0
 
