@@ -1,0 +1,8 @@
+{
+  "eventId": "not-a-uuid", "type": "SeatHeld", "version": 1,
+  "producer": "seat-service", "occurredAt": "2026-12-06T10:15:30.123Z",
+  "aggregateId": "show-1001", "aggregateSeq": 41,
+  "actor": { "id": "user-77", "role": "customer" },
+  "correlationId": "c-5f1e", "causationId": "req-9a2b", "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+  "payload": {}
+}

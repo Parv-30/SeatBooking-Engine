@@ -1,0 +1,14 @@
+{
+  "eventId": "0b3f1c52-96a1-4a7e-8f0c-3d2a1b9c8e10",
+  "type": "BookingExpired",
+  "version": 2,
+  "producer": "booking-service",
+  "occurredAt": "2026-12-06T10:20:00+05:30",
+  "aggregateId": "booking-55",
+  "aggregateSeq": 0,
+  "actor": { "id": "booking-sweeper", "role": "system" },
+  "correlationId": "c-77aa",
+  "causationId": "0b3f1c52-96a1-4a7e-8f0c-3d2a1b9c8e11",
+  "traceId": "00f067aa0ba902b7e4f1a3b5c7d9e0f1",
+  "payload": {}
+}
