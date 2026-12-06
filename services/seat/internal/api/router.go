@@ -38,6 +38,7 @@ func New(d Deps) http.Handler {
 		// Service-to-service API (Booking): role service, re-checked in the handler.
 		service := d.Auth.Middleware("service")
 		mux.Handle("POST /internal/v1/reservations", service(http.HandlerFunc(d.Reserve.Reserve)))
+		mux.Handle("POST /internal/v1/reservations/{bookingId}/confirm", service(http.HandlerFunc(d.Reserve.Confirm)))
 	}
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {

@@ -67,6 +67,10 @@ type Gate interface {
 	ToReserved(ctx context.Context, showID, userID, holdID string, gen int64, until time.Time) (redisgate.Result, error)
 	AbortReserving(ctx context.Context, showID, userID, holdID string, gen int64) (redisgate.Result, error)
 	MarkOwned(ctx context.Context, showID string, marks []redisgate.OwnerMark) error
+	// Used by confirm / release / sweeper (confirm.go, release.go, sweeper.go).
+	MarkOwnedIf(ctx context.Context, showID, holdID string, marks []redisgate.OwnerMark) (int, error)
+	ClearOwnerMarks(ctx context.Context, showID string, marks []redisgate.OwnerMark) (int, error)
+	Release(ctx context.Context, showID, userID, holdID string, gen int64) (redisgate.Result, error)
 }
 
 // Generation is the fencing generation manager.
@@ -201,12 +205,16 @@ const minTTL = time.Second
 
 var idRe = regexp.MustCompile(`^[A-Za-z0-9_.:@-]{1,128}$`)
 
+// eventIDRe is the alphabet the event payload schemas accept for bookingId and
+// showId (no '@'): an id outside it could be stored but never published.
+var eventIDRe = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
+
 func validate(r Request) *Error {
 	bad := func(what string) *Error { return errf(http.StatusBadRequest, "VALIDATION_ERROR", what) }
 	switch {
-	case !idRe.MatchString(r.BookingID):
+	case !eventIDRe.MatchString(r.BookingID):
 		return bad("invalid bookingId")
-	case !idRe.MatchString(r.ShowID):
+	case !eventIDRe.MatchString(r.ShowID):
 		return bad("invalid showId")
 	case !idRe.MatchString(r.HoldID):
 		return bad("invalid holdId")
@@ -358,7 +366,8 @@ func (s *Service) existing(ctx context.Context, req Request) (Result, bool, erro
 	c, cancel := context.WithTimeout(ctx, s.cfg.TxTimeout)
 	defer cancel()
 	rows, err := s.d.Pool.Query(c,
-		`SELECT show_id, seat_id, ownership_version, reserved_until,
+		`SELECT show_id, seat_id, ownership_version,
+		        CASE WHEN isfinite(reserved_until) THEN reserved_until ELSE statement_timestamp() END,
 		        (status = 'PENDING_PAYMENT' AND reserved_until <= statement_timestamp())
 		   FROM seat_booking WHERE booking_id = $1 ORDER BY seat_id`, req.BookingID)
 	if err != nil {
