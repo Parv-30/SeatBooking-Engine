@@ -5,7 +5,7 @@ Project rules for contributors and agents: `CLAUDE.md`.
 
 ## Prerequisites
 
-Docker (with Compose v2), Git Bash, GNU Make, Go 1.23+, JDK 21, Maven 3.9+, Node 20+ (used by check scripts).
+Docker (with Compose v2), Git Bash, GNU Make, Go 1.25+, JDK 21, Maven 3.9+, Node 20+ (used by check scripts).
 
 ## Quickstart
 
