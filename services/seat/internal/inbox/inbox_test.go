@@ -102,3 +102,23 @@ func TestDoConcurrentSameEventRunsOnce(t *testing.T) {
 		t.Fatalf("runs=%d processed=%d, want 1/1", runs, processedCount)
 	}
 }
+
+// Two different consumers of the same event each process it exactly once.
+func TestDoDedupesPerConsumer(t *testing.T) {
+	pool := dbtest.Pool(t)
+	ctx := context.Background()
+	id := uuid.New()
+	runs := map[string]int{}
+	for _, c := range []string{"consumer-a", "consumer-b", "consumer-a", "consumer-b", "consumer-a"} {
+		c := c
+		if _, err := inbox.Do(ctx, pool, c, id, func(pgx.Tx) error { runs[c]++; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if runs["consumer-a"] != 1 || runs["consumer-b"] != 1 {
+		t.Fatalf("runs per consumer = %v, want 1 each", runs)
+	}
+	if n := countInbox(t, pool, id); n != 2 {
+		t.Fatalf("processed_event rows = %d, want 2 (one per consumer)", n)
+	}
+}
