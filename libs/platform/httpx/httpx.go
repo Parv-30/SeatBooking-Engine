@@ -46,6 +46,12 @@ type statusWriter struct {
 }
 
 func (s *statusWriter) WriteHeader(code int) {
+	// 1xx responses (100 Continue, 103 Early Hints) are informational: the final
+	// status is still to come. 101 Switching Protocols is final.
+	if code >= 100 && code < 200 && code != http.StatusSwitchingProtocols {
+		s.ResponseWriter.WriteHeader(code)
+		return
+	}
 	if !s.wrote {
 		s.status, s.wrote = code, true
 	}
@@ -103,8 +109,10 @@ func Middleware(log *slog.Logger) func(http.Handler) http.Handler {
 					if rec == http.ErrAbortHandler {
 						panic(rec)
 					}
+					// The panic value is logged by type only: it may be an error or
+					// string built from request data (tokens, PII).
 					logx.FromContext(ctx).Error("panic in handler",
-						"panic", fmt.Sprint(rec), "stack", string(debug.Stack()))
+						"panicType", fmt.Sprintf("%T", rec), "stack", string(debug.Stack()))
 					if !sw.wrote {
 						WriteError(sw, http.StatusInternalServerError, "INTERNAL", "internal error", nil)
 					}
