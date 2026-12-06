@@ -1,0 +1,275 @@
+# CLAUDE.md — SeatFlow
+
+Guidance for Claude Code when working in this repository. Read this fully before making changes. The design spec (`docs/superpowers/specs/2026-12-06-booking-engine-design.md`, revision 2) is the source of truth; if this file and the spec disagree, stop and ask.
+
+## 1. What this project is
+
+SeatFlow is a BookMyShow-style movie/event ticket booking platform. Its purpose is to demonstrate production-grade backend design: correctness under extreme contention, event-driven integration, sagas, full auditability, and horizontal scalability. It reuses and extends the owner's existing **Ledger Platform (V6)** as the system of record for money.
+
+**Success criteria (these decide whether work is "done"):**
+
+1. Zero double-booked seats under a k6 spike of 10,000 VUs on one hot show (~500 seats), verified by the post-test reconciliation job reporting zero discrepancies.
+2. Published k6 results: throughput, p95/p99 hold latency, replica scaling under HPA.
+3. Every business action is in a tamper-evident audit trail, searchable by admin, traceable to logs/traces via `traceId`.
+4. A ticket exists only if the ledger recorded the payment. Refunds follow the time-based slab policy.
+5. Runs entirely free and locally on a 16 GB machine (Docker Compose, then kind/k3d).
+
+**Non-goals:** real payments, real cloud deployment, multi-region, recommendation engine, seat-map editor UI beyond generated layouts, partial-seat cancellation, schema registry, service mesh, chaos dashboard UI, two-person approval. Do not build these.
+
+## 2. Architecture at a glance
+
+```
+Browser (React site + hidden /admin)
+   -> API Gateway (Java, Spring Cloud Gateway: JWT, rate limit, correlation ID)
+      -> Catalog (Java)       movies, venues, shows, search, TMDB importer
+      -> Waiting Room (Go)    Redis sorted-set queue, admission tokens
+      -> Seat Service (Go)    Redis Lua holds, fencing counter, seat_booking, WebSocket feed
+      -> Booking (Java)       state machine, sagas (checkout, cancel, show-cancel)
+      -> Payment (Java)       gateway-simulator + Ledger, refunds, slab inputs
+   Kafka (KRaft; Redpanda fallback) <- every service publishes via transactional outbox
+   -> Audit (Go)              hash-chained append-only audit store
+   -> Notification (Java)     ticket QR + notices via MailHog
+```
+
+| Service | Language | Owns |
+|---|---|---|
+| Gateway | Java | JWT validation, Redis token-bucket rate limiting, routing, correlation-ID injection |
+| Catalog | Java | movie, venue, screen, show, seat_template, search read model (Postgres FTS first) |
+| Waiting Room | Go | Hot-show queue, N users/sec admission, signed short-lived admission tokens |
+| Seat | Go | Redis holds, `redis_generation`, `show_state`, `seat_booking` (current ownership only: PENDING_PAYMENT/CONFIRMED), `seat_hold_history`, inbox, outbox, versioned live seat WebSocket feed (Redis pub/sub across replicas) |
+| Booking | Java | `booking`, `booking_seat`, `saga_state`, outbox, recovery sweeps |
+| Payment | Java | `payment`, `refund`, `refund_policy`, outbox, ledger event consumer |
+| Audit | Go | `audit_event` (append-only, per-aggregate chains), `audit_checkpoint`, chain verifier, admin query API |
+| Notification | Java | Ticket and notice delivery |
+
+**Language rule:** Go for the hot path (Seat, Waiting Room, Audit). Java/Spring Boot for transactional services (Catalog, Booking, Payment, Notification, Gateway). Do not introduce a third language into a service.
+
+## 3. Non-negotiable invariants
+
+Treat these as hard constraints. Any change that weakens one needs explicit user approval.
+
+1. **Postgres is the final authority on seats.** `seat_booking` has primary key `(show_id, seat_id)` covering both `PENDING_PAYMENT` and `CONFIRMED` rows. Redis holds are an optimization, never the source of truth. Seat release and cancel are conditional on `booking_id` and `ownership_version`; never an unconditional delete.
+2. **A booking is CONFIRMED only after the Ledger's `LedgerTransactionPosted` event** is matched to it. The ledger is the authority on money moved.
+3. **Seat holds are atomic and all-or-nothing** (single Lua script): validate everything first (layout, duplicates, cap, per-user hold limit, all keys free), then set each key to `{holdId,userId}` with a 5-minute TTL, write the hold record, increment the per-show counter. `holdId` is a random UUID. Max 6 seats per hold, one active hold per user per show. On conflict, return which seats failed.
+4. **Fencing token = `(generation, counter)`.** `generation` is one durable Postgres row (`redis_generation`) tied to the Redis `run_id`; any mismatch (restart, restored snapshot, failover) bumps it under an advisory lock and holds fail closed until that finishes. `ReserveSeats` uses a two-stage handoff (Redis `HELD -> RESERVING`, Postgres transaction with `FOR SHARE` on the generation and `show_state` rows checking generation, `holdId`, `userId` and `showVersion`, then Redis `RESERVED`) and inserts `PENDING_PAYMENT` rows **before payment starts**. `ConfirmSeats` is idempotent: a conditional `PENDING_PAYMENT -> CONFIRMED` update on `booking_id` and `ownership_version` plus a `SeatsConfirmed` outbox event. Reservation lost or expired with payment taken means automatic 100% refund.
+5. **Redis down means Seat Service fails closed for holds.** Correctness over availability. Do not add a Postgres fallback that skips the lock.
+6. **Every mutating endpoint is idempotent** (client-supplied idempotency key).
+7. **Every event is published through the transactional outbox.** Never publish to Kafka directly from request handlers.
+8. **Every consumer deduplicates on `eventId` through a `processed_event` inbox row written in the same transaction as the business change.**
+9. **Total refunds never exceed the original payment** (enforced in Payment and atomically in the Ledger). Money is integer paise; `refund = floor(paise * slab% / 100)`, remainder is the fee. Refund amount is computed server-side, shown to the user before confirm, and idempotent via key `refund:{bookingId}`.
+10. **Audit is append-only and hash-chained per `(producer, aggregateId)`, appended in `aggregateSeq` order with explicit, alerting `GAP` records; arrival order is never business order:** `hash = SHA-256(previous_hash + canonical_event)`, with signed checkpoints stored outside the database. The audit DB role has INSERT and SELECT only. Never add UPDATE/DELETE grants.
+11. **No card data in logs, events, or audit records.** PII is masked by default; unmasking requires the admin role and is itself audited.
+12. **Services re-validate JWTs and ownership themselves.** Never rely on the gateway alone.
+
+## 4. Core flows (reference)
+
+**Hold:** waiting room admission token (hot shows only) -> Seat Service Lua script -> `SeatHeld` event -> WebSocket feed.
+
+**Checkout (choreography driven by ledger event):**
+`CreateBooking` (idempotency key, unique per user) snapshots seats and prices -> `PENDING` -> `ReserveSeats` (Seat Service inserts `PENDING_PAYMENT` rows in Postgres, durable, before any charge) -> `AWAITING_PAYMENT` -> Payment charges via gateway-simulator and posts to Ledger with `bookingId` + `correlationId` in metadata -> Ledger emits `LedgerTransactionPosted` -> Payment matches it, publishes `PaymentSettled` -> Booking triggers `ConfirmSeats` (conditional `PENDING_PAYMENT -> CONFIRMED`) -> `CONFIRMED` -> `BookingConfirmed` via outbox -> Notification sends signed QR ticket.
+
+**State machines:** booking states include `PAYMENT_UNKNOWN`, `CONFIRMING_SEATS`, `COMPENSATING`, `REFUND_PENDING`, `REFUNDED` (no generic `FAILED`); payment states are `INITIATED`, `CAPTURE_PENDING`, `CAPTURED` (gateway), `SETTLED` (only after the matched ledger event), `FAILED`, `UNKNOWN`; refunds have their own states (`REQUESTED`, `PENDING`, `UNKNOWN`, `SETTLED`, `FAILED_ESCALATED`); `UNKNOWN` (uncertain) is always distinct from `FAILED` (definitive). A gateway timeout is retried with the same idempotency key, never a new payment. Full tables: spec section 4.4.
+
+**Failure handling:**
+- Payment fails definitively: conditional release of the reservation, booking `FAILED_PAYMENT`.
+- Payment outcome unknown: reconcile by idempotency key; the expiry sweeper skips the reservation until resolved or the hard cap passes.
+- Reservation expired/lost and payment settles: automatic 100% refund, notify user.
+- Ledger event never arrives: timeout sweep queries Ledger by idempotency key, then confirms or cancels.
+- Crash mid-saga: recovery sweep resumes from persisted `saga_state` (lease owner, retry count, next retry time).
+- Redis data loss, restart or failover: generation bump invalidates old holds; Postgres reservations are unaffected.
+- Show modified/cancelled: Catalog bumps `show_version` and publishes it; Seat applies it to `show_state`, invalidates holds and rejects outdated `showVersion` in `ReserveSeats`; bookings in the lag window are compensated (reschedule = cancel + 100% refund for MVP).
+- Booking crashes after Seat confirmed: recover by re-calling idempotent `ConfirmSeats` or consuming `SeatsConfirmed`.
+- Admission is a lease (about 10 minutes, bound to user and show, not single-use); a failed hold or retry never consumes it.
+
+**Ticket redemption:** scanner endpoint (Booking) verifies the signed ticket id, then `UPDATE ticket SET status='REDEEMED' WHERE ticket_id=? AND status='UNUSED'`; one concurrent scan wins.
+
+**Refund slabs** (versioned data, admin-editable; a full policy snapshot, not just a version number, is stored on the booking; whole-booking cancellation only):
+
+| Time before show | Refund |
+|---|---|
+| > 48 h | 90% |
+| 12–48 h | 75% |
+| 4–12 h | 50% |
+| < 4 h or started | 0%, not cancellable |
+
+100% automatic refund for admin/venue show cancellation or reschedule, and for payment taken but seats not confirmable. Cancel flow: at the cancel decision, in one transaction, booking `CANCELLATION_PENDING -> CANCELLED`, seat released (conditional delete on `booking_id` + `ownership_version`, history row written) and a refund request queued; the refund then runs as its own tracked state machine (ledger refund transaction platform revenue account -> user, retries, `UNKNOWN` reconciliation, escalation); the ledger settlement event moves it to `SETTLED` and notifies. A stuck refund never blocks inventory. Audit record stores slab, refund amount, fee, trigger.
+
+## 5. Events
+
+Topics and partition keys: `booking.events` (bookingId), `seat.events` (showId), `payment.events` (paymentId), `catalog.events` (showId), `admin.actions` (target aggregate id), plus a dead-letter topic per consumer group. Kafka ordering is never a seat-locking mechanism.
+
+Every event uses this envelope (do not deviate, do not add events without it):
+
+```json
+{ "eventId": "UUID", "type": "...", "version": 1, "producer": "...", "occurredAt": "...",
+  "aggregateId": "...", "aggregateSeq": 0,
+  "actor": {"id": "...", "role": "..."},
+  "correlationId": "...", "causationId": "...", "traceId": "...", "payload": {} }
+```
+
+- Schemas are JSON Schema, versioned and compatibility-checked in CI. Make backward-compatible changes only; bump `version` for anything else.
+- Failed messages retry with backoff, then go to the DLQ. The admin console replays with the original `eventId` (never bypassing the inbox), records who replayed and the result.
+- Propagate `correlationId` and `traceId` on every hop (HTTP headers, event envelope, logs, ledger metadata).
+
+## 6. Repository layout (monorepo)
+
+Proposed layout; follow what actually exists in the repo if it differs and update this section.
+
+```
+/services
+  /gateway          (Java)
+  /catalog          (Java)
+  /booking          (Java)
+  /payment          (Java)
+  /notification     (Java)
+  /seat             (Go)
+  /waiting-room     (Go)
+  /audit            (Go)
+/web
+  /site             (React customer site)
+  /admin            (React admin console, separate bundle)
+/libs
+  /events           shared event envelope + schemas (Java and Go bindings)
+/deploy
+  /compose          docker-compose.yml with profiles
+  /helm             charts for kind/k3d
+/loadtest           k6 scripts + invariant check SQL
+/tools              seed scripts, TMDB importer, reconciliation helpers
+/docs               spec, plans, ADRs
+```
+
+## 7. Local environment
+
+- **Docker Compose profiles:** `core` (Postgres, Redis, Kafka, Keycloak, services), `obs` (Prometheus, Grafana, Loki, Tempo, OTel collector), `ledger` (existing Ledger Platform). k6 runs outside Compose.
+- **Memory budget is 16 GB total.** Do not start `obs` and `ledger` together with everything else unless needed. One Postgres container with a separate schema per service. If Kafka is too heavy, switch to Redpanda rather than trimming other services.
+- **Database per service** means separate schemas and separate DB roles. Services must never query another service's schema.
+- Secrets come from environment variables or Kubernetes secrets. Never commit secrets, TMDB API keys, or Keycloak admin credentials.
+
+### Commands
+
+The commands below are the intended conventions. If a target does not exist yet, create it (a root `Makefile` is preferred) rather than inventing ad hoc invocations, and update this section.
+
+```
+make up            # docker compose --profile core up -d
+make up-obs        # add the observability profile
+make up-ledger     # add the existing Ledger Platform
+make down
+make test          # unit tests, all services
+make test-int      # integration tests (Testcontainers)
+make lint
+make seed          # TMDB import + generated venues/screens/shows
+make loadtest      # k6 hot-show spike, then run reconciliation
+make reconcile     # reconciliation job, prints discrepancies
+```
+
+Per-language defaults: Go: `go test ./...`, `go vet ./...`, `golangci-lint run`, `govulncheck ./...`. Java: Gradle or Maven wrapper from the service directory (`./gradlew test`, or `./mvnw verify`, whichever the repo uses; check before running).
+
+## 8. Coding conventions
+
+**General**
+- Small, focused changes. One concern per commit. Do not mix refactors with behavior changes.
+- No new dependency without a reason stated in the PR/commit. Prefer the standard library in Go.
+- Structured JSON logs only, always with `traceId` and `correlationId`. No `println`/`fmt.Println` debugging left behind.
+- Timeouts on every outbound call. Retries only on idempotent calls, with exponential backoff and jitter.
+- Handle graceful shutdown (drain in-flight requests and consumers) in every service.
+
+**Go (Seat, Waiting Room, Audit)**
+- Hot path code is latency-sensitive: avoid per-request allocations where it is easy to, no blocking calls without context deadlines, always pass `context.Context`.
+- Redis scripts live in versioned `.lua` files with unit tests; do not inline them as scattered strings.
+- Table-driven tests. Run with `-race`.
+
+**Java (Spring Boot)**
+- Resilience4j for circuit breakers and bulkheads on outbound calls.
+- Booking state transitions go through the state machine only; never set `status` directly.
+- Optimistic locking via the `version` column on `booking`.
+- Flyway (or Liquibase, whichever is in use) for schema changes; never edit an applied migration.
+
+**Database**
+- Migrations are forward-only and backward-compatible with the previous app version (rolling updates).
+- The outbox table is written in the same transaction as the business change. A separate relay publishes to Kafka.
+
+**API**
+- Validate all input; enforce the 6-seat cap and per-user active-hold cap server-side.
+- Object-level ownership checks on every resource fetch/mutate.
+
+## 9. Testing requirements
+
+| Level | Scope | Tools |
+|---|---|---|
+| Unit | refund slabs, seat Lua script, state machines | Go testing, JUnit |
+| Integration | each service with real Postgres/Redis/Kafka | Testcontainers |
+| Contract | event schemas, API compatibility | schema checks, Pact |
+| E2E | booking, cancellation, show-cancellation | Playwright, scripts |
+| Chaos | Redis loss, Kafka outage, payment timeout, crash mid-saga | Toxiproxy |
+| Load | 10k VUs on one hot show, then invariant check | k6 |
+| Invariants | zero duplicate seats, ledger balanced, every CONFIRMED booking has a payment | reconciliation job, SQL |
+
+Rules:
+- Any change to the seat hold script, saga transitions, refund calculation, or audit chain requires tests in the same change.
+- **Load-test pass condition:** reconciliation reports zero discrepancies after the spike, in addition to latency targets (hold p99 < 150 ms; 99.9% of confirmed bookings have a ledger entry).
+- Never weaken or delete a test to make a build pass. If a test is wrong, explain why and fix it.
+- Do not mock the thing being verified. Concurrency and consistency tests use real Redis and Postgres.
+
+## 10. Observability and audit
+
+- Audit (business history) and operational telemetry (logs/traces/metrics) are separate systems. An audit event must link to its trace and logs in Grafana via `traceId`.
+- Audit Service consumes all topics and admin actions, **including denied and failed requests**.
+- Stack: Loki (logs), Tempo (traces, via OpenTelemetry), Prometheus (metrics), Grafana (dashboards: Business, Seat contention, Saga health, Infrastructure).
+- Alert on: SLO burn, double-booking attempts caught by the constraint, stuck sagas, DLQ growth, audit-chain breaks.
+- Reconciliation job verifies every CONFIRMED booking has a matching seat row and ledger transaction. Postgres seat rows win any disagreement.
+
+## 11. Security
+
+- Keycloak OIDC + PKCE. Roles: `customer`, `admin`, `support`.
+- Admin console is an unlinked `/admin` route with a separate bundle, short sessions, and re-auth for sensitive actions. Hiding is not the control; RBAC is. Every admin action is audited.
+- Signed admission tokens for hot shows; Seat Service rejects holds without a valid one.
+- CI scans: Trivy, govulncheck, OWASP dependency-check. Do not suppress findings without a written reason.
+- mTLS between services on Kubernetes only if time allows; do not block other work on it.
+
+## 12. Existing Ledger Platform (V6) — required changes
+
+The Ledger is an existing external project. Changes needed before/during integration:
+
+1. Partial refunds referencing the original charge, capped so total refunds never exceed the payment.
+2. `bookingId` and `correlationId` in transaction metadata and in the posted event.
+3. Idempotent charge-and-capture endpoint keyed by booking ID.
+4. Kafka bridge for `LedgerTransactionPosted` (dual-publish to RabbitMQ and Kafka, or bridge).
+5. Horizontally scalable Transaction Processor (outbox poller with `SKIP LOCKED`, or Debezium) replacing the single-instance replication-slot design.
+6. Dead-letter and escalation path for sagas stuck in `COMPENSATING`.
+7. Resolve known money-flow issues from its `BUG_REPORT` and re-run its chaos suite before integration.
+8. Standalone ledger load test; tune row-lock behavior. If the hot platform revenue account becomes a contention point, shard it per show or batch settlements.
+
+Treat the Ledger and `gateway-simulator` as dependencies with their own repos/contracts. Do not modify them from this repo without telling the user which repo is affected.
+
+## 13. Build order
+
+Each sub-project gets its own plan and implementation cycle. Work in this order and do not start a later phase while an earlier one lacks its tests:
+
+1. Foundation: monorepo, Compose, Kafka, Redis, Postgres, Keycloak, shared event envelope, JSON Schema CI checks, CI skeleton.
+2. Seat Service + Waiting Room (Go) with an early k6 test. Gate: write the Seat Ownership and Concurrency RFC first (`docs/rfcs/`).
+3. Booking, Payment, Ledger integration (Java): checkout saga, refund saga, slab policy, ticket redemption. Gate: write the Booking and Payment Saga RFC first.
+4. Audit Service + operational logging (per-aggregate hash chains, checkpoints, Loki, Tempo, trace links).
+5. Catalog + TMDB seeding.
+6. Customer website.
+7. Hidden admin console (audit search, booking trace, DLQ replay, refund policy, show management).
+8. Kubernetes (Helm, HPA on Seat/Waiting Room/Booking), chaos tests, final 10k-user load test with published results.
+
+The hot path comes first on purpose: a slip in UI work must not undermine the core deliverable.
+
+## 14. CI/CD
+
+GitHub Actions free tier: lint, test, build, scan, push images to GHCR, kind smoke test. Keep jobs fast and cache dependencies. Kubernetes deploys use Helm with probes, resource requests/limits, ConfigMaps/Secrets, and rolling updates.
+
+## 15. External data
+
+- Movie data comes from the TMDB free API, cached locally. Non-commercial use with attribution; show the TMDB attribution in the UI. Never commit an API key.
+- Venues, screens, and shows are generated by the seed script, not hand-entered.
+
+## 16. How Claude should work here
+
+- **Plan before large changes.** For anything touching a saga, the seat Lua script, the audit chain, or money flow, outline the approach and the failure modes first.
+- **Think in failure modes.** For each change, ask: what if this message is duplicated, reordered, or lost; what if the process crashes right here; what if Redis or Kafka is down.
+- **Ask before** changing an invariant in section 3, the event envelope, the refund slab defaults, DB grants on the audit role, or the Ledger's public contract.
+- **Do not** claim a feature works without running its tests. Say what you ran and what passed. If you could not run something (e.g. no Docker available), say so plainly.
+- **Do not** add features outside the spec or the non-goals list. Note ideas in `docs/` instead.
+- Keep this file current: when architecture, commands, or layout change, update the relevant section in the same change.
