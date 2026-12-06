@@ -28,9 +28,13 @@ Two layers, strictly ordered:
 Rules:
 
 - `seat_booking` primary key is `(show_id, seat_id)`. One row per currently-owned seat; a released seat has no row, so it can be rebooked without key conflicts. History goes to `seat_hold_history` (every ownership transition).
-- Each row carries `booking_id`, `ownership_version` (drawn from a per-show sequence, never reused), `status`, `reserved_until`.
+- Each row carries `booking_id`, `ownership_version` (drawn from a global Postgres sequence, see Erratum 1; never reused), `status`, `reserved_until`.
 - Every mutation is conditional on `(booking_id, ownership_version)`. No unconditional delete or update exists in the codebase. A delayed or duplicated cancel therefore cannot free a seat now owned by another booking.
 - If Redis and Postgres disagree, Postgres wins; Redis is rebuilt from it.
+
+> **Erratum 1 (2026-12-06, Task 8).** `ownership_version` is drawn from one global Postgres sequence (`ownership_seq`), not a per-show one. The invariant is unchanged: every version is unique and never reused (a rolled-back reservation merely leaves a gap). A per-show counter would have forced every reservation of a show to serialize on one row; with the global sequence a reservation needs only `FOR SHARE` on `redis_generation` and `show_state`, so reservations do not block each other.
+>
+> **Erratum 2 (2026-12-06, Task 8).** Implementation notes that refine section 5: `reserved_until` is Postgres `statement_timestamp()` plus the clamped deadline (never the caller's clock); seat rows are inserted in seat-id order so overlapping reservations cannot deadlock on the unique index; a retry that finds the hold in `RESERVING` (an earlier attempt in flight or crashed) gets `409 RESERVE_IN_PROGRESS`, not `HOLD_INVALID`; after commit Redis is repaired with owner markers (`{"h":"booking:<id>","u":""}`) when the hold can no longer be moved to `RESERVED`; the recovery worker rebuilds the same markers lazily, once per show per generation (`rebuilt:{S}`).
 
 ## 3. Redis hold script (`hold.lua`)
 
