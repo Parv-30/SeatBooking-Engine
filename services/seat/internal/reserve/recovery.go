@@ -59,6 +59,10 @@ type Recovery struct {
 	gen  Generation
 	log  *slog.Logger
 
+	// HardCap (RESERVE_HARD_CAP) is the grace a payment-unknown reservation
+	// gets past reserved_until; the rebuilt marker lives that long. Zero = none.
+	HardCap time.Duration
+
 	mu   sync.Mutex
 	done map[string]int64
 	sf   singleflight.Group
@@ -81,9 +85,16 @@ type ownedRow struct {
 
 func (r *Recovery) owned(ctx context.Context, showID string) ([]ownedRow, error) {
 	rows, err := r.pool.Query(ctx,
-		`SELECT seat_id, booking_id, ownership_version, status = 'CONFIRMED',
-		        GREATEST(1000, floor(extract(epoch FROM reserved_until - clock_timestamp()) * 1000))::bigint
-		   FROM seat_booking WHERE show_id = $1 ORDER BY seat_id`, showID)
+		// CONFIRMED rows have reserved_until = 'infinity' (no arithmetic on it).
+		// A payment-unknown reservation is held until reserved_until + hard cap
+		// (the sweeper skips it that long), so its marker must live that long too.
+		`SELECT sb.seat_id, sb.booking_id, sb.ownership_version, sb.status = 'CONFIRMED',
+		        CASE WHEN sb.status = 'CONFIRMED' THEN 0 ELSE
+		          GREATEST(1000, floor(extract(epoch FROM
+		            (CASE WHEN COALESCE(f.payment_unknown, false) THEN sb.reserved_until + ($2::bigint * interval '1 millisecond') ELSE sb.reserved_until END)
+		            - clock_timestamp()) * 1000))::bigint END
+		   FROM seat_booking sb LEFT JOIN booking_hold_flag f ON f.booking_id = sb.booking_id
+		  WHERE sb.show_id = $1 ORDER BY sb.seat_id`, showID, r.HardCap.Milliseconds())
 	if err != nil {
 		return nil, fmt.Errorf("recovery: read seat_booking: %w", err)
 	}

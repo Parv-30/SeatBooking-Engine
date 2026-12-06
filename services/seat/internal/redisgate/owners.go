@@ -124,3 +124,49 @@ func (g *Gate) SetRebuilt(ctx context.Context, showID string, gen int64) error {
 	}
 	return g.rdb.Set(ctx, rebuiltKey(showID), strconv.FormatInt(gen, 10), 0).Err()
 }
+
+// MarkOwnedIf writes the owner marker of each mark only on seat keys that are
+// absent, already carry this booking's marker, or still name holdID (the
+// booking's own hold; "" for none). A key owned by anyone else is left alone,
+// so late repairs (after ConfirmSeats, payment-unknown TTL extension) can never
+// overwrite a newer owner. TTL zero means no expiry (CONFIRMED). It returns the
+// number of keys written.
+func (g *Gate) MarkOwnedIf(ctx context.Context, showID, holdID string, marks []OwnerMark) (int, error) {
+	if err := checkID("showID", showID); err != nil {
+		return 0, err
+	}
+	if holdID != "" {
+		if err := checkID("holdID", holdID); err != nil {
+			return 0, err
+		}
+	}
+	if len(marks) == 0 {
+		return 0, nil
+	}
+	keys := make([]string, len(marks))
+	args := make([]any, 1, 1+3*len(marks))
+	args[0] = holdID
+	for i, m := range marks {
+		if err := checkSeat(m.SeatID); err != nil {
+			return 0, err
+		}
+		if err := checkID("bookingID", m.BookingID); err != nil {
+			return 0, err
+		}
+		keys[i] = seatKey(showID, m.SeatID)
+		v, h := markerValue(m.BookingID)
+		ms := m.TTL.Milliseconds()
+		if m.TTL > 0 && ms < 1 {
+			ms = 1
+		}
+		if m.TTL < 0 {
+			ms = 1
+		}
+		args = append(args, v, h, ms)
+	}
+	n, err := g.markOwnedIf.Run(ctx, g.rdb, keys, args...).Int()
+	if err != nil {
+		return 0, fmt.Errorf("redisgate: mark owned if: %w", err)
+	}
+	return n, nil
+}

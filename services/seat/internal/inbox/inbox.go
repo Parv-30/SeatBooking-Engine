@@ -13,7 +13,8 @@ import (
 )
 
 // Do runs fn in one transaction together with the processed_event insert.
-// A duplicate eventID returns processed=false, nil and does not run fn. If fn
+// Deduplication is per (consumer, eventID): each consumer processes an event
+// once. A duplicate eventID for the same consumer returns processed=false, nil and does not run fn. If fn
 // fails the whole transaction (including the inbox row) rolls back so a retry
 // runs fn again. Concurrent calls with one eventID: the second blocks on the
 // first's uncommitted inbox row, then sees the conflict (or inserts, if the
@@ -26,7 +27,7 @@ func Do(ctx context.Context, pool *pgxpool.Pool, consumer string, eventID uuid.U
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 
 	tag, err := tx.Exec(ctx,
-		`INSERT INTO processed_event (event_id, consumer) VALUES ($1, $2) ON CONFLICT (event_id) DO NOTHING`,
+		`INSERT INTO processed_event (event_id, consumer) VALUES ($1, $2) ON CONFLICT (consumer, event_id) DO NOTHING`,
 		eventID, consumer)
 	if err != nil {
 		return false, fmt.Errorf("inbox: insert: %w", err)
