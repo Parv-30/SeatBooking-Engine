@@ -49,6 +49,12 @@ func main() {
 func serve(log *slog.Logger, cfg config.Config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
+	// fatal makes a background worker's failure stop the whole service.
+	var fatalOnce sync.Once
+	var fatalErr error
+	fatal := func(err error) {
+		fatalOnce.Do(func() { fatalErr = err; stop() })
+	}
 
 	if cfg.RunMigrations {
 		if cfg.MigrateDBURL == "" {
@@ -82,9 +88,24 @@ func serve(log *slog.Logger, cfg config.Config) error {
 		return err
 	}
 
+	// Outbox relay producer.
+	producer, err := kgo.NewClient(kgo.SeedBrokers(cfg.KafkaBrokers...), kgo.RequiredAcks(kgo.AllISRAcks()),
+		kgo.RecordDeliveryTimeout(10*time.Second), kgo.ProduceRequestTimeout(5*time.Second))
+	if err != nil {
+		return fmt.Errorf("kafka producer: %w", err)
+	}
+	defer producer.Close()
+
+	// Every background worker is waited for BEFORE the producer, Redis and the
+	// pool close, on every return path: this defer is registered after theirs,
+	// so it runs first (LIFO). wctx outlives ctx for the hold-event writer so
+	// that requests drained by srv.Shutdown can still enqueue and be flushed.
+	var wg sync.WaitGroup
+	wctx, wstop := context.WithCancel(context.Background())
+	defer func() { stop(); wstop(); wg.Wait() }()
+
 	gate := redisgate.New(rdb)
 	gen := generation.New(pool, rdb, log, generation.Config{})
-	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() { defer wg.Done(); gen.Run(ctx) }()
 
@@ -103,12 +124,6 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	go func() { defer wg.Done(); sweeper.Run(ctx) }()
 
 	// Outbox relay (any number of replicas) and the event consumers.
-	producer, err := kgo.NewClient(kgo.SeedBrokers(cfg.KafkaBrokers...), kgo.RequiredAcks(kgo.AllISRAcks()),
-		kgo.RecordDeliveryTimeout(10*time.Second), kgo.ProduceRequestTimeout(5*time.Second))
-	if err != nil {
-		return fmt.Errorf("kafka producer: %w", err)
-	}
-	defer producer.Close()
 	relay := outbox.NewRelay(pool, producer, outbox.RelayConfig{}, log)
 	wg.Add(1)
 	go func() { defer wg.Done(); relay.Run(ctx) }()
@@ -127,10 +142,16 @@ func serve(log *slog.Logger, cfg config.Config) error {
 			defer wg.Done()
 			if err := inbox.RunConsumer(ctx, inbox.ConsumerConfig{Brokers: cfg.KafkaBrokers, Group: c.group,
 				Topics: []string{c.topic}, Handle: c.h, Log: log}); err != nil {
-				log.Error("consumer stopped", "group", c.group, "error", err.Error())
+				// A dead consumer must not leave the service looking ready.
+				fatal(fmt.Errorf("consumer %s: %w", c.group, err))
 			}
 		}()
 	}
+
+	// Hold events are informational and droppable; the hot path never waits on Postgres.
+	holdEvents := hold.NewAsyncEvents(pool, outbox.New(), hold.AsyncEventsConfig{Log: log})
+	wg.Add(1)
+	go func() { defer wg.Done(); holdEvents.Run(wctx) }()
 
 	svc := hold.NewService(hold.Config{
 		MaxSeats: cfg.MaxSeats, HoldTTL: cfg.HoldTTL, ConcurrencyPerShow: cfg.HoldConcurrencyPerShow,
@@ -141,7 +162,7 @@ func serve(log *slog.Logger, cfg config.Config) error {
 		Gen:         gen,
 		Revocations: hold.NewRedisRevocations(rdb),
 		Idem:        hold.NewRedisIdem(rdb),
-		Events:      hold.NewOutboxEvents(pool, outbox.New()),
+		Events:      holdEvents,
 		Recovery:    recovery,
 		Log:         log,
 	})
@@ -170,6 +191,7 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	select {
 	case err := <-errc:
 		stop()
+		wstop()
 		wg.Wait()
 		return err
 	case <-ctx.Done():
@@ -178,7 +200,11 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	sctx, scancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer scancel()
 	shutErr := srv.Shutdown(sctx) // drains in-flight requests
-	stop()                        // then stops the generation manager
+	stop()                        // then stops the generation manager, sweeper, relay, consumers
+	wstop()                       // and finally the hold-event writer, which flushes its queue
 	wg.Wait()
+	if fatalErr != nil {
+		return fatalErr
+	}
 	return shutErr
 }
