@@ -54,9 +54,12 @@ func (c *RelayConfig) defaults() {
 // of relay replicas may run: SKIP LOCKED gives each a disjoint batch.
 //
 // The Postgres transaction is held open for one produce call at most, which is
-// bounded by ProduceTimeout and a batch of BatchSize rows. If a record in the
-// batch fails, only the acked prefix (in id order) is marked published, so a
-// failed row is never overtaken by a later row of the same partition key.
+// bounded by ProduceTimeout and a batch of BatchSize rows. If some records of a
+// batch fail, exactly the acked rows are marked published and the failed rows
+// stay unpublished for the next cycle. Within one relay a failed row can
+// therefore be delivered after a later row of the same key, and with several
+// relays batches interleave anyway: Kafka order is never business order.
+// Consumers order by aggregateSeq (CLAUDE.md invariant 10).
 type Relay struct {
 	pool *pgxpool.Pool
 	prod Producer
@@ -153,17 +156,29 @@ func (r *Relay) RunOnce(ctx context.Context) (int, error) {
 	results := r.prod.ProduceSync(pctx, recs...)
 	pcancel()
 
+	// ProduceSync returns results in completion order, not batch order, so map
+	// each result back to its row through the record pointer. Only rows whose
+	// record was acked are marked published.
+	rowOf := make(map[*kgo.Record]int64, len(batch))
+	for i, rec := range recs {
+		rowOf[rec] = batch[i].id
+	}
 	acked := make([]int64, 0, len(batch))
 	var firstErr error
-	for i, res := range results {
-		if res.Err != nil {
+	for _, res := range results {
+		id, known := rowOf[res.Record]
+		switch {
+		case !known:
+			firstErr = errors.New("produce result for an unknown record")
+		case res.Err != nil:
 			firstErr = res.Err
-			break
+		default:
+			acked = append(acked, id)
+			delete(rowOf, res.Record)
 		}
-		acked = append(acked, batch[i].id)
 	}
-	if len(results) < len(batch) && firstErr == nil {
-		firstErr = errors.New("short produce result")
+	if len(rowOf) > 0 && firstErr == nil {
+		firstErr = errors.New("missing produce result") // never mark a row without its ack
 	}
 	if r.afterProduce != nil {
 		r.afterProduce(ctx)

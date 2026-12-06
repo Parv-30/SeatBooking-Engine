@@ -49,6 +49,9 @@ func TestSweepExpiresRowsAndCleansRedis(t *testing.T) {
 	if len(evs) != 1 {
 		t.Fatalf("SeatsExpired events = %d", len(evs))
 	}
+	if evs[0].Actor.Role != "system" {
+		t.Fatalf("SeatsExpired actor role = %q, want system", evs[0].Actor.Role)
+	}
 	if p := payloadOf(t, evs[0]); p.BookingID != bk || len(p.Seats) != 2 || p.ShowID != f.show {
 		t.Fatalf("payload %+v", p)
 	}

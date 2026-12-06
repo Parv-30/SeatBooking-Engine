@@ -4,12 +4,12 @@ package outbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -203,38 +203,102 @@ func TestRelayCrashBeforeMarkRedeliversAndInboxDedupes(t *testing.T) {
 	}
 }
 
-// Concurrent relays never deliver one row twice within a run.
+// shuffleFailProducer fails records of one key and returns results in reverse
+// (completion-like) order, delegating the rest to the real producer.
+type shuffleFailProducer struct {
+	real    Producer
+	failKey string
+}
+
+func (p *shuffleFailProducer) ProduceSync(ctx context.Context, rs ...*kgo.Record) kgo.ProduceResults {
+	var ok []*kgo.Record
+	var out kgo.ProduceResults
+	for _, r := range rs {
+		if string(r.Key) == p.failKey {
+			out = append(out, kgo.ProduceResult{Record: r, Err: errors.New("injected broker failure")})
+		} else {
+			ok = append(ok, r)
+		}
+	}
+	out = append(out, p.real.ProduceSync(ctx, ok...)...)
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out
+}
+
+// Results arrive out of order and partly failed: exactly the acked rows are
+// marked published, the failed rows stay unpublished.
+func TestRelayPartialFailureMarksOnlyAckedRows(t *testing.T) {
+	pool := dbtest.Pool(t)
+	topic := newTopic(t, 3)
+	okIDs := map[string]bool{}
+	for _, id := range addEvents(t, pool, "show-ok-a", topic, 3) {
+		okIDs[id] = true
+	}
+	badIDs := addEvents(t, pool, "show-bad", topic, 3)
+	for _, id := range addEvents(t, pool, "show-ok-b", topic, 2) {
+		okIDs[id] = true
+	}
+	r := NewRelay(pool, &shuffleFailProducer{real: producer(t), failKey: "show-bad"}, RelayConfig{}, quiet())
+	n, err := r.RunOnce(context.Background())
+	if err == nil || n != 5 {
+		t.Fatalf("RunOnce = %d, %v; want 5 marked and an error", n, err)
+	}
+	rows, err := pool.Query(context.Background(), `SELECT event_id::text, published_at IS NOT NULL FROM outbox`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	bad := map[string]bool{}
+	for _, id := range badIDs {
+		bad[id] = true
+	}
+	for rows.Next() {
+		var id string
+		var published bool
+		if err := rows.Scan(&id, &published); err != nil {
+			t.Fatal(err)
+		}
+		if okIDs[id] != published || bad[id] == published {
+			t.Fatalf("event %s published=%v (acked=%v failed=%v)", id, published, okIDs[id], bad[id])
+		}
+	}
+	if recs := readAll(t, topic, 5, 15*time.Second); len(recs) != 5 {
+		t.Fatalf("topic has %d records, want 5", len(recs))
+	}
+}
+
+// Relay A holds its batch locked (inside afterProduce) while relay B runs:
+// B must publish none of A's rows.
 func TestTwoRelaysNeverDeliverSameRowConcurrently(t *testing.T) {
 	pool := dbtest.Pool(t)
 	topic := newTopic(t, 3)
-	const total = 60
+	const total = 20
 	addEvents(t, pool, "show-relay-3", topic, total)
 
-	var wg sync.WaitGroup
-	for i := 0; i < 2; i++ {
-		r := NewRelay(pool, producer(t), RelayConfig{BatchSize: 10}, quiet())
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				n, err := r.RunOnce(context.Background())
-				if err != nil {
-					t.Error(err)
-					return
-				}
-				if n == 0 {
-					return
-				}
-			}
-		}()
+	locked, release := make(chan struct{}), make(chan struct{})
+	a := NewRelay(pool, producer(t), RelayConfig{BatchSize: total}, quiet())
+	a.afterProduce = func(context.Context) { close(locked); <-release }
+	aDone := make(chan error, 1)
+	go func() { _, err := a.RunOnce(context.Background()); aDone <- err }()
+	<-locked
+
+	b := NewRelay(pool, producer(t), RelayConfig{BatchSize: total}, quiet())
+	n, err := b.RunOnce(context.Background())
+	if err != nil || n != 0 {
+		t.Fatalf("relay B published %d rows (err %v) while A held them locked, want 0", n, err)
 	}
-	wg.Wait()
-	recs := readAll(t, topic, total+5, 4*time.Second)
+	close(release)
+	if err := <-aDone; err != nil {
+		t.Fatal(err)
+	}
+	recs := readAll(t, topic, total+3, 3*time.Second)
 	counts := map[string]int{}
 	for _, rec := range recs {
 		counts[header(rec, "eventId")]++
 	}
 	if len(counts) != total || len(recs) != total {
-		t.Fatalf("delivered %d records for %d distinct events, want exactly %d each once", len(recs), len(counts), total)
+		t.Fatalf("delivered %d records for %d distinct events, want %d once each", len(recs), len(counts), total)
 	}
 }
