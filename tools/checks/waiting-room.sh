@@ -32,7 +32,9 @@ http POST "$WAITING_ROOM_URL/v1/shows/$SHOW/queue" "$c1"
 assert_eq "join is 200" "200" "$HTTP_CODE"
 pos="$(printf '%s' "$HTTP_BODY" | jget position)"
 adm="$(printf '%s' "$HTTP_BODY" | jget admitted)"
-if [ "$adm" = "false" ] && [ "${pos:-0}" -ge 1 ] 2>/dev/null; then ok "join reports queue position $pos"; else bad "join did not report a position ($HTTP_BODY)"; fi
+# The scheduler may admit within the same tick as the join, so both outcomes are valid.
+# Never print the body: an admitted reply carries a live admissionToken.
+if [ "${pos:-0}" -ge 1 ] 2>/dev/null || [ "$adm" = "true" ]; then ok "join reports a queue position or an immediate admission"; else bad "join reported neither a position nor admission (HTTP $HTTP_CODE)"; fi
 
 token=""
 for _ in $(seq 1 20); do
