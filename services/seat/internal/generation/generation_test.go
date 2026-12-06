@@ -470,3 +470,36 @@ func TestRunStopsOnCancel(t *testing.T) {
 		t.Fatal("ready after stop")
 	}
 }
+
+// With every pool connection busy, taking the advisory lock fails after
+// OpTimeout instead of waiting for the caller's context (which has no deadline).
+func TestLockAcquireIsBoundedWhenPoolIsExhausted(t *testing.T) {
+	f := setup(t)
+	appURL, _ := dbtest.URLs(t)
+	cfg, err := pgxpool.ParseConfig(appURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.MaxConns = 1
+	small, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer small.Close()
+	busy, err := small.Acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Release()
+
+	m := New(small, f.rdb, quiet, Config{LockTimeout: 400 * time.Millisecond, OpTimeout: 300 * time.Millisecond})
+	start := time.Now()
+	release, err := m.lock(context.Background())
+	if err == nil {
+		release()
+		t.Fatal("lock succeeded on an exhausted pool")
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("lock waited %v for a connection (OpTimeout 300ms)", d)
+	}
+}
