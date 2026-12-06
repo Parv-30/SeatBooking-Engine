@@ -189,3 +189,37 @@ func (h *Handlers) Confirm(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(confirmResponse{BookingID: res.BookingID, Seats: res.Seats, AlreadyConfirmed: res.AlreadyConfirmed})
 }
+
+type releaseResponse struct {
+	BookingID       string `json:"bookingId"`
+	Released        []Seat `json:"released"`
+	AlreadyReleased []Seat `json:"alreadyReleased"`
+}
+
+// Release handles DELETE /internal/v1/reservations/{bookingId}.
+func (h *Handlers) Release(w http.ResponseWriter, r *http.Request) {
+	if !requireService(w, r) {
+		return
+	}
+	bookingID, seats, b, ok := decodeVersions(w, r)
+	if !ok {
+		return
+	}
+	if b.Reason == nil {
+		httpx.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", "reason is required", nil)
+		return
+	}
+	res, err := h.svc.Release(r.Context(), bookingID, seats, *b.Reason)
+	if err != nil {
+		writeErr(w, r, "release", err)
+		return
+	}
+	if res.Released == nil {
+		res.Released = []Seat{}
+	}
+	if res.AlreadyReleased == nil {
+		res.AlreadyReleased = []Seat{}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(releaseResponse{BookingID: res.BookingID, Released: res.Released, AlreadyReleased: res.AlreadyReleased})
+}
