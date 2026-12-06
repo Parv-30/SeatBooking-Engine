@@ -60,13 +60,11 @@ func produce(t *testing.T, topic string, bodies ...[]byte) {
 	}
 	defer cl.Close()
 	for _, b := range bodies {
-		var id string
 		var env struct {
 			EventID string `json:"eventId"`
 		}
-		if json_err := jsonUnmarshal(b, &env); json_err == nil {
-			id = env.EventID
-		}
+		_ = json.Unmarshal(b, &env)
+		id := env.EventID
 		r := &kgo.Record{Topic: topic, Key: []byte("show-k"), Value: b}
 		if id != "" {
 			r.Headers = []kgo.RecordHeader{{Key: "eventId", Value: []byte(id)}}
@@ -194,8 +192,42 @@ func TestPostCommitErrorIsRedeliveredNotDeadLettered(t *testing.T) {
 	}
 }
 
-// Offsets are committed after success: a restarted consumer in the same group
-// does not see the record again, and a transient failure is retried then succeeds.
+// committedOffset returns the group's committed offset for partition 0 of topic.
+func committedOffset(t *testing.T, group, topic string) (int64, bool) {
+	t.Helper()
+	cl, err := kgo.NewClient(kgo.SeedBrokers(brokers()...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	offs, err := kadm.NewClient(cl).FetchOffsets(ctx, group)
+	if err != nil {
+		return 0, false
+	}
+	o, ok := offs.Lookup(topic, 0)
+	if !ok || o.Err != nil || o.At < 0 {
+		return 0, false
+	}
+	return o.At, true
+}
+
+func startConsumer(t *testing.T, group, topic string, opTimeout time.Duration, h inbox.Handler) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = inbox.RunConsumer(ctx, inbox.ConsumerConfig{Brokers: brokers(), Group: group, Topics: []string{topic}, Handle: h,
+			Log: slog.New(slog.NewTextHandler(io.Discard, nil)), BackoffBase: 10 * time.Millisecond, BackoffMax: 50 * time.Millisecond,
+			OpTimeout: opTimeout})
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+}
+
+// A success is committed (polled via the group's committed offset, no sleeps);
+// a transient failure is retried first.
 func TestSuccessCommitsAndTransientFailureRetries(t *testing.T) {
 	topic, group := uniq("ok"), uniq("grp")
 	mkTopics(t, topic, group+".dlq")
@@ -204,38 +236,57 @@ func TestSuccessCommitsAndTransientFailureRetries(t *testing.T) {
 
 	var mu sync.Mutex
 	calls := 0
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = inbox.RunConsumer(ctx, inbox.ConsumerConfig{Brokers: brokers(), Group: group, Topics: []string{topic},
-			Log: slog.New(slog.NewTextHandler(io.Discard, nil)), BackoffBase: 10 * time.Millisecond,
-			Handle: func(context.Context, []byte) error {
-				mu.Lock()
-				defer mu.Unlock()
-				calls++
-				if calls == 1 {
-					return errors.New("transient")
-				}
-				return nil
-			}})
-	}()
-	waitFor(t, "retry success", func() bool { mu.Lock(); defer mu.Unlock(); return calls == 2 })
-	time.Sleep(500 * time.Millisecond) // let the commit land
-	cancel()
-	<-done
-
-	again := 0
-	runConsumer(t, group, topic, func(context.Context, []byte) error { mu.Lock(); again++; mu.Unlock(); return nil })
-	time.Sleep(3 * time.Second)
+	startConsumer(t, group, topic, 0, func(context.Context, []byte) error {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		if calls == 1 {
+			return errors.New("transient")
+		}
+		return nil
+	})
+	waitFor(t, "offset 1 committed after the retry", func() bool {
+		off, ok := committedOffset(t, group, topic)
+		return ok && off == 1
+	})
 	mu.Lock()
 	defer mu.Unlock()
-	if again != 0 {
-		t.Fatalf("committed record redelivered %d times to a new consumer", again)
+	if calls != 2 {
+		t.Fatalf("handler called %d times, want 2", calls)
 	}
 }
 
-func jsonUnmarshal(b []byte, v any) error { return json.Unmarshal(b, v) }
+// A failed DLQ produce must NOT commit the offset (the message would be lost);
+// once the DLQ topic exists the message is dead-lettered and then committed.
+func TestDLQProduceFailureDoesNotCommit(t *testing.T) {
+	topic, group := uniq("dlqfail"), uniq("grp")
+	mkTopics(t, topic) // the DLQ topic is deliberately missing (auto-create is off)
+	id, raw := kenvelope(t)
+	produce(t, topic, raw)
+	startConsumer(t, group, topic, time.Second, func(context.Context, []byte) error { return errors.New("poison") })
+
+	time.Sleep(6 * time.Second) // several failed DLQ produce attempts (each bounded by OpTimeout 1s)
+	if off, ok := committedOffset(t, group, topic); ok {
+		t.Fatalf("offset %d committed although the DLQ produce failed", off)
+	}
+	mkTopics(t, group+".dlq")
+	waitFor(t, "offset committed after the DLQ became available", func() bool {
+		off, ok := committedOffset(t, group, topic)
+		return ok && off == 1
+	})
+	cl, _ := kgo.NewClient(kgo.SeedBrokers(brokers()...), kgo.ConsumeTopics(group+".dlq"),
+		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()))
+	defer cl.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var got *kgo.Record
+	for got == nil && ctx.Err() == nil {
+		cl.PollFetches(ctx).EachRecord(func(r *kgo.Record) { got = r })
+	}
+	if got == nil || string(got.Value) != string(raw) {
+		t.Fatalf("message missing from the DLQ (eventId %s)", id)
+	}
+}
 
 func mustJSON(t *testing.T, v any) []byte {
 	t.Helper()

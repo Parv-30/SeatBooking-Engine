@@ -13,6 +13,10 @@ import (
 	"seatflow/libs/events"
 )
 
+// postCommitAlertAttempts is how many ErrPostCommit redeliveries of one record
+// are tolerated quietly before an Error-level log is emitted (once per record).
+const postCommitAlertAttempts = 10
+
 // Handler processes one raw event. It must be idempotent: every handler in this
 // package deduplicates on eventId through Do.
 type Handler func(ctx context.Context, msg []byte) error
@@ -119,6 +123,10 @@ func (c *consumer) process(ctx context.Context, r *kgo.Record) {
 		if errors.Is(err, ErrPostCommit) {
 			postCommit++
 			log.Warn("handler committed but follow-up failed; redelivering", "error", err.Error(), "attempt", postCommit)
+			if postCommit == postCommitAlertAttempts {
+				log.Error("post-commit follow-up keeps failing; partition is stalled on this record",
+					"error", err.Error(), "attempts", postCommit)
+			}
 			if !wait(ctx, jitter(c.cfg.BackoffBase, c.cfg.BackoffMax, postCommit)) {
 				return
 			}
@@ -142,28 +150,31 @@ func (c *consumer) process(ctx context.Context, r *kgo.Record) {
 
 // deadLetter produces r to <group>.dlq; it only gives up when ctx ends.
 func (c *consumer) deadLetter(ctx context.Context, r *kgo.Record, cause error, log *slog.Logger) bool {
-	dlq := &kgo.Record{
-		Topic: c.cfg.Group + ".dlq", Key: r.Key, Value: r.Value,
-		Headers: append(append([]kgo.RecordHeader(nil), r.Headers...),
-			kgo.RecordHeader{Key: "dlq-error", Value: []byte(cause.Error())},
-			kgo.RecordHeader{Key: "dlq-source-topic", Value: []byte(r.Topic)},
-			kgo.RecordHeader{Key: "dlq-source-partition", Value: []byte(fmt.Sprint(r.Partition))},
-			kgo.RecordHeader{Key: "dlq-source-offset", Value: []byte(fmt.Sprint(r.Offset))}),
-	}
-	if !hasHeader(dlq.Headers, "eventId") {
+	headers := append(append([]kgo.RecordHeader(nil), r.Headers...),
+		kgo.RecordHeader{Key: "dlq-error", Value: []byte(cause.Error())},
+		kgo.RecordHeader{Key: "dlq-source-topic", Value: []byte(r.Topic)},
+		kgo.RecordHeader{Key: "dlq-source-partition", Value: []byte(fmt.Sprint(r.Partition))},
+		kgo.RecordHeader{Key: "dlq-source-offset", Value: []byte(fmt.Sprint(r.Offset))})
+	if !hasHeader(headers, "eventId") {
 		if id := eventIDOf(r); id != "" {
-			dlq.Headers = append(dlq.Headers, kgo.RecordHeader{Key: "eventId", Value: []byte(id)})
+			headers = append(headers, kgo.RecordHeader{Key: "eventId", Value: []byte(id)})
 		}
 	}
+	dlqTopic := c.cfg.Group + ".dlq"
 	for attempt := 1; ; attempt++ {
+		// A fresh record per attempt: franz-go measures the delivery timeout
+		// from the record's creation, so a reused record fails instantly.
+		dlq := &kgo.Record{Topic: dlqTopic, Key: r.Key, Value: r.Value, Headers: headers}
 		pctx, cancel := context.WithTimeout(ctx, c.cfg.OpTimeout)
 		err := c.cl.ProduceSync(pctx, dlq).FirstErr()
 		cancel()
 		if err == nil {
-			log.Error("event dead-lettered", "dlq", dlq.Topic, "error", cause.Error())
+			log.Error("event dead-lettered", "dlq", dlqTopic, "error", cause.Error())
 			return true
 		}
-		log.Error("dead-letter produce failed", "dlq", dlq.Topic, "error", err.Error(), "attempt", attempt)
+		if attempt == 1 || attempt%10 == 0 {
+			log.Error("dead-letter produce failed", "dlq", dlqTopic, "error", err.Error(), "attempt", attempt)
+		}
 		if !wait(ctx, jitter(c.cfg.BackoffBase, c.cfg.BackoffMax, attempt)) {
 			return false
 		}
