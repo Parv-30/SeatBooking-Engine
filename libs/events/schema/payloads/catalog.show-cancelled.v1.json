@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://seatflow.dev/schemas/payloads/catalog.show-cancelled.v1.json",
+  "title": "ShowCancelled payload v1 (catalog.events)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["showId", "showVersion", "reason"],
+  "properties": {
+    "showId": { "type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9_.:-]+$" },
+    "showVersion": { "type": "integer", "minimum": 1 },
+    "reason": { "type": "string", "minLength": 1 }
+  }
+}

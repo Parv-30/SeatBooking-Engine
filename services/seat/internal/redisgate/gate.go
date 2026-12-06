@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand"
 	"strconv"
 	"strings"
 	"time"
@@ -250,4 +251,85 @@ func (g *Gate) SeatStates(ctx context.Context, showID string, seatIDs []string) 
 // SetGeneration publishes the current generation (generation manager only).
 func (g *Gate) SetGeneration(ctx context.Context, gen int64) error {
 	return g.rdb.Set(ctx, genKey(), strconv.FormatInt(gen, 10), 0).Err()
+}
+
+// EnsureLayout loads the show's seat-id set only when layout:{S} is missing,
+// without ever exposing a partial set: the members are built under a temporary
+// key (same hash tag, so the same slot) and published with RENAMENX, which is
+// atomic and a no-op when another loader (or LoadLayout) won the race.
+func (g *Gate) EnsureLayout(ctx context.Context, showID string, seatIDs []string) error {
+	if err := checkID("showID", showID); err != nil {
+		return err
+	}
+	if len(seatIDs) == 0 {
+		return nil
+	}
+	for _, s := range seatIDs {
+		if err := checkSeat(s); err != nil {
+			return err
+		}
+	}
+	n, err := g.rdb.Exists(ctx, layoutKey(showID)).Result()
+	if err != nil {
+		return fmt.Errorf("redisgate: ensure layout: %w", err)
+	}
+	if n > 0 {
+		return nil
+	}
+	tmp := layoutKey(showID) + ":tmp:" + strconv.FormatInt(time.Now().UnixNano(), 36) + strconv.Itoa(rand.Int())
+	args := make([]any, len(seatIDs))
+	for i, s := range seatIDs {
+		args[i] = s
+	}
+	_, err = g.rdb.TxPipelined(ctx, func(p redis.Pipeliner) error {
+		p.SAdd(ctx, tmp, args...)
+		p.Expire(ctx, tmp, time.Minute) // never leak the temp key
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("redisgate: ensure layout: %w", err)
+	}
+	defer g.rdb.Del(context.WithoutCancel(ctx), tmp)
+	if err := g.rdb.RenameNX(ctx, tmp, layoutKey(showID)).Err(); err != nil {
+		return fmt.Errorf("redisgate: ensure layout: %w", err)
+	}
+	return nil
+}
+
+// globEscape escapes MATCH metacharacters so a show id can never widen a SCAN
+// pattern onto another show's keys.
+func globEscape(s string) string {
+	return strings.NewReplacer(`\`, `\`, `*`, `\*`, `?`, `\?`, `[`, `\[`, `]`, `\]`).Replace(s)
+}
+
+// InvalidateHolds deletes every hold, hold record and per-user hold key of one
+// show (never ctr:{S}, the fencing counter, and never another show's keys).
+// SCAN with COUNT and UNLINK in batches; never KEYS. It returns the number of
+// keys removed.
+func (g *Gate) InvalidateHolds(ctx context.Context, showID string) (int, error) {
+	if err := checkID("showID", showID); err != nil {
+		return 0, err
+	}
+	e := globEscape(showID)
+	total := 0
+	for _, pat := range []string{"hold:{" + e + "}:*", "holdrec:{" + e + "}:*", "uhold:{" + e + "}:*"} {
+		var cursor uint64
+		for {
+			keys, next, err := g.rdb.Scan(ctx, cursor, pat, 500).Result()
+			if err != nil {
+				return total, fmt.Errorf("redisgate: scan %s: %w", pat, err)
+			}
+			if len(keys) > 0 {
+				n, err := g.rdb.Unlink(ctx, keys...).Result()
+				if err != nil {
+					return total, fmt.Errorf("redisgate: unlink: %w", err)
+				}
+				total += int(n)
+			}
+			if cursor = next; cursor == 0 {
+				break
+			}
+		}
+	}
+	return total, nil
 }

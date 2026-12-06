@@ -24,15 +24,29 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
+	// Payload schemas live one level down; a missing baseline directory is fine
+	// (payload schemas may be new), a removed baseline file is still reported.
+	payloadFiles, err := filepath.Glob(filepath.Join(*baseDir, "payloads", "*.json"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 
 	if len(files) == 0 {
 		fmt.Fprintf(os.Stderr, "schemacheck: no *.json baseline schemas found in -base %q (missing or empty directory); refusing to pass vacuously\n", *baseDir)
 		os.Exit(2)
 	}
 
+	files = append(files, payloadFiles...)
+
 	failed := false
 	for _, baseFile := range files {
-		name := filepath.Base(baseFile)
+		name, err := filepath.Rel(*baseDir, baseFile)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		name = filepath.ToSlash(name)
 		oldRaw, err := os.ReadFile(baseFile)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)

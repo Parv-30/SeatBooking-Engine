@@ -3,6 +3,7 @@ package events
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -92,5 +93,47 @@ func TestParseRejectsInvalid(t *testing.T) {
 	}
 	if _, err := Parse(raw); err == nil {
 		t.Fatal("Parse must reject an invalid envelope")
+	}
+}
+
+func payloadFixtures(t *testing.T, dir string) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join("fixtures", "payloads", dir, "*.json"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no payload fixtures in fixtures/payloads/%s (a vacuous pass is not allowed): %v", dir, err)
+	}
+	return files
+}
+
+// Payload fixtures are named <EventType>.<case>.json.
+func payloadType(f string) string {
+	b := filepath.Base(f)
+	return b[:strings.Index(b, ".")]
+}
+
+func TestPayloadFixtures(t *testing.T) {
+	for _, tc := range []struct {
+		dir     string
+		wantErr bool
+	}{{"valid", false}, {"invalid", true}} {
+		for _, f := range payloadFixtures(t, tc.dir) {
+			f, tc := f, tc
+			t.Run(tc.dir+"/"+filepath.Base(f), func(t *testing.T) {
+				raw, err := os.ReadFile(f)
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = ValidatePayload(payloadType(f), raw)
+				if (err != nil) != tc.wantErr {
+					t.Fatalf("wantErr=%v got %v", tc.wantErr, err)
+				}
+			})
+		}
+	}
+}
+
+func TestValidatePayloadUnknownType(t *testing.T) {
+	if err := ValidatePayload("Nope", []byte(`{}`)); err == nil {
+		t.Fatal("expected error for unregistered type")
 	}
 }
