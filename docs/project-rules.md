@@ -136,8 +136,8 @@ Proposed layout; follow what actually exists in the repo if it differs and updat
 /deploy
   /compose          docker-compose.yml with profiles; docker-compose.loadtest.yml (override: static JWKS, SEAT_DEV_SEED=1, higher hold concurrency; never part of core)
   /helm             charts for kind/k3d
-/loadtest           k6 scripts + invariant check SQL
-/tools              seed scripts, TMDB importer, reconciliation helpers
+/loadtest           k6 scripts (hot-show.js, waiting-room.js), invariants.sql, tokens/ (Go module: JWT + admission token minter), README.md, results/ (real runs only)
+/tools              seed scripts, TMDB importer, reconcile/ (Go module: post-load-test invariants + Redis-vs-Postgres check)
                     checks/ (infrastructure + seat + waiting-room smoke checks), keycloak/ (dev user seeding), devkeys/ (admission key pair), schema-compat.sh
 /docs               spec, plans, ADRs
 ```
@@ -164,9 +164,11 @@ make test          # Go (all modules in GO_MODULES) + Java unit tests (RACE= to 
 make lint          # gofmt, go vet (all Go modules), shell syntax, compose validation
 make test-int      # Go integration tests (-tags integration) against the running stack (pauses seat/waiting-room meanwhile)
 make schema-compat # event schema backward-compatibility vs BASE (default origin/main)
+make loadtest      # k6 (outside Compose) on the hot show: SCRIPT=hot-show.js|waiting-room.js, VUS=, RAMP_S=, HOLD_S=; needs the loadtest override up and a seeded show (loadtest/README.md); k6 must be installed
+make reconcile     # loadtest/invariants.sql + Redis-vs-Postgres comparison (Postgres wins, nothing repaired); exit 1 on any discrepancy; SHOW=id limits the Redis comparison
 ```
 
-Targets `up-obs`, `up-ledger`, `seed`, `loadtest`, `reconcile` are added by later sub-projects; do not stub them earlier.
+Targets `up-obs`, `up-ledger`, `seed` are added by later sub-projects; do not stub them earlier.
 
 Makefile recipes use `.RECIPEPREFIX := >` (not tabs); run `make` from Git Bash.
 
