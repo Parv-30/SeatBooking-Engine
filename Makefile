@@ -13,8 +13,12 @@ help: ## list targets
 
 env: ## create deploy/compose/.env if missing; add generated dev keys/secrets that are absent
 > @test -f deploy/compose/.env || cp deploy/compose/.env.example deploy/compose/.env
-> @grep -q '^ADMISSION_PRIVATE_KEY_B64=' deploy/compose/.env || go run tools/devkeys/main.go >> deploy/compose/.env
-> @grep -q '^SVC_CLIENT_SECRET=' deploy/compose/.env || echo 'SVC_CLIENT_SECRET=change-me-dev-only-svc-secret' >> deploy/compose/.env
+> @f=deploy/compose/.env; \
+>  [ -z "$$(tail -c1 $$f)" ] || echo >> $$f; \
+>  p=$$(grep -c '^ADMISSION_PRIVATE_KEY_B64=' $$f || true); b=$$(grep -c '^ADMISSION_PUBLIC_KEY_B64=' $$f || true); \
+>  if [ "$$p" = 0 ] && [ "$$b" = 0 ]; then go run tools/devkeys/main.go >> $$f; \
+>  elif [ "$$p" = 0 ] || [ "$$b" = 0 ]; then echo "ERROR: $$f has only one of ADMISSION_PRIVATE_KEY_B64 / ADMISSION_PUBLIC_KEY_B64; delete both lines and re-run make env" >&2; exit 1; fi; \
+>  grep -q '^SVC_CLIENT_SECRET=' $$f || echo 'SVC_CLIENT_SECRET=change-me-dev-only-svc-secret' >> $$f
 
 up: env ## start the core profile, create topics and dev users
 > $(COMPOSE) --profile core up -d --wait
