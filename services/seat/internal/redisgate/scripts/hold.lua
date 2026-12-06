@@ -7,6 +7,8 @@ local function fail(code, seats)
 end
 local gen = redis.call('GET', KEYS[1])
 if (not gen) or gen ~= ARGV[1] then return fail('STALE_GENERATION') end
+local ttlArg = tonumber(ARGV[4])
+if (not ttlArg) or ttlArg <= 0 then return fail('BAD_ARGS') end
 if redis.call('EXISTS', KEYS[2]) == 0 then return fail('LAYOUT_NOT_LOADED') end
 local n = #ARGV - 7
 if n < 1 or n > tonumber(ARGV[6]) then return fail('CAP_EXCEEDED') end

@@ -1,5 +1,14 @@
 // Package redisgate is the Redis side of seat holds: six atomic Lua scripts
-// behind a typed wrapper. Redis is an optimization; Postgres is the authority
+// behind a typed wrapper.
+//
+// Operational caveats (by design, see the Seat Ownership RFC section 4):
+//   - Seat keys written under an old generation block those seats until their TTL
+//     (at most 5 minutes) and cannot be released: every script fails closed with
+//     STALE_GENERATION once sf:gen moves on.
+//   - sf:gen is one global key outside every show hash slot, so Redis Cluster is
+//     unsupported (CROSSSLOT). Use a single Redis (with replicas for failover).
+//
+// Redis is an optimization; Postgres is the authority
 // on seats (CLAUDE.md invariant 1). Every script validates before it writes
 // (Lua cannot roll back) and touches only keys declared in KEYS.
 package redisgate
@@ -8,6 +17,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -66,6 +76,34 @@ func uholdKey(s, u string) string   { return "uhold:{" + s + "}:" + u }
 func holdrecKey(s, h string) string { return "holdrec:{" + s + "}:" + h }
 func seatKey(s, seat string) string { return "hold:{" + s + "}:" + seat }
 
+// ErrBadIdentifier is returned for ids that would corrupt keys or the seat CSV.
+var ErrBadIdentifier = errors.New("redisgate: unsafe identifier")
+
+func checkID(kind, v string) error {
+	if v == "" || strings.ContainsAny(v, "{},") {
+		return fmt.Errorf("%w: %s %q", ErrBadIdentifier, kind, v)
+	}
+	return nil
+}
+
+func checkSeat(v string) error {
+	if v == "" || strings.Contains(v, ",") {
+		return fmt.Errorf("%w: seat %q", ErrBadIdentifier, v)
+	}
+	return nil
+}
+
+func checkHoldIDs(showID, userID, holdID string) error {
+	for _, c := range [][2]string{{"showID", showID}, {"userID", userID}, {"holdID", holdID}} {
+		if err := checkID(c[0], c[1]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var badArgs = Result{Err: "BAD_ARGS"}
+
 func run(ctx context.Context, sc *redis.Script, rdb *redis.Client, keys []string, args []any) (Result, error) {
 	txt, err := sc.Run(ctx, rdb, keys, args...).Text()
 	if err != nil {
@@ -80,6 +118,17 @@ func run(ctx context.Context, sc *redis.Script, rdb *redis.Client, keys []string
 
 // Hold atomically holds all requested seats or none.
 func (g *Gate) Hold(ctx context.Context, p HoldParams) (Result, error) {
+	if err := checkHoldIDs(p.ShowID, p.UserID, p.HoldID); err != nil {
+		return Result{}, err
+	}
+	for _, s := range p.SeatIDs {
+		if err := checkSeat(s); err != nil {
+			return Result{}, err
+		}
+	}
+	if p.TTL <= 0 {
+		return badArgs, nil
+	}
 	keys := make([]string, 0, 5+len(p.SeatIDs))
 	keys = append(keys, genKey(), layoutKey(p.ShowID), ctrKey(p.ShowID), uholdKey(p.ShowID, p.UserID), holdrecKey(p.ShowID, p.HoldID))
 	args := make([]any, 0, 7+len(p.SeatIDs))
@@ -94,6 +143,9 @@ func (g *Gate) Hold(ctx context.Context, p HoldParams) (Result, error) {
 // holdScript runs one of the follow-up scripts. The seat list is read from the
 // hold record only to declare the keys; the script re-checks it atomically.
 func (g *Gate) holdScript(ctx context.Context, sc *redis.Script, showID, userID, holdID string, gen int64, ms int64) (Result, error) {
+	if err := checkHoldIDs(showID, userID, holdID); err != nil {
+		return Result{}, err
+	}
 	seatsCSV, err := g.rdb.HGet(ctx, holdrecKey(showID, holdID), "seats").Result()
 	if err == redis.Nil {
 		return Result{Err: "HOLD_NOT_FOUND"}, nil
@@ -115,6 +167,9 @@ func (g *Gate) holdScript(ctx context.Context, sc *redis.Script, showID, userID,
 
 // Renew extends a HELD hold once.
 func (g *Gate) Renew(ctx context.Context, showID, userID, holdID string, gen int64, ttl time.Duration) (Result, error) {
+	if ttl <= 0 {
+		return badArgs, nil
+	}
 	return g.holdScript(ctx, g.renew, showID, userID, holdID, gen, ttl.Milliseconds())
 }
 
@@ -125,11 +180,17 @@ func (g *Gate) Release(ctx context.Context, showID, userID, holdID string, gen i
 
 // ToReserving moves HELD -> RESERVING and resets every key TTL to ttl.
 func (g *Gate) ToReserving(ctx context.Context, showID, userID, holdID string, gen int64, ttl time.Duration) (Result, error) {
+	if ttl <= 0 {
+		return badArgs, nil
+	}
 	return g.holdScript(ctx, g.toReserving, showID, userID, holdID, gen, ttl.Milliseconds())
 }
 
 // ToReserved moves RESERVING -> RESERVED, expiring every key at until.
 func (g *Gate) ToReserved(ctx context.Context, showID, userID, holdID string, gen int64, until time.Time) (Result, error) {
+	if !until.After(time.Now()) {
+		return badArgs, nil
+	}
 	return g.holdScript(ctx, g.toReserved, showID, userID, holdID, gen, until.UnixMilli())
 }
 
@@ -140,6 +201,14 @@ func (g *Gate) AbortReserving(ctx context.Context, showID, userID, holdID string
 
 // LoadLayout replaces the show's seat-id set.
 func (g *Gate) LoadLayout(ctx context.Context, showID string, seatIDs []string) error {
+	if err := checkID("showID", showID); err != nil {
+		return err
+	}
+	for _, s := range seatIDs {
+		if err := checkSeat(s); err != nil {
+			return err
+		}
+	}
 	args := make([]any, len(seatIDs))
 	for i, s := range seatIDs {
 		args[i] = s

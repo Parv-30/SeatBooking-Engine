@@ -4,7 +4,10 @@ package redisgate_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"sort"
 	"strings"
@@ -409,7 +412,7 @@ func TestOwnerMismatchRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.OK || (r.Err != "NOT_OWNER" && r.Err != "HOLD_NOT_FOUND") {
+	if r.OK || r.Err != "NOT_OWNER" {
 		t.Fatalf("got %+v", r)
 	}
 	if e.rdb.Exists(context.Background(), fmt.Sprintf("hold:{%s}:A1", e.show)).Val() != 1 {
@@ -519,4 +522,303 @@ func TestSeatStatesAndLayout(t *testing.T) {
 	if r, _ := e.g.Hold(ctx, e.params("u2", "h2", "A1")); r.Err != "UNKNOWN_SEAT" {
 		t.Fatalf("got %+v", r)
 	}
+}
+
+// runScript executes a script file directly (bypassing the Go wrapper's own
+// argument checks) so the Lua-layer validation is tested on its own.
+func runScript(t *testing.T, e env, file, user, hold string, gen int64, ms int64, seats ...string) redisgate.Result {
+	t.Helper()
+	b, err := os.ReadFile("scripts/" + file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := []string{"sf:gen", fmt.Sprintf("uhold:{%s}:%s", e.show, user), fmt.Sprintf("holdrec:{%s}:%s", e.show, hold)}
+	args := []any{gen, user, hold, ms, time.Now().UnixMilli()}
+	for _, s := range seats {
+		keys = append(keys, fmt.Sprintf("hold:{%s}:%s", e.show, s))
+		args = append(args, s)
+	}
+	txt, err := redis.NewScript(string(b)).Run(context.Background(), e.rdb, keys, args...).Text()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r redisgate.Result
+	if err := json.Unmarshal([]byte(txt), &r); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func (e env) k(format string, a ...any) string { return fmt.Sprintf(format, a...) }
+
+func TestHoldMismatchScriptLevel(t *testing.T) {
+	e := setup(t)
+	e.mustHold(t, "u1", "h1", "A1", "A2")
+	for _, f := range []string{"renew.lua", "to_reserving.lua", "release.lua"} {
+		r := runScript(t, e, f, "u1", "h1", gen, 60000, "A1") // record says A1,A2
+		if r.OK || r.Err != "HOLD_MISMATCH" {
+			t.Fatalf("%s: %+v", f, r)
+		}
+	}
+	if e.rdb.Exists(context.Background(), e.k("hold:{%s}:A1", e.show), e.k("hold:{%s}:A2", e.show)).Val() != 2 {
+		t.Fatal("mismatch must not delete anything")
+	}
+}
+
+func TestTakeoverKeepsOtherHoldUntouched(t *testing.T) {
+	ctx := context.Background()
+	for _, op := range []string{"toReserved", "abort", "release"} {
+		t.Run(op, func(t *testing.T) {
+			e := setup(t)
+			e.mustHold(t, "u1", "h1", "A1", "A2")
+			if r, _ := e.g.ToReserving(ctx, e.show, "u1", "h1", gen, time.Minute); !r.OK {
+				t.Fatalf("%+v", r)
+			}
+			a2 := e.k("hold:{%s}:A2", e.show)
+			e.rdb.Del(ctx, a2)
+			e.mustHold(t, "u2", "h2", "A2")
+			otherBefore := e.rdb.Get(ctx, a2).Val()
+
+			var r redisgate.Result
+			switch op {
+			case "toReserved":
+				r, _ = e.g.ToReserved(ctx, e.show, "u1", "h1", gen, time.Now().Add(time.Hour))
+				if r.OK || r.Err != "HOLD_LOST" {
+					t.Fatalf("%+v", r)
+				}
+			case "abort":
+				r, _ = e.g.AbortReserving(ctx, e.show, "u1", "h1", gen)
+			case "release":
+				r, _ = e.g.Release(ctx, e.show, "u1", "h1", gen)
+			}
+			if op != "toReserved" && !r.OK {
+				t.Fatalf("%+v", r)
+			}
+			if got := e.rdb.Get(ctx, a2).Val(); got != otherBefore || !strings.Contains(got, `"h2"`) {
+				t.Fatalf("h2 seat key changed: %q", got)
+			}
+			if e.rdb.Exists(ctx, e.k("holdrec:{%s}:h2", e.show), e.k("uhold:{%s}:u2", e.show)).Val() != 2 {
+				t.Fatal("h2 records touched")
+			}
+			if st := e.rdb.HGet(ctx, e.k("holdrec:{%s}:h2", e.show), "state").Val(); st != "HELD" {
+				t.Fatalf("h2 state %s", st)
+			}
+			if op == "toReserved" {
+				if st := e.rdb.HGet(ctx, e.k("holdrec:{%s}:h1", e.show), "state").Val(); st != "RESERVING" {
+					t.Fatalf("h1 state changed to %s", st)
+				}
+			} else if e.rdb.Exists(ctx, e.k("hold:{%s}:A1", e.show), e.k("holdrec:{%s}:h1", e.show)).Val() != 0 {
+				t.Fatal("h1's own keys should be cleaned")
+			}
+		})
+	}
+}
+
+func TestReleaseFromReservingAndReserved(t *testing.T) {
+	ctx := context.Background()
+	for _, toReserved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reserved=%v", toReserved), func(t *testing.T) {
+			e := setup(t)
+			e.mustHold(t, "u1", "h1", "A1", "A2")
+			e.g.ToReserving(ctx, e.show, "u1", "h1", gen, time.Minute)
+			if toReserved {
+				if r, _ := e.g.ToReserved(ctx, e.show, "u1", "h1", gen, time.Now().Add(time.Hour)); !r.OK {
+					t.Fatalf("%+v", r)
+				}
+			}
+			if r, err := e.g.Release(ctx, e.show, "u1", "h1", gen); err != nil || !r.OK {
+				t.Fatalf("%+v %v", r, err)
+			}
+			if left := redistest.KeysOf(t, e.rdb, e.show); len(left) != 2 {
+				t.Fatalf("keys left: %v", left)
+			}
+		})
+	}
+}
+
+func TestRenewExtendsTTL(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	p := e.params("u1", "h1", "A1", "A2")
+	p.TTL = 2 * time.Minute
+	if r, _ := e.g.Hold(ctx, p); !r.OK {
+		t.Fatalf("%+v", r)
+	}
+	before := e.rdb.PTTL(ctx, e.k("hold:{%s}:A1", e.show)).Val()
+	if r, err := e.g.Renew(ctx, e.show, "u1", "h1", gen, 5*time.Minute); err != nil || !r.OK {
+		t.Fatalf("%+v %v", r, err)
+	}
+	for _, k := range []string{e.k("hold:{%s}:A1", e.show), e.k("hold:{%s}:A2", e.show), e.k("holdrec:{%s}:h1", e.show), e.k("uhold:{%s}:u1", e.show)} {
+		if after := e.rdb.PTTL(ctx, k).Val(); after <= before+2*time.Minute {
+			t.Fatalf("%s ttl %v did not grow from %v", k, after, before)
+		}
+	}
+	if r, _ := e.g.Renew(ctx, e.show, "u1", "h1", gen, 5*time.Minute); r.OK || r.Err != "RENEW_LIMIT" {
+		t.Fatalf("second renew %+v", r)
+	}
+}
+
+func TestBadArgsLeaveStateUnchanged(t *testing.T) {
+	ctx := context.Background()
+	wrapper := map[string]func(e env) (redisgate.Result, error){
+		"renew ttl 0":     func(e env) (redisgate.Result, error) { return e.g.Renew(ctx, e.show, "u1", "h1", gen, 0) },
+		"renew ttl<0":     func(e env) (redisgate.Result, error) { return e.g.Renew(ctx, e.show, "u1", "h1", gen, -time.Second) },
+		"reserving ttl 0": func(e env) (redisgate.Result, error) { return e.g.ToReserving(ctx, e.show, "u1", "h1", gen, 0) },
+		"reserving ttl<0": func(e env) (redisgate.Result, error) { return e.g.ToReserving(ctx, e.show, "u1", "h1", gen, -1) },
+	}
+	scripts := map[string]func(e env) redisgate.Result{
+		"script renew 0":  func(e env) redisgate.Result { return runScript(t, e, "renew.lua", "u1", "h1", gen, 0, "A1", "A2") },
+		"script renew -5": func(e env) redisgate.Result { return runScript(t, e, "renew.lua", "u1", "h1", gen, -5, "A1", "A2") },
+		"script reserving 0": func(e env) redisgate.Result {
+			return runScript(t, e, "to_reserving.lua", "u1", "h1", gen, 0, "A1", "A2")
+		},
+		"script reserving -1": func(e env) redisgate.Result {
+			return runScript(t, e, "to_reserving.lua", "u1", "h1", gen, -1, "A1", "A2")
+		},
+		"script hold ttl 0": nil,
+	}
+	snapshot := func(e env) (string, string, time.Duration, time.Duration) {
+		return e.rdb.HGet(ctx, e.k("holdrec:{%s}:h1", e.show), "state").Val(),
+			e.rdb.HGet(ctx, e.k("holdrec:{%s}:h1", e.show), "renewals").Val(),
+			e.rdb.PTTL(ctx, e.k("holdrec:{%s}:h1", e.show)).Val(), e.rdb.PTTL(ctx, e.k("hold:{%s}:A1", e.show)).Val()
+	}
+	check := func(t *testing.T, e env, r redisgate.Result) {
+		t.Helper()
+		if r.OK || r.Err != "BAD_ARGS" {
+			t.Fatalf("got %+v", r)
+		}
+		st, ren, recTTL, seatTTL := snapshot(e)
+		if st != "HELD" || ren != "0" || recTTL <= 4*time.Minute || seatTTL <= 4*time.Minute {
+			t.Fatalf("state changed: %s %s %v %v", st, ren, recTTL, seatTTL)
+		}
+		if e.rdb.Exists(ctx, e.k("hold:{%s}:A1", e.show), e.k("hold:{%s}:A2", e.show), e.k("uhold:{%s}:u1", e.show)).Val() != 3 {
+			t.Fatal("keys lost")
+		}
+	}
+	for name, f := range wrapper {
+		t.Run(name, func(t *testing.T) {
+			e := setup(t)
+			e.mustHold(t, "u1", "h1", "A1", "A2")
+			r, err := f(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(t, e, r)
+		})
+	}
+	for name, f := range scripts {
+		t.Run(name, func(t *testing.T) {
+			e := setup(t)
+			e.mustHold(t, "u1", "h1", "A1", "A2")
+			check(t, e, f(e))
+		})
+	}
+	t.Run("toReserved past until (wrapper and script)", func(t *testing.T) {
+		e := setup(t)
+		e.mustHold(t, "u1", "h1", "A1", "A2")
+		e.g.ToReserving(ctx, e.show, "u1", "h1", gen, 4*time.Minute+50*time.Second)
+		past := time.Now().Add(-time.Second)
+		r, err := e.g.ToReserved(ctx, e.show, "u1", "h1", gen, past)
+		if err != nil || r.OK || r.Err != "BAD_ARGS" {
+			t.Fatalf("wrapper %+v %v", r, err)
+		}
+		for _, ms := range []int64{past.UnixMilli(), 0, -1} {
+			if r := runScript(t, e, "to_reserved.lua", "u1", "h1", gen, ms, "A1", "A2"); r.OK || r.Err != "BAD_ARGS" {
+				t.Fatalf("script ms=%d %+v", ms, r)
+			}
+		}
+		if st := e.rdb.HGet(ctx, e.k("holdrec:{%s}:h1", e.show), "state").Val(); st != "RESERVING" {
+			t.Fatalf("state %s", st)
+		}
+		if e.rdb.PTTL(ctx, e.k("holdrec:{%s}:h1", e.show)).Val() <= 0 || e.rdb.Exists(ctx, e.k("hold:{%s}:A1", e.show)).Val() != 1 {
+			t.Fatal("keys expired or lost")
+		}
+	})
+	t.Run("hold ttl<=0", func(t *testing.T) {
+		for _, ttl := range []time.Duration{0, -time.Minute} {
+			e := setup(t)
+			before := len(redistest.KeysOf(t, e.rdb, e.show))
+			p := e.params("u1", "h1", "A1")
+			p.TTL = ttl
+			r, err := e.g.Hold(ctx, p)
+			if err != nil || r.OK || r.Err != "BAD_ARGS" {
+				t.Fatalf("%+v %v", r, err)
+			}
+			if len(redistest.KeysOf(t, e.rdb, e.show)) != before {
+				t.Fatal("wrote keys")
+			}
+		}
+	})
+	t.Run("hold script ttl<=0", func(t *testing.T) {
+		e := setup(t)
+		b, _ := os.ReadFile("scripts/hold.lua")
+		keys := []string{"sf:gen", e.k("layout:{%s}", e.show), e.k("ctr:{%s}", e.show), e.k("uhold:{%s}:u1", e.show), e.k("holdrec:{%s}:h1", e.show), e.k("hold:{%s}:A1", e.show)}
+		for _, ttl := range []int64{0, -5} {
+			txt, err := redis.NewScript(string(b)).Run(ctx, e.rdb, keys, gen, "u1", "h1", ttl, time.Now().UnixMilli(), 6, 3, "A1").Text()
+			if err != nil || !strings.Contains(txt, "BAD_ARGS") {
+				t.Fatalf("%q %v", txt, err)
+			}
+		}
+		if len(redistest.KeysOf(t, e.rdb, e.show)) != 1 { // layout only
+			t.Fatal("wrote keys")
+		}
+	})
+}
+
+func TestUnsafeIdentifiersRejected(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name   string
+		mutate func(p *redisgate.HoldParams)
+	}{
+		{"empty seat", func(p *redisgate.HoldParams) { p.SeatIDs = []string{"A1", ""} }},
+		{"comma in seat", func(p *redisgate.HoldParams) { p.SeatIDs = []string{"A1,A2"} }},
+		{"empty show", func(p *redisgate.HoldParams) { p.ShowID = "" }},
+		{"brace in show", func(p *redisgate.HoldParams) { p.ShowID = "s{1}" }},
+		{"close brace in show", func(p *redisgate.HoldParams) { p.ShowID = "s}" }},
+		{"comma in show", func(p *redisgate.HoldParams) { p.ShowID = "s,1" }},
+		{"empty user", func(p *redisgate.HoldParams) { p.UserID = "" }},
+		{"brace in user", func(p *redisgate.HoldParams) { p.UserID = "u{" }},
+		{"comma in user", func(p *redisgate.HoldParams) { p.UserID = "u,1" }},
+		{"empty hold", func(p *redisgate.HoldParams) { p.HoldID = "" }},
+		{"brace in hold", func(p *redisgate.HoldParams) { p.HoldID = "h}" }},
+		{"comma in hold", func(p *redisgate.HoldParams) { p.HoldID = "h,1" }},
+	}
+	for _, tc := range tests {
+		t.Run("hold/"+tc.name, func(t *testing.T) {
+			e := setup(t)
+			p := e.params("u1", "h1", "A1")
+			tc.mutate(&p)
+			_, err := e.g.Hold(ctx, p)
+			if !errors.Is(err, redisgate.ErrBadIdentifier) {
+				t.Fatalf("err = %v", err)
+			}
+		})
+	}
+	layouts := []struct {
+		name  string
+		show  string
+		seats []string
+	}{
+		{"empty seat", "", []string{"A1"}},
+		{"empty seat id", "s1", []string{""}},
+		{"comma seat", "s1", []string{"A,1"}},
+		{"brace show", "s{", []string{"A1"}},
+	}
+	for _, tc := range layouts {
+		t.Run("layout/"+tc.name, func(t *testing.T) {
+			e := setup(t)
+			if err := e.g.LoadLayout(ctx, tc.show, tc.seats); !errors.Is(err, redisgate.ErrBadIdentifier) {
+				t.Fatalf("err = %v", err)
+			}
+		})
+	}
+	t.Run("follow-ups", func(t *testing.T) {
+		e := setup(t)
+		for _, c := range [][3]string{{"s{", "u", "h"}, {"s", "", "h"}, {"s", "u", "h,"}} {
+			if _, err := e.g.Release(ctx, c[0], c[1], c[2], gen); !errors.Is(err, redisgate.ErrBadIdentifier) {
+				t.Fatalf("%v: %v", c, err)
+			}
+		}
+	})
 }
