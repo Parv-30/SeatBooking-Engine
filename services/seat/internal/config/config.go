@@ -21,6 +21,7 @@ type Config struct {
 
 	KeycloakIssuer        string
 	KeycloakJWKSURL       string
+	KeycloakAudience      string
 	AdmissionPublicKeyB64 string
 
 	ListenAddr string
@@ -30,6 +31,11 @@ type Config struct {
 	ReserveHardCap time.Duration
 	ReservingTTL   time.Duration
 	MaxSeats       int
+
+	// HoldConcurrencyPerShow bounds in-flight hold/renew/release calls per show
+	// per replica; over the bound requests get 503 immediately (never queued).
+	HoldConcurrencyPerShow int
+	RunMigrations          bool // SEAT_RUN_MIGRATIONS=1: migrate as owner at start-up
 }
 
 // Load reads configuration from the process environment.
@@ -73,6 +79,7 @@ func LoadFrom(get func(string) string) (Config, error) {
 		RedisPassword:         get("REDIS_PASSWORD"),
 		KeycloakIssuer:        req("KEYCLOAK_ISSUER"),
 		KeycloakJWKSURL:       req("KEYCLOAK_JWKS_URL"),
+		KeycloakAudience:      opt("KEYCLOAK_AUDIENCE", "seatflow-api"),
 		AdmissionPublicKeyB64: req("ADMISSION_PUBLIC_KEY_B64"),
 		ListenAddr:            opt("LISTEN_ADDR", ":8080"),
 		HoldTTL:               dur("HOLD_TTL", 5*time.Minute),
@@ -80,6 +87,9 @@ func LoadFrom(get func(string) string) (Config, error) {
 		ReserveHardCap:        dur("RESERVE_HARD_CAP", 15*time.Minute),
 		ReservingTTL:          dur("RESERVING_TTL", 10*time.Second),
 		MaxSeats:              6,
+
+		HoldConcurrencyPerShow: 512,
+		RunMigrations:          strings.TrimSpace(get("SEAT_RUN_MIGRATIONS")) == "1",
 	}
 	for _, b := range strings.Split(req("KAFKA_BROKERS"), ",") {
 		if b = strings.TrimSpace(b); b != "" {
@@ -88,10 +98,19 @@ func LoadFrom(get func(string) string) (Config, error) {
 	}
 	if v := strings.TrimSpace(get("MAX_SEATS")); v != "" {
 		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 {
-			errs = append(errs, fmt.Errorf("MAX_SEATS: invalid positive integer %q", v))
+		// The Lua script and the product rule cap a hold at 6 seats (invariant 3).
+		if err != nil || n < 1 || n > 6 {
+			errs = append(errs, fmt.Errorf("MAX_SEATS: must be an integer in 1..6, got %q", v))
 		} else {
 			c.MaxSeats = n
+		}
+	}
+	if v := strings.TrimSpace(get("HOLD_CONCURRENCY_PER_SHOW")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			errs = append(errs, fmt.Errorf("HOLD_CONCURRENCY_PER_SHOW: invalid positive integer %q", v))
+		} else {
+			c.HoldConcurrencyPerShow = n
 		}
 	}
 	if c.ReserveHardCap < c.ReserveBase {

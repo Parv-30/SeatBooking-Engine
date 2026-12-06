@@ -1,0 +1,135 @@
+// Command seat is the Seat Service: Redis holds fenced by a Postgres-backed
+// generation. It fails closed for holds whenever Redis or the generation
+// cannot be verified (CLAUDE.md invariant 5).
+package main
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+
+	"seatflow/libs/platform/authn"
+	"seatflow/libs/platform/logx"
+	"seatflow/services/seat/internal/api"
+	"seatflow/services/seat/internal/config"
+	"seatflow/services/seat/internal/db"
+	"seatflow/services/seat/internal/generation"
+	"seatflow/services/seat/internal/hold"
+	"seatflow/services/seat/internal/layout"
+	"seatflow/services/seat/internal/redisgate"
+)
+
+func main() {
+	log := logx.New("seat")
+	cfg, err := config.Load()
+	if err == nil {
+		err = serve(log, cfg)
+	}
+	if err != nil {
+		log.Error("seat service failed", "error", err.Error())
+		os.Exit(1)
+	}
+}
+
+func serve(log *slog.Logger, cfg config.Config) error {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
+
+	if cfg.RunMigrations {
+		if cfg.MigrateDBURL == "" {
+			return errors.New("SEAT_RUN_MIGRATIONS=1 requires SEAT_MIGRATE_DB_URL")
+		}
+		mctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		err := db.Migrate(mctx, cfg.MigrateDBURL)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("migrate: %w", err)
+		}
+	}
+	pubRaw, err := base64.StdEncoding.DecodeString(cfg.AdmissionPublicKeyB64)
+	if err != nil || len(pubRaw) != ed25519.PublicKeySize {
+		return errors.New("ADMISSION_PUBLIC_KEY_B64 must be a base64 Ed25519 public key (32 bytes)")
+	}
+
+	octx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	pool, err := db.Open(octx, cfg.DBURL)
+	cancel()
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	rdb := redis.NewClient(&redis.Options{Addr: cfg.RedisAddr, Password: cfg.RedisPassword,
+		DialTimeout: 3 * time.Second, ReadTimeout: 2 * time.Second, WriteTimeout: 2 * time.Second})
+	defer rdb.Close()
+
+	verifier, err := authn.New(authn.Config{Issuer: cfg.KeycloakIssuer, JWKSURL: cfg.KeycloakJWKSURL, Audience: cfg.KeycloakAudience})
+	if err != nil {
+		return err
+	}
+
+	gate := redisgate.New(rdb)
+	gen := generation.New(pool, rdb, log, generation.Config{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); gen.Run(ctx) }()
+
+	svc := hold.NewService(hold.Config{
+		MaxSeats: cfg.MaxSeats, HoldTTL: cfg.HoldTTL, ConcurrencyPerShow: cfg.HoldConcurrencyPerShow,
+		AdmissionKey: ed25519.PublicKey(pubRaw),
+	}, hold.Deps{
+		Gate:        gate,
+		Shows:       hold.LayoutShows{Store: layout.New(pool), Gate: gate},
+		Gen:         gen,
+		Revocations: hold.NewRedisRevocations(rdb),
+		Idem:        hold.NewRedisIdem(rdb),
+		Events:      hold.NopEvents{}, // outbox-backed writer arrives with Task 8/10
+		Log:         log,
+	})
+	handler := api.New(api.Deps{
+		Log: log, Auth: verifier, Hold: hold.NewHandlers(svc, nil),
+		Checks: map[string]api.Check{
+			"postgres": func(c context.Context) error { return pool.Ping(c) },
+			"redis":    func(c context.Context) error { return rdb.Ping(c).Err() },
+			"generation": func(context.Context) error {
+				if !gen.Ready() {
+					return errors.New("generation not ready")
+				}
+				return nil
+			},
+		},
+	})
+
+	srv := &http.Server{Addr: cfg.ListenAddr, Handler: handler,
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	errc := make(chan error, 1)
+	go func() {
+		log.Info("seat service listening", "addr", cfg.ListenAddr)
+		errc <- srv.ListenAndServe()
+	}()
+
+	select {
+	case err := <-errc:
+		stop()
+		wg.Wait()
+		return err
+	case <-ctx.Done():
+	}
+	log.Info("shutting down")
+	sctx, scancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer scancel()
+	shutErr := srv.Shutdown(sctx) // drains in-flight requests
+	stop()                        // then stops the generation manager
+	wg.Wait()
+	return shutErr
+}
