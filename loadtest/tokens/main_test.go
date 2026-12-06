@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,10 +52,50 @@ func TestGenerateTokensAcceptedByServiceVerifiers(t *testing.T) {
 	if _, err := admission.Verify(pub, out.Doc.Users[6].Admission, now.Add(3*time.Hour)); err == nil {
 		t.Fatal("admission token must expire")
 	}
-	wrong := config{Issuer: "http://other", Audience: cfg.Audience, Show: cfg.Show, Users: 1, TTL: time.Hour, AdmissionKey: priv, Now: now}
-	bad, _ := generate(wrong)
-	if _, err := v.Verify(ctx, bad.Doc.Users[0].Token); err == nil {
-		t.Fatal("a token with another issuer must be rejected")
+}
+
+// The wrong-issuer token must be rejected for the issuer, not because it was
+// signed by an unknown key: it reuses the same RSA key and kid, and the
+// control token (right issuer, same key) is accepted.
+func TestWrongIssuerRejectedForTheIssuer(t *testing.T) {
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config{Issuer: "http://localhost:8081/realms/seatflow", Audience: "seatflow-api", Show: "6c0a7f10-0000-4000-8000-000000000500",
+		Users: 1, TTL: time.Hour, AdmissionKey: priv, Now: time.Now(), Key: key, Kid: "k1"}
+	good, err := generate(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Issuer = "http://other"
+	bad, err := generate(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(good.JWKS) }))
+	defer srv.Close()
+	v, err := authn.New(authn.Config{Issuer: "http://localhost:8081/realms/seatflow", JWKSURL: srv.URL, Audience: "seatflow-api"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Verify(context.Background(), good.Doc.Users[0].Token); err != nil {
+		t.Fatalf("control token with the same key must verify: %v", err)
+	}
+	_, err = v.Verify(context.Background(), bad.Doc.Users[0].Token)
+	if err == nil || !strings.Contains(err.Error(), "issuer") {
+		t.Fatalf("want an issuer rejection, got %v", err)
+	}
+}
+
+func TestEachRunUsesAFreshKid(t *testing.T) {
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	cfg := config{Issuer: "i", Audience: "a", Show: "s", Users: 1, TTL: time.Hour, AdmissionKey: priv}
+	a, _ := generate(cfg)
+	b, _ := generate(cfg)
+	if string(a.JWKS) == string(b.JWKS) || !strings.Contains(string(a.JWKS), `"kid":"loadtest-`) {
+		t.Fatal("kid must differ between runs")
 	}
 }
 

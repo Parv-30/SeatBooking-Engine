@@ -4,7 +4,7 @@
 //
 // It writes, under loadtest/.generated/ (gitignored):
 //
-//	jwks.json   public half of a throwaway RSA key; served over HTTP by the nginx
+//	jwks.json   public half of a throwaway RSA key (random kid per run); served over HTTP by the nginx
 //	            `jwks` service of docker-compose.loadtest.yml
 //	users.json  {show, service, users:[{id, token, admission}]}
 //
@@ -24,6 +24,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -39,14 +40,17 @@ import (
 	"seatflow/libs/platform/admission"
 )
 
-const kid = "loadtest-1"
-
 type config struct {
 	Issuer, Audience, Show string
 	Users                  int
 	TTL                    time.Duration
 	AdmissionKey           ed25519.PrivateKey
 	Now                    time.Time
+	// Key and Kid are optional (tests): by default a fresh RSA key and a random
+	// kid are generated per run, so a cached JWKS from an earlier run never
+	// matches the new tokens by kid and services re-fetch it.
+	Key *rsa.PrivateKey
+	Kid string
 }
 
 // User is one load-test identity.
@@ -70,7 +74,7 @@ type result struct {
 
 func b64(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
 
-func signJWT(key *rsa.PrivateKey, claims map[string]any) (string, error) {
+func signJWT(kid string, key *rsa.PrivateKey, claims map[string]any) (string, error) {
 	hdr, _ := json.Marshal(map[string]string{"alg": "RS256", "typ": "JWT", "kid": kid})
 	body, err := json.Marshal(claims)
 	if err != nil {
@@ -99,9 +103,19 @@ func generate(c config) (result, error) {
 	if c.Now.IsZero() {
 		c.Now = time.Now()
 	}
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return result{}, err
+	key, kid := c.Key, c.Kid
+	if key == nil {
+		var err error
+		if key, err = rsa.GenerateKey(rand.Reader, 2048); err != nil {
+			return result{}, err
+		}
+	}
+	if kid == "" {
+		var r [6]byte
+		if _, err := rand.Read(r[:]); err != nil {
+			return result{}, err
+		}
+		kid = "loadtest-" + hex.EncodeToString(r[:])
 	}
 	jwks, _ := json.Marshal(map[string]any{"keys": []map[string]string{{
 		"kty": "RSA", "use": "sig", "alg": "RS256", "kid": kid,
@@ -113,7 +127,7 @@ func generate(c config) (result, error) {
 			"iat": c.Now.Unix(), "exp": c.Now.Add(c.TTL).Unix(),
 			"realm_access": map[string]any{"roles": []string{role}}}
 	}
-	svc, err := signJWT(key, claims("svc-loadtest", "service"))
+	svc, err := signJWT(kid, key, claims("svc-loadtest", "service"))
 	if err != nil {
 		return result{}, err
 	}
@@ -127,7 +141,7 @@ func generate(c config) (result, error) {
 			defer wg.Done()
 			for i := range next {
 				id := fmt.Sprintf("user-%d", i+1)
-				tok, err := signJWT(key, claims(id, "customer"))
+				tok, err := signJWT(kid, key, claims(id, "customer"))
 				if err != nil {
 					errs[i] = err
 					continue
