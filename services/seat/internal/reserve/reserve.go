@@ -537,6 +537,12 @@ func (s *Service) runTx(ctx context.Context, req Request, seats []string, gen in
 	if _, err := tx.Exec(tctx,
 		`INSERT INTO reservation (booking_id, show_id, hold_id, user_id, show_version, seat_ids) VALUES ($1,$2,$3,$4,$5,$6)`,
 		req.BookingID, req.ShowID, req.HoldID, req.UserID, req.ShowVersion, ids); err != nil {
+		var pe *pgconn.PgError
+		if errors.As(err, &pe) && pe.Code == "23505" {
+			// The reservation record is immutable and outlives the seat rows: a
+			// bookingId whose earlier reservation was released/expired is reused.
+			return Result{}, false, errf(http.StatusConflict, "BOOKING_ID_CONFLICT", "bookingId was already used by an earlier reservation")
+		}
 		return Result{}, false, dbErr(ctx, "write reservation record", err)
 	}
 	// 5. outbox, last (takes the aggregate_seq row lock until commit).
