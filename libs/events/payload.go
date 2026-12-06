@@ -15,12 +15,16 @@ var payloadFS embed.FS
 
 // payloadSchemaFiles maps an event type to its payload schema file.
 var payloadSchemaFiles = map[string]string{
-	"ShowUpserted":   "catalog.show-upserted.v1.json",
-	"ShowCancelled":  "catalog.show-cancelled.v1.json",
-	"SeatsReserved":  "seat.seats-reserved.v1.json",
-	"SeatsConfirmed": "seat.seats-confirmed.v1.json",
-	"SeatsReleased":  "seat.seats-released.v1.json",
-	"SeatsExpired":   "seat.seats-expired.v1.json",
+	"ShowUpserted":     "catalog.show-upserted.v1.json",
+	"ShowCancelled":    "catalog.show-cancelled.v1.json",
+	"SeatsReserved":    "seat.seats-reserved.v1.json",
+	"SeatsConfirmed":   "seat.seats-confirmed.v1.json",
+	"SeatsReleased":    "seat.seats-released.v1.json",
+	"SeatsExpired":     "seat.seats-expired.v1.json",
+	"PaymentUnknown":   "booking.payment-unknown.v1.json",
+	"PaymentResolved":  "booking.payment-resolved.v1.json",
+	"BookingConfirmed": "booking.booking-confirmed.v1.json",
+	"BookingFailed":    "booking.booking-failed.v1.json",
 }
 
 var (
