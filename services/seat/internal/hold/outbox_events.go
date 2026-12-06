@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,9 +26,9 @@ const (
 // AsyncEventsConfig tunes the hold-event queue. Zero values take the defaults.
 type AsyncEventsConfig struct {
 	Capacity      int           // queue bound (default 10000); a full queue drops events
-	BatchSize     int           // events per Postgres transaction (default 200)
+	BatchSize     int           // events per Postgres transaction (default 50)
 	FlushInterval time.Duration // longest wait to fill a batch (default 100ms)
-	FlushTimeout  time.Duration // bound on one batch tx, and on the final drain at shutdown (default 5s)
+	FlushTimeout  time.Duration // bound on one batch tx, and on ALL of shutdown (the in-flight batch plus the final drain) (default 5s)
 	Log           *slog.Logger
 }
 
@@ -36,7 +37,7 @@ func (c *AsyncEventsConfig) defaults() {
 		c.Capacity = 10000
 	}
 	if c.BatchSize <= 0 {
-		c.BatchSize = 200
+		c.BatchSize = 50
 	}
 	if c.FlushInterval <= 0 {
 		c.FlushInterval = 100 * time.Millisecond
@@ -75,6 +76,7 @@ type AsyncEvents struct {
 	flush func(ctx context.Context, batch []queued) error
 
 	dropped  atomic.Int64
+	closed   atomic.Bool // set once the final drain finished: later events are dropped
 	failed   atomic.Int64
 	lastWarn atomic.Int64 // unix nanos of the last rate-limited drop warning
 	runOnce  sync.Once
@@ -92,7 +94,8 @@ func newAsyncEvents(cfg AsyncEventsConfig, flush func(context.Context, []queued)
 	return &AsyncEvents{cfg: cfg, q: make(chan queued, cfg.Capacity), flush: flush}
 }
 
-// Dropped is the number of events dropped because the queue was full.
+// Dropped is the number of events dropped because the queue was full or the
+// sink had already shut down.
 func (a *AsyncEvents) Dropped() int64 { return a.dropped.Load() }
 
 // Failed is the number of events lost because their batch could not be written.
@@ -116,6 +119,10 @@ func (a *AsyncEvents) SeatHoldReleased(ctx context.Context, e SeatHoldReleased) 
 }
 
 func (a *AsyncEvents) enqueue(ctx context.Context, typ, showID, actorID string, payload map[string]any) {
+	if a.closed.Load() {
+		a.dropped.Add(1) // enqueued after the final drain: nobody will write it
+		return
+	}
 	trace, corr := logx.IDs(ctx)
 	item := queued{typ: typ, showID: showID, actorID: actorID, payload: payload, traceID: trace, corrID: corr, at: time.Now().UTC()}
 	select {
@@ -129,20 +136,28 @@ func (a *AsyncEvents) enqueue(ctx context.Context, typ, showID, actorID string, 
 	}
 }
 
-// Run drains the queue until ctx is cancelled, then flushes what is left
-// within FlushTimeout. Call it once, from one goroutine.
+// Run drains the queue until ctx is cancelled, then flushes what is left. The
+// whole shutdown (finishing the in-flight batch and the final drain together)
+// is bounded by ONE FlushTimeout deadline that starts when ctx is cancelled.
+// Call it once, from one goroutine.
 func (a *AsyncEvents) Run(ctx context.Context) {
 	started := false
 	a.runOnce.Do(func() { started = true })
 	if !started {
 		return
 	}
+	// wctx outlives ctx so an in-flight batch can finish, but only until the
+	// single shutdown deadline.
+	wctx, wcancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer wcancel()
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(a.cfg.FlushTimeout, wcancel) })
+	defer stop()
 	batch := make([]queued, 0, a.cfg.BatchSize)
 	for {
 		batch = batch[:0]
 		select {
 		case <-ctx.Done():
-			a.drain()
+			a.drain(wctx)
 			return
 		case it := <-a.q:
 			batch = append(batch, it)
@@ -160,14 +175,13 @@ func (a *AsyncEvents) Run(ctx context.Context) {
 			}
 		}
 		timer.Stop()
-		a.write(context.WithoutCancel(ctx), batch)
+		a.write(wctx, batch)
 	}
 }
 
-// drain flushes everything still queued under a single FlushTimeout deadline.
-func (a *AsyncEvents) drain() {
-	ctx, cancel := context.WithTimeout(context.Background(), a.cfg.FlushTimeout)
-	defer cancel()
+// drain flushes everything still queued until ctx (the shutdown deadline) ends,
+// then closes the sink: events enqueued afterwards are counted as dropped.
+func (a *AsyncEvents) drain(ctx context.Context) {
 	batch := make([]queued, 0, a.cfg.BatchSize)
 	for ctx.Err() == nil {
 		batch = batch[:0]
@@ -181,10 +195,12 @@ func (a *AsyncEvents) drain() {
 			}
 		}
 		if len(batch) == 0 {
+			a.closed.Store(true)
 			return
 		}
 		a.write(ctx, batch)
 	}
+	a.closed.Store(true)
 	if n := len(a.q); n > 0 {
 		a.failed.Add(int64(n))
 		a.cfg.Log.Warn("hold event queue not fully flushed at shutdown", "lost", n)
@@ -203,6 +219,9 @@ func (a *AsyncEvents) write(ctx context.Context, batch []queued) {
 // writeBatch writes the batch in one transaction. Each event is built and
 // validated before any SQL, so a bad event is skipped without aborting the tx.
 func writeBatch(ctx context.Context, pool *pgxpool.Pool, w *outbox.Writer, batch []queued) error {
+	// Sort by aggregate (show) so every writer takes the aggregate_seq row locks
+	// in the same order; stable, so events of one show keep their enqueue order.
+	batch = sortedByAggregate(batch)
 	envs := make([]events.Envelope, 0, len(batch))
 	for _, it := range batch {
 		env, err := envx.New(eventsProducer, it.typ, it.showID, 0, envx.Actor{ID: it.actorID, Role: "customer"},
@@ -234,4 +253,12 @@ func writeBatch(ctx context.Context, pool *pgxpool.Pool, w *outbox.Writer, batch
 		return fmt.Errorf("hold events: commit: %w", err)
 	}
 	return nil
+}
+
+// sortedByAggregate returns a copy of batch ordered by aggregate (show) id,
+// stable within one show.
+func sortedByAggregate(batch []queued) []queued {
+	out := append([]queued(nil), batch...)
+	sort.SliceStable(out, func(i, j int) bool { return out[i].showID < out[j].showID })
+	return out
 }

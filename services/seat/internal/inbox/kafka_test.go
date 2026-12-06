@@ -215,12 +215,35 @@ func committedOffset(t *testing.T, group, topic string) (int64, bool) {
 
 func startConsumer(t *testing.T, group, topic string, opTimeout time.Duration, h inbox.Handler) {
 	t.Helper()
+	startConsumerLog(t, group, topic, opTimeout, h, slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+// syncBuf is a goroutine-safe log sink the tests can poll.
+type syncBuf struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuf) contains(sub string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.Contains(s.b.String(), sub)
+}
+
+func startConsumerLog(t *testing.T, group, topic string, opTimeout time.Duration, h inbox.Handler, log *slog.Logger) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		_ = inbox.RunConsumer(ctx, inbox.ConsumerConfig{Brokers: brokers(), Group: group, Topics: []string{topic}, Handle: h,
-			Log: slog.New(slog.NewTextHandler(io.Discard, nil)), BackoffBase: 10 * time.Millisecond, BackoffMax: 50 * time.Millisecond,
+			Log: log, BackoffBase: 10 * time.Millisecond, BackoffMax: 50 * time.Millisecond,
 			OpTimeout: opTimeout})
 	}()
 	t.Cleanup(func() { cancel(); <-done })
@@ -263,9 +286,13 @@ func TestDLQProduceFailureDoesNotCommit(t *testing.T) {
 	mkTopics(t, topic) // the DLQ topic is deliberately missing (auto-create is off)
 	id, raw := kenvelope(t)
 	produce(t, topic, raw)
-	startConsumer(t, group, topic, time.Second, func(context.Context, []byte) error { return errors.New("poison") })
+	logs := &syncBuf{}
+	startConsumerLog(t, group, topic, time.Second, func(context.Context, []byte) error { return errors.New("poison") },
+		slog.New(slog.NewTextHandler(logs, nil)))
 
-	time.Sleep(6 * time.Second) // several failed DLQ produce attempts (each bounded by OpTimeout 1s)
+	// The consumer logs the first failed DLQ produce; poll for that instead of
+	// sleeping a fixed time, then assert nothing was committed.
+	waitFor(t, "the first failed DLQ produce", func() bool { return logs.contains("dead-letter produce failed") })
 	if off, ok := committedOffset(t, group, topic); ok {
 		t.Fatalf("offset %d committed although the DLQ produce failed", off)
 	}

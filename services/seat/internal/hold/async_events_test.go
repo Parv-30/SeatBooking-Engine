@@ -74,3 +74,57 @@ func TestHoldEventsFlushedAtShutdown(t *testing.T) {
 		t.Fatalf("flushed %d (dropped %d, failed %d), want all 50", got, a.Dropped(), a.Failed())
 	}
 }
+
+func TestWriteBatchLockOrderIsByAggregateAndStable(t *testing.T) {
+	in := []queued{
+		{showID: "show-b", typ: "1"}, {showID: "show-a", typ: "2"}, {showID: "show-b", typ: "3"}, {showID: "show-a", typ: "4"},
+	}
+	got := sortedByAggregate(in)
+	want := []string{"2", "4", "1", "3"}
+	for i, it := range got {
+		if it.typ != want[i] {
+			t.Fatalf("order %v, want %v", got, want)
+		}
+	}
+	if in[0].typ != "1" {
+		t.Fatal("the caller's slice was reordered")
+	}
+}
+
+// Shutdown is bounded by ONE FlushTimeout from cancellation: a stuck in-flight
+// batch plus the final drain must not add up to two timeouts.
+func TestHoldEventsShutdownBoundedByOneDeadline(t *testing.T) {
+	const flushTimeout = 300 * time.Millisecond
+	a := newAsyncEvents(AsyncEventsConfig{Capacity: 100, BatchSize: 2, FlushInterval: time.Millisecond, FlushTimeout: flushTimeout},
+		func(ctx context.Context, b []queued) error { <-ctx.Done(); return ctx.Err() }) // a Postgres that never answers
+	for i := 0; i < 10; i++ {
+		a.SeatHeld(context.Background(), seatHeld(i))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { a.Run(ctx); close(done) }()
+	time.Sleep(50 * time.Millisecond) // the writer is stuck inside its first batch
+	start := time.Now()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(4 * flushTimeout):
+		t.Fatal("shutdown not bounded")
+	}
+	if d := time.Since(start); d > 2*flushTimeout-50*time.Millisecond {
+		t.Fatalf("shutdown took %v, want about one FlushTimeout (%v)", d, flushTimeout)
+	}
+}
+
+func TestHoldEventsEnqueuedAfterDrainAreCountedDropped(t *testing.T) {
+	a := newAsyncEvents(AsyncEventsConfig{Capacity: 10}, func(context.Context, []queued) error { return nil })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	a.Run(ctx)
+	for i := 0; i < 3; i++ {
+		_ = a.SeatHeld(context.Background(), seatHeld(i))
+	}
+	if a.Dropped() != 3 || len(a.q) != 0 {
+		t.Fatalf("dropped %d queued %d, want 3 and 0", a.Dropped(), len(a.q))
+	}
+}
