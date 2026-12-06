@@ -214,6 +214,11 @@ type cleanupJob struct {
 	attempts          int
 }
 
+// cleanupGrace is how long a fresh redis_cleanup row is invisible to the
+// sweeper, so the inline cleanup right after the commit normally wins and the
+// sweeper never races it.
+const cleanupGrace = 30 * time.Second
+
 // queueCleanup records, in the transaction that deleted the rows, that Redis
 // must forget these seats (owner markers, compare-by-marker) and the consumed
 // hold. Returns the job so the caller can run it after the commit.
@@ -230,8 +235,9 @@ func (s *Service) queueCleanup(ctx context.Context, tx pgx.Tx, showID, bookingID
 	}
 	raw, _ := json.Marshal(marks)
 	err = tx.QueryRow(ctx,
-		`INSERT INTO redis_cleanup (booking_id, show_id, seats, hold_id, user_id) VALUES ($1,$2,$3,$4,$5) RETURNING id`,
-		bookingID, showID, raw, job.holdID, job.userID).Scan(&job.id)
+		`INSERT INTO redis_cleanup (booking_id, show_id, seats, hold_id, user_id, next_attempt_at)
+		 VALUES ($1,$2,$3,$4,$5, now() + ($6::bigint * interval '1 millisecond')) RETURNING id`,
+		bookingID, showID, raw, job.holdID, job.userID, cleanupGrace.Milliseconds()).Scan(&job.id)
 	return job, err
 }
 

@@ -283,28 +283,30 @@ func (w *Sweeper) Run(ctx context.Context) {
 	}
 }
 
-// cleanupAlertAttempts is the attempt count from which a stuck cleanup is
-// logged at ERROR (alert grade). It keeps being retried, with capped backoff.
+// cleanupAlertAttempts is the claim count from which a stuck cleanup is logged
+// at ERROR (alert grade). It keeps being retried, with capped backoff.
 const cleanupAlertAttempts = 10
 
-// RetryCleanups retries due redis_cleanup rows (oldest first, FOR UPDATE SKIP
-// LOCKED so replicas never fight) with exponential backoff capped at 5 min. A
-// row is deleted only after the compare-by-marker clear and the stale-hold drop
-// succeeded. It returns how many rows were completed.
+// RetryCleanups retries due redis_cleanup rows (oldest first) with exponential
+// backoff capped at 5 min. No Postgres transaction is held across a Redis call:
+// a due batch is CLAIMED by one short statement (FOR UPDATE SKIP LOCKED, so
+// replicas never fight; it bumps attempts and pushes next_attempt_at out by the
+// backoff, which doubles as the lease of a worker that crashes mid-cleanup),
+// the Redis cleanup then runs outside any transaction, and the row is deleted
+// only after the compare-by-marker clear and the stale-hold drop succeeded.
+// attempts therefore counts claims, not only failures. It returns how many rows
+// were completed.
 func (w *Sweeper) RetryCleanups(ctx context.Context) (int, error) {
 	s := w.svc
-	tctx, cancel := context.WithTimeout(ctx, time.Duration(w.cfg.Batch)*(s.cfg.OpTimeout*2)+s.cfg.TxTimeout)
-	defer cancel()
-	tx, err := s.d.Pool.Begin(tctx)
+	qctx, cancel := context.WithTimeout(ctx, s.cfg.TxTimeout)
+	rows, err := s.d.Pool.Query(qctx,
+		`UPDATE redis_cleanup SET attempts = attempts + 1,
+		        next_attempt_at = now() + (LEAST(300000::bigint, 1000::bigint << LEAST(attempts, 9)) * interval '1 millisecond')
+		  WHERE id IN (SELECT id FROM redis_cleanup WHERE next_attempt_at <= now() ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED)
+		  RETURNING id, booking_id, show_id, seats, hold_id, user_id, attempts`, w.cfg.Batch)
 	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	rows, err := tx.Query(tctx,
-		`SELECT id, booking_id, show_id, seats, hold_id, user_id, attempts FROM redis_cleanup
-		  WHERE next_attempt_at <= now() ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED`, w.cfg.Batch)
-	if err != nil {
-		return 0, fmt.Errorf("sweeper: read redis_cleanup: %w", err)
+		cancel()
+		return 0, fmt.Errorf("sweeper: claim redis_cleanup: %w", err)
 	}
 	var jobs []cleanupJob
 	for rows.Next() {
@@ -312,11 +314,13 @@ func (w *Sweeper) RetryCleanups(ctx context.Context) (int, error) {
 		var raw []byte
 		if err := rows.Scan(&j.id, &j.bookingID, &j.showID, &raw, &j.holdID, &j.userID, &j.attempts); err != nil {
 			rows.Close()
+			cancel()
 			return 0, err
 		}
 		var m map[string]string
 		if err := json.Unmarshal(raw, &m); err != nil {
 			rows.Close()
+			cancel()
 			return 0, err
 		}
 		for seat := range m {
@@ -326,37 +330,31 @@ func (w *Sweeper) RetryCleanups(ctx context.Context) (int, error) {
 		jobs = append(jobs, j)
 	}
 	rows.Close()
+	cancel()
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
+	sort.Slice(jobs, func(a, b int) bool { return jobs[a].id < jobs[b].id })
 	done := 0
 	for _, j := range jobs {
 		if ctx.Err() != nil {
 			break
 		}
-		if err := s.runCleanup(tctx, j); err != nil {
-			backoff := time.Second << min(j.attempts, 9)
-			if backoff > 5*time.Minute {
-				backoff = 5 * time.Minute
-			}
-			if _, e := tx.Exec(tctx, `UPDATE redis_cleanup SET attempts = attempts + 1, next_attempt_at = now() + ($2::bigint * interval '1 millisecond') WHERE id = $1`,
-				j.id, backoff.Milliseconds()); e != nil {
-				return done, e
-			}
+		c, cancel := context.WithTimeout(ctx, 2*s.cfg.OpTimeout+s.cfg.TxTimeout)
+		err := s.runCleanup(c, j)
+		if err == nil {
+			_, err = s.d.Pool.Exec(c, `DELETE FROM redis_cleanup WHERE id = $1`, j.id)
+		}
+		cancel()
+		if err != nil {
 			lvl := logx.FromContext(ctx).Warn
-			if j.attempts+1 >= cleanupAlertAttempts {
+			if j.attempts >= cleanupAlertAttempts {
 				lvl = logx.FromContext(ctx).Error
 			}
-			lvl("redis cleanup still failing; will retry", "bookingId", j.bookingID, "showId", j.showID, "attempts", j.attempts+1, "error", err.Error())
+			lvl("redis cleanup still failing; will retry", "bookingId", j.bookingID, "showId", j.showID, "attempts", j.attempts, "error", err.Error())
 			continue
 		}
-		if _, err := tx.Exec(tctx, `DELETE FROM redis_cleanup WHERE id = $1`, j.id); err != nil {
-			return done, err
-		}
 		done++
-	}
-	if err := tx.Commit(tctx); err != nil {
-		return 0, err
 	}
 	return done, nil
 }
