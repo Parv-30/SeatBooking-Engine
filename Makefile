@@ -13,8 +13,9 @@ help: ## list targets
 env: ## create deploy/compose/.env from the example if it is missing
 > @test -f deploy/compose/.env || cp deploy/compose/.env.example deploy/compose/.env
 
-up: env ## start the core profile and wait until healthy
+up: env ## start the core profile, create Kafka topics, wait until healthy
 > $(COMPOSE) --profile core up -d --wait
+> $(COMPOSE) --profile core --profile tools run --rm kafka-init
 
 down: ## stop the stack (data volumes are kept)
 > $(COMPOSE) --profile core down
@@ -31,3 +32,4 @@ logs: ## follow logs (use SVC=name for one service)
 smoke: ## run infrastructure checks against the running stack
 > bash tools/checks/postgres.sh
 > bash tools/checks/redis.sh
+> bash tools/checks/kafka.sh
