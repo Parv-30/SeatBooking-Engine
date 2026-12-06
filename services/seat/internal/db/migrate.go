@@ -12,11 +12,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"seatflow/libs/platform/logx"
 	"seatflow/services/seat/migrations"
 )
 
-// migrationLockKey serialises concurrent migrators (replicas starting together).
-const migrationLockKey int64 = 0x5EA7_F10_0001
+// migrateAdvisoryLockKey is the session-level advisory lock (one-bigint key
+// space) that serialises concurrent migrators, i.e. replicas starting together.
+// The two-int advisory locks used elsewhere in this service (for example the
+// sweeper's pg_try_advisory_xact_lock(24231, ...)) live in a different key
+// space and cannot collide with it.
+const migrateAdvisoryLockKey int64 = 0x5EA7F100001
 
 // ErrChecksumMismatch means an already-applied migration file was edited.
 var ErrChecksumMismatch = errors.New("applied migration was modified")
@@ -36,11 +41,15 @@ func MigrateFS(ctx context.Context, ownerURL string, fsys fs.FS) error {
 	}
 	defer conn.Close(ctx)
 
-	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, migrationLockKey); err != nil {
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, migrateAdvisoryLockKey); err != nil {
 		return fmt.Errorf("migrate lock: %w", err)
 	}
 	defer func() {
-		_, _ = conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, migrationLockKey)
+		// Closing the connection also releases a session lock; a failed unlock is
+		// worth knowing about but is not a migration failure.
+		if _, err := conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, migrateAdvisoryLockKey); err != nil {
+			logx.FromContext(ctx).Warn("migrate: advisory unlock failed (released when the connection closes)", "error", err.Error())
+		}
 	}()
 
 	// Unqualified names resolve through the owner role's search_path (= seat).

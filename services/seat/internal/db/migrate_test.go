@@ -10,6 +10,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"seatflow/services/seat/internal/db"
@@ -58,6 +59,50 @@ func TestMigrateRefusesChangedChecksum(t *testing.T) {
 	if !errors.Is(err, db.ErrChecksumMismatch) {
 		t.Fatalf("want ErrChecksumMismatch, got %v", err)
 	}
+}
+
+// A migration that fails halfway rolls back completely (no partial table, no
+// schema_migrations row) and does not leave the advisory lock behind: the next
+// migration run goes through.
+func TestFailingMigrationRollsBackAndReleasesLock(t *testing.T) {
+	ctx := ctxT(t)
+	pool := dbtest.Pool(t)
+	_, owner := dbtest.URLs(t)
+	bad := fstest.MapFS{"9998_bad.sql": {Data: []byte("CREATE TABLE rollback_probe (id int); SELECT 1/0;")}}
+	err := db.MigrateFS(ctx, owner, bad)
+	if err == nil {
+		t.Fatal("a failing migration must return an error")
+	}
+	var pe *pgconn.PgError
+	if !errors.As(err, &pe) || pe.Code != "22012" { // division_by_zero
+		t.Fatalf("want the Postgres error to be wrapped (22012), got %v", err)
+	}
+	var tables, rows int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname='seat' AND tablename='rollback_probe'`).Scan(&tables); err != nil || tables != 0 {
+		t.Fatalf("partial migration left a table behind: %d (%v)", tables, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE version='9998_bad'`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("failed migration was recorded as applied: %d (%v)", rows, err)
+	}
+	// The lock was released and the failed version is retried, not skipped.
+	good := fstest.MapFS{"9998_bad.sql": {Data: []byte("CREATE TABLE rollback_probe (id int); ")}}
+	if err := db.MigrateFS(ctx, owner, good); err != nil {
+		t.Fatalf("migrate after a failure: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `SELECT 1 FROM rollback_probe`); err != nil {
+		t.Fatalf("fixed migration not applied: %v", err)
+	}
+	// Clean up as owner so later tests see the canonical schema.
+	t.Cleanup(func() {
+		c, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		conn, err := pgx.Connect(c, owner)
+		if err != nil {
+			return
+		}
+		defer conn.Close(c)
+		_, _ = conn.Exec(c, `DROP TABLE IF EXISTS rollback_probe; DELETE FROM schema_migrations WHERE version='9998_bad'`)
+	})
 }
 
 func TestAppRoleCannotCreateTable(t *testing.T) {
