@@ -647,6 +647,93 @@ func TestWebSocketRejectsForeignOriginAndEnforcesLimits(t *testing.T) {
 	}
 }
 
+// A non-browser client may authenticate with the Authorization header alone and
+// offer no subprotocol: the socket is accepted and receives the feed.
+func TestWebSocketAcceptsAuthorizationHeaderWithoutSubprotocol(t *testing.T) {
+	s := newStack(t, feed.HubConfig{})
+	url := "ws" + strings.TrimPrefix(s.a.srv.URL, "http") + "/v1/shows/" + s.show + "/feed"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, url, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + s.env.token(t, "cli-client")}}})
+	if err != nil {
+		t.Fatalf("dial without subprotocol: %v", err)
+	}
+	defer conn.CloseNow()
+	if conn.Subprotocol() != "" {
+		t.Fatalf("negotiated %q, want none", conn.Subprotocol())
+	}
+	waitSubscribed(t, s.rdb, s.show, 1)
+	seat := s.seats[5]
+	s.doHold(s.b, "holder", seat)
+	for {
+		_, p, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("socket closed or failed before the change arrived (a 1002 close was the old behavior): %v", err)
+		}
+		var m feed.Message
+		if json.Unmarshal(p, &m) == nil && m.SeatID == seat && m.State == feed.StateHeld {
+			return
+		}
+	}
+}
+
+// A real socket whose client never reads is disconnected by the server (1013
+// when the close frame fits through the full TCP buffers, otherwise the
+// connection is dropped and the client sees an abnormal close; 1013 is best
+// effort), the hub frees the slot, and other clients are unaffected.
+func TestRealSlowSocketIsDisconnected(t *testing.T) {
+	s := newStack(t, feed.HubConfig{Buffer: 64, WriteTimeout: 500 * time.Millisecond})
+	healthy := s.connect(s.a, "healthy") // keeps reading, so it must survive
+	healthy.conn.SetReadLimit(1 << 20)   // the flood messages are large
+	url := "ws" + strings.TrimPrefix(s.a.srv.URL, "http") + "/v1/shows/" + s.show + "/feed"
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	// A second client that never reads (no Read call at all).
+	conn, _, err := websocket.Dial(ctx, url, &websocket.DialOptions{Subprotocols: []string{feed.Subprotocol, "bearer." + s.env.token(t, "stuck")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	waitSubscribed(t, s.rdb, s.show, 1)
+	if got := s.a.hub.Sockets(); got != 2 {
+		t.Fatalf("sockets = %d, want 2", got)
+	}
+	// Flood the show's channel with large messages: far more than loopback TCP
+	// buffers plus the hub's 64-message queue can hold.
+	big := strings.Repeat("x", 256<<10)
+	sent := 0
+	for i := 0; i < 1500 && s.a.hub.Sockets() > 1; i++ {
+		sent++
+		if err := s.rdb.Publish(ctx, "feed:{"+s.show+"}", big).Err(); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for s.a.hub.Sockets() > 1 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Logf("stuck client disconnected after %d messages of %d bytes", sent, len(big))
+	if got := s.a.hub.Sockets(); got != 1 {
+		t.Fatalf("hub still has %d sockets: the stuck client was not disconnected", got)
+	}
+	// The client now observes the disconnect: 1013, or an abnormal close.
+	var readErr error
+	for readErr == nil {
+		_, _, readErr = conn.Read(ctx)
+	}
+	if code := websocket.CloseStatus(readErr); code != websocket.StatusTryAgainLater && code != -1 {
+		t.Fatalf("close status %d (%v), want 1013 or an abnormal close", code, readErr)
+	}
+	// The healthy client is still connected.
+	select {
+	case <-healthy.done:
+		t.Fatal("the healthy client was disconnected too")
+	default:
+	}
+}
+
 func TestShutdownClosesSocketsWithGoingAway(t *testing.T) {
 	s := newStack(t, feed.HubConfig{})
 	c := s.connect(s.a, "watcher")

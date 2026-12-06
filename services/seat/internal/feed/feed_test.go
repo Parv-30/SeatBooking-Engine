@@ -1,10 +1,19 @@
 package feed
 
 import (
+	"context"
+	"expvar"
+	"hash/fnv"
+	"io"
+	"log/slog"
+	"net"
 	"net/http"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
+	"github.com/redis/go-redis/v9"
 )
 
 func TestTokenFrom(t *testing.T) {
@@ -117,5 +126,86 @@ func TestPublisherQueueFullDropsAndFlagsResync(t *testing.T) {
 	p.Publish("", Changes(StateHeld, "A1")...)
 	if p.Dropped() != 2 {
 		t.Fatal("unsafe show ids must be ignored, not counted")
+	}
+}
+
+func TestShardOfMatchesFNV1aAndDoesNotAllocate(t *testing.T) {
+	for _, tc := range []struct{ show, seat string }{{"show-1", "A1"}, {"", ""}, {"a-long-show-id-0123456789", "ZZ99"}} {
+		for _, n := range []int{1, 4, 7} {
+			h := fnv.New32a()
+			_, _ = h.Write([]byte(tc.show))
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(tc.seat))
+			if got, want := shardOf(tc.show, tc.seat, n), int(h.Sum32()%uint32(n)); got != want {
+				t.Fatalf("shardOf(%q,%q,%d) = %d, want %d", tc.show, tc.seat, n, got, want)
+			}
+		}
+	}
+	if a := testing.AllocsPerRun(100, func() { _ = shardOf("show-1", "A1", 4) }); a != 0 {
+		t.Fatalf("shardOf allocates %v times", a)
+	}
+}
+
+func TestPublishCountsDropsInTotalCounter(t *testing.T) {
+	p := NewPublisher(nil, PublisherConfig{Shards: 1, Queue: 1}) // never Run: the queue fills
+	before := DroppedTotal()
+	p.Publish("show-1", Changes(StateHeld, "A1", "A2", "A3")...)
+	if p.Dropped() != 2 || DroppedTotal()-before != 2 {
+		t.Fatalf("dropped %d (total delta %d), want 2", p.Dropped(), DroppedTotal()-before)
+	}
+	if v := expvar.Get("seat_feed_dropped_total"); v == nil || v.String() == "" {
+		t.Fatal("expvar seat_feed_dropped_total not published")
+	}
+}
+
+// The shutdown flush of queued changes is bounded by ONE deadline, however slow
+// Redis is: here every Redis call hangs until its own timeout.
+func TestPublisherShutdownFlushIsBounded(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() { // accept and never answer
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+		}
+	}()
+	rdb := redis.NewClient(&redis.Options{Addr: ln.Addr().String(), MaxRetries: -1, DialTimeout: 50 * time.Millisecond, ReadTimeout: 100 * time.Millisecond, WriteTimeout: 100 * time.Millisecond})
+	defer rdb.Close()
+	p := NewPublisher(rdb, PublisherConfig{Shards: 1, Queue: 100, Batch: 1, Timeout: 100 * time.Millisecond,
+		ShutdownFlush: 300 * time.Millisecond, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	for i := 0; i < 100; i++ {
+		p.Publish("show-1", Change{SeatID: "S" + strconv.Itoa(i), State: StateHeld})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { p.Run(ctx); close(done) }()
+	cancel()
+	start := time.Now()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return: the shutdown flush is unbounded")
+	}
+	// Unbounded this would take about 100 calls x 100ms = 10s.
+	if d := time.Since(start); d > 1500*time.Millisecond {
+		t.Fatalf("shutdown took %v with a 300ms flush budget", d)
+	}
+}
+
+func TestAuthorizedByHeader(t *testing.T) {
+	for h, want := range map[string]bool{"Bearer abc": true, "bearer abc": true, "Bearer ": false, "": false, "Basic abc": false} {
+		r := &http.Request{Header: http.Header{}}
+		if h != "" {
+			r.Header.Set("Authorization", h)
+		}
+		if authorizedByHeader(r) != want {
+			t.Fatalf("%q: want %v", h, want)
+		}
 	}
 }

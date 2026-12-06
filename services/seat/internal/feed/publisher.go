@@ -17,15 +17,17 @@
 // change it publishes an explicit resync message (state RESYNC) so clients
 // re-fetch instead of silently showing a stale seat.
 //
-// Known limit: a HELD seat whose hold simply times out in Redis (no code path
-// runs) produces no message. HELD messages and snapshot entries carry
-// expiresAt so clients can age them out locally.
+// Known limits: a HELD seat whose hold simply times out in Redis (no code path
+// runs) produces no message, and neither does a generation bump (Redis restart,
+// failover or restore invalidating every old hold): nothing is published for
+// either, so clients must refetch the snapshot periodically. HELD messages and
+// snapshot entries carry expiresAt so clients can age them out locally.
 package feed
 
 import (
 	"context"
 	_ "embed"
-	"hash/fnv"
+	"expvar"
 	"log/slog"
 	"strings"
 	"sync"
@@ -84,7 +86,10 @@ type PublisherConfig struct {
 	Queue   int           // per-shard queue length. Default 4096.
 	Batch   int           // changes per script call. Default 128.
 	Timeout time.Duration // per Redis call. Default 500ms.
-	Log     *slog.Logger
+	// ShutdownFlush bounds the best-effort flush of queued changes after Run's
+	// ctx is cancelled (all workers together). Default 2s.
+	ShutdownFlush time.Duration
+	Log           *slog.Logger
 }
 
 type item struct {
@@ -121,6 +126,9 @@ func NewPublisher(rdb *redis.Client, cfg PublisherConfig) *Publisher {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 500 * time.Millisecond
 	}
+	if cfg.ShutdownFlush <= 0 {
+		cfg.ShutdownFlush = 2 * time.Second
+	}
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
 	}
@@ -141,18 +149,48 @@ func (p *Publisher) Publish(showID string, changes ...Change) {
 		if c.SeatID == "" {
 			continue
 		}
-		h := fnv.New32a()
-		_, _ = h.Write([]byte(showID))
-		_, _ = h.Write([]byte{0})
-		_, _ = h.Write([]byte(c.SeatID))
 		select {
-		case p.shards[int(h.Sum32())%len(p.shards)] <- item{show: showID, ch: c}:
+		case p.shards[shardOf(showID, c.SeatID, len(p.shards))] <- item{show: showID, ch: c}:
 		default:
 			p.dropped.Add(1)
+			totalDropped.Add(1)
 			p.markResync(showID)
 		}
 	}
 }
+
+// FNV-1a 32-bit constants (hash/fnv), inlined so Publish allocates nothing.
+const (
+	fnvOffset32 = 2166136261
+	fnvPrime32  = 16777619
+)
+
+// shardOf is FNV-1a over showID, a zero byte and seatID, modulo n. The same
+// (show, seat) always maps to the same shard, which keeps per-seat order.
+func shardOf(showID, seatID string, n int) int {
+	h := uint32(fnvOffset32)
+	for i := 0; i < len(showID); i++ {
+		h = (h ^ uint32(showID[i])) * fnvPrime32
+	}
+	h *= fnvPrime32 // the zero separator byte: xor 0 is a no-op
+	for i := 0; i < len(seatID); i++ {
+		h = (h ^ uint32(seatID[i])) * fnvPrime32
+	}
+	return int(h % uint32(n))
+}
+
+// totalDropped counts changes dropped by every Publisher in the process; it is
+// exported as the expvar "seat_feed_dropped_total" (served by expvar.Handler
+// wherever a service chooses to mount it).
+var totalDropped atomic.Int64
+
+func init() {
+	expvar.Publish("seat_feed_dropped_total", expvar.Func(func() any { return totalDropped.Load() }))
+}
+
+// DroppedTotal is the process-wide number of feed changes dropped because a
+// publisher queue was full (every drop also triggers a client resync).
+func DroppedTotal() int64 { return totalDropped.Load() }
 
 // Resync asks every client of the show to re-fetch the snapshot (show
 // cancelled or changed, holds invalidated, Redis repaired).
@@ -184,16 +222,21 @@ func (p *Publisher) Run(ctx context.Context) {
 		return
 	}
 	var wg sync.WaitGroup
+	// One deadline for the whole shutdown flush, however many workers and
+	// batches are queued and however slow Redis is.
+	var flushBy atomic.Int64
+	stop := context.AfterFunc(ctx, func() { flushBy.Store(time.Now().Add(p.cfg.ShutdownFlush).UnixNano()) })
+	defer stop()
 	for _, ch := range p.shards {
 		wg.Add(1)
-		go func() { defer wg.Done(); p.worker(ctx, ch) }()
+		go func() { defer wg.Done(); p.worker(ctx, ch, &flushBy) }()
 	}
 	wg.Add(1)
 	go func() { defer wg.Done(); p.resyncLoop(ctx) }()
 	wg.Wait()
 }
 
-func (p *Publisher) worker(ctx context.Context, ch chan item) {
+func (p *Publisher) worker(ctx context.Context, ch chan item, flushBy *atomic.Int64) {
 	batch := make([]item, 0, p.cfg.Batch)
 	for {
 		select {
@@ -212,6 +255,14 @@ func (p *Publisher) worker(ctx context.Context, ch chan item) {
 					}
 				}
 				if len(batch) == 0 {
+					return
+				}
+				if by := flushBy.Load(); by != 0 && time.Now().UnixNano() > by {
+					// Out of shutdown time: the rest is lost; clients resync on reconnect anyway.
+					lost := int64(len(batch) + len(ch))
+					p.dropped.Add(lost)
+					totalDropped.Add(lost)
+					p.cfg.Log.Warn("seat feed queue not fully flushed at shutdown", "lost", lost)
 					return
 				}
 				p.flush(batch)

@@ -23,7 +23,10 @@ import (
 // over an access_token query parameter because URLs end up in proxy, gateway
 // and browser logs; the token in a header-borne subprotocol does not. This
 // service never logs headers (httpx logs only the route template). Non-browser
-// clients may use the Authorization header instead. A JWT is made of
+// clients may use the Authorization header instead and then need not offer any
+// subprotocol: the socket is accepted without one. A client that relies on the
+// bearer subprotocol MUST also offer seatflow.feed.v1, otherwise the upgrade is
+// closed with 1002. A JWT is made of
 // [A-Za-z0-9_-.] characters, all valid in a subprotocol token.
 const (
 	Subprotocol       = "seatflow.feed.v1"
@@ -46,6 +49,13 @@ func tokenFrom(r *http.Request) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// authorizedByHeader reports whether the request carries a bearer token in the
+// Authorization header (so it needs no subprotocol to carry one).
+func authorizedByHeader(r *http.Request) bool {
+	h := r.Header.Get("Authorization")
+	return len(h) > 7 && strings.EqualFold(h[:7], "Bearer ") && strings.TrimSpace(h[7:]) != ""
 }
 
 type connSink struct{ c *websocket.Conn }
@@ -126,7 +136,7 @@ func (h *Handlers) Feed(w http.ResponseWriter, r *http.Request) {
 		logx.FromContext(ctx).Info("seat feed: upgrade refused", "error", err.Error())
 		return
 	}
-	if conn.Subprotocol() != Subprotocol {
+	if conn.Subprotocol() != Subprotocol && !authorizedByHeader(r) {
 		_ = conn.Close(websocket.StatusProtocolError, "subprotocol "+Subprotocol+" is required")
 		return
 	}
