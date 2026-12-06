@@ -98,7 +98,11 @@ func (s *Service) syncConfirmedRedis(ctx context.Context, bookingID string) erro
 		}
 	}
 	if len(marks) == 0 {
-		return nil // released again meanwhile: nothing to mark
+		// Released again meanwhile: nothing to mark. But a marker written by an
+		// earlier attempt that raced the release (and whose own verify pass then
+		// failed too) may still sit in Redis: clear every marker of this booking
+		// for seats it no longer owns, compare-by-marker so a new owner is safe.
+		return s.clearDisownedMarkers(ctx, bookingID, owned)
 	}
 	hold, haveHold, err := s.reservationHold(ctx, bookingID)
 	if err != nil {
@@ -121,6 +125,46 @@ func (s *Service) syncConfirmedRedis(ctx context.Context, bookingID string) erro
 		c, cancel := context.WithTimeout(ctx, s.cfg.OpTimeout)
 		_ = s.dropStaleHold(c, hold) // best effort here: the redis_repair row is already kept on marker failure
 		cancel()
+	}
+	return nil
+}
+
+// clearDisownedMarkers clears, compare-by-marker, the Redis owner markers of
+// every seat that seat_hold_history shows this booking ever owned and that it
+// does not own now (owned lists what it still owns). Errors are returned so the
+// caller keeps its redis_repair row.
+func (s *Service) clearDisownedMarkers(ctx context.Context, bookingID string, owned []ownedSeat) error {
+	still := map[string]bool{}
+	for _, o := range owned {
+		still[o.showID+"|"+o.seatID] = true
+	}
+	rows, err := s.d.Pool.Query(ctx,
+		`SELECT DISTINCT show_id, seat_id FROM seat_hold_history WHERE booking_id = $1 ORDER BY show_id, seat_id`, bookingID)
+	if err != nil {
+		return fmt.Errorf("read seat history: %w", err)
+	}
+	byShow := map[string][]redisgate.OwnerMark{}
+	for rows.Next() {
+		var show, seat string
+		if err := rows.Scan(&show, &seat); err != nil {
+			rows.Close()
+			return err
+		}
+		if !still[show+"|"+seat] {
+			byShow[show] = append(byShow[show], redisgate.OwnerMark{SeatID: seat, BookingID: bookingID})
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for show, marks := range byShow {
+		c, cancel := context.WithTimeout(ctx, s.cfg.OpTimeout)
+		_, err := s.d.Gate.ClearOwnerMarks(c, show, marks)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("clear disowned markers: %w", err)
+		}
 	}
 	return nil
 }
