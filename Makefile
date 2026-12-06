@@ -4,9 +4,9 @@ SHELL := bash
 
 COMPOSE := docker compose -f deploy/compose/docker-compose.yml
 RACE ?= -race
-GO_MODULES := libs/events libs/platform services/seat services/waiting-room
+GO_MODULES := libs/events libs/platform services/seat services/waiting-room loadtest tools/reconcile
 
-.PHONY: help env up down reset ps logs smoke seed-dev-users test test-go test-int test-java lint schema-compat
+.PHONY: help env up down reset ps logs smoke seed-dev-users test test-go test-int test-java lint schema-compat loadtest reconcile
 
 help: ## list targets
 > @grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-18s %s\n", $$1, $$2}'
@@ -68,3 +68,11 @@ lint: env ## gofmt, go vet, shell syntax and compose validation
 
 schema-compat: ## fail on backward-incompatible event schema changes (BASE=origin/main)
 > bash tools/schema-compat.sh $(or $(BASE),origin/main)
+
+loadtest: ## k6 spike on the hot show (k6 runs outside Compose; needs the loadtest override up, a seeded show, see loadtest/README.md). SCRIPT=hot-show.js|waiting-room.js, VUS=, ...
+> @command -v k6 >/dev/null || { echo "k6 is not installed (see https://grafana.com/docs/k6/latest/set-up/install-k6/); it runs outside Compose" >&2; exit 1; }
+> @test -f loadtest/.generated/users.json || (cd loadtest && go run ./tokens)
+> cd loadtest && k6 run $(or $(SCRIPT),hot-show.js)
+
+reconcile: ## post-run check: loadtest/invariants.sql + Redis-vs-Postgres comparison; exit 1 on any discrepancy (SHOW=id[,id] limits the Redis comparison)
+> cd tools/reconcile && go run . $(if $(SHOW),-show $(SHOW),)

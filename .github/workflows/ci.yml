@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [libs/events, libs/platform, services/seat, services/waiting-room]
+        module: [libs/events, libs/platform, services/seat, services/waiting-room, loadtest, tools/reconcile]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
