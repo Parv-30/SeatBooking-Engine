@@ -11,6 +11,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
+
+	"seatflow/libs/platform/admission"
 )
 
 //go:embed scripts/idem_finish.lua
@@ -151,7 +153,7 @@ func NewRedisRevocations(rdb *redis.Client) *RedisRevocations { return &RedisRev
 
 // Revoked is one EXISTS on wr:{<showId>}:revoked:<jti>; absent means not revoked.
 func (r *RedisRevocations) Revoked(ctx context.Context, showID, jti string) (bool, error) {
-	n, err := r.rdb.Exists(ctx, "wr:{"+showID+"}:revoked:"+jti).Result()
+	n, err := r.rdb.Exists(ctx, admission.RevokedKey(showID, jti)).Result()
 	if err != nil {
 		return false, fmt.Errorf("revocation check: %w", err)
 	}

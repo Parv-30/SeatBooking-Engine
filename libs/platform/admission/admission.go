@@ -89,3 +89,9 @@ func Verify(pub ed25519.PublicKey, token string, now time.Time) (Claims, error) 
 	}
 	return c, nil
 }
+
+// RevokedKey is the Redis key the Waiting Room writes when it revokes the
+// lease with this jti and the Seat Service checks (one EXISTS). It is the
+// single definition shared by both services; the show id sits in the hash tag
+// so every Waiting Room key of a show lands in one cluster slot.
+func RevokedKey(showID, jti string) string { return "wr:{" + showID + "}:revoked:" + jti }

@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 
+	"seatflow/libs/platform/admission"
 	"seatflow/services/waiting-room/internal/queue"
 	"seatflow/services/waiting-room/internal/redistest"
 )
@@ -420,10 +421,10 @@ func TestRevokedLeaseRejectedByCheck(t *testing.T) {
 		t.Fatalf("%v %v", ok, err)
 	}
 	// exactly the key and check the Seat Service uses
-	if n := rdb.Exists(ctx, "wr:{"+show+"}:revoked:"+jti).Val(); n != 1 {
+	if n := rdb.Exists(ctx, admission.RevokedKey(show, jti)).Val(); n != 1 {
 		t.Fatal("seat revocation key missing")
 	}
-	if ttl := rdb.PTTL(ctx, "wr:{"+show+"}:revoked:"+jti).Val(); ttl < 10*time.Minute {
+	if ttl := rdb.PTTL(ctx, admission.RevokedKey(show, jti)).Val(); ttl < 10*time.Minute {
 		t.Fatalf("marker must outlive the lease, ttl %v", ttl)
 	}
 	if st, _ := q.Status(ctx, show, "a"); st.State != queue.StateNone {
@@ -482,5 +483,64 @@ func TestAllShowKeysShareOneHashSlot(t *testing.T) {
 		if len(k) < 4 || k[:3] != "wr:" || k[3:4] != "{" || k[4:4+len(show)] != show || k[4+len(show)] != '}' {
 			t.Errorf("key %q lacks the {show} hash tag", k)
 		}
+	}
+}
+
+func TestJoinRegistersShowAtomically(t *testing.T) {
+	q, rdb, show := setup(t, nil)
+	ctx := context.Background()
+	if _, err := q.Join(ctx, show, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if !rdb.SIsMember(ctx, queue.ActiveKey, show).Val() {
+		t.Fatal("join must register the show in the same script")
+	}
+}
+
+// Simulates the old crash window: the entry exists but the show is missing
+// from wr:active. A re-join and a heartbeat (/me) must both repair it.
+func TestOrphanedQueueEntryIsReRegistered(t *testing.T) {
+	q, rdb, show := setup(t, nil)
+	ctx := context.Background()
+	orphan := func() {
+		rdb.SRem(ctx, queue.ActiveKey, show)
+		if rdb.SIsMember(ctx, queue.ActiveKey, show).Val() {
+			t.Fatal("setup: still registered")
+		}
+	}
+	if _, err := q.Join(ctx, show, "a"); err != nil {
+		t.Fatal(err)
+	}
+	orphan()
+	if st, err := q.Status(ctx, show, "a"); err != nil || st.State != queue.StateQueued {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if !rdb.SIsMember(ctx, queue.ActiveKey, show).Val() {
+		t.Fatal("Status heartbeat did not re-register the show")
+	}
+	orphan()
+	if st, err := q.Join(ctx, show, "a"); err != nil || st.Added {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if !rdb.SIsMember(ctx, queue.ActiveKey, show).Val() {
+		t.Fatal("re-join of an existing entry did not re-register the show")
+	}
+}
+
+// Contract with the Seat Service: Revoke writes exactly the key that
+// admission.RevokedKey (the helper Seat's RedisRevocations.Revoked reads) names.
+func TestRevokeWritesTheKeySeatReads(t *testing.T) {
+	q, rdb, show := setup(t, nil)
+	ctx := context.Background()
+	_, _ = q.Join(ctx, show, "a")
+	jti := admit(t, q, show, "o", 1).Admitted[0].Lease.JTI
+	if _, err := q.Revoke(ctx, show, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if rdb.Exists(ctx, admission.RevokedKey(show, jti)).Val() != 1 {
+		t.Fatalf("Revoke did not write %s", admission.RevokedKey(show, jti))
+	}
+	if admission.RevokedKey(show, jti) != queue.RevokedKey(show, jti) {
+		t.Fatal("queue.RevokedKey diverged from the shared helper")
 	}
 }
