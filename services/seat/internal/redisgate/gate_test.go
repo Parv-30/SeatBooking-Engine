@@ -77,7 +77,7 @@ func TestHoldSuccess(t *testing.T) {
 		}
 	}
 	rec := e.rdb.HGetAll(ctx, fmt.Sprintf("holdrec:{%s}:h1", e.show)).Val()
-	if rec["userId"] != "u1" || rec["state"] != "HELD" || rec["generation"] != "41" || rec["seats"] != "A1,A2" || rec["renewals"] != "0" || rec["showVersion"] != "3" {
+	if rec["userId"] != "u1" || rec["state"] != "HELD" || rec["generation"] != "41" || rec["seats"] != "A1,A2" || rec["renewals"] != "0" || rec["showVersion"] != "3" || rec["counter"] != "1" {
 		t.Fatalf("record = %v", rec)
 	}
 	if ttl := e.rdb.PTTL(ctx, fmt.Sprintf("holdrec:{%s}:h1", e.show)).Val(); ttl <= 0 {
@@ -924,5 +924,32 @@ func TestInvalidateHoldsIsVersionSelective(t *testing.T) {
 	}
 	if _, err := e.rdb.Get(ctx, "ctr:{"+e.show+"}").Result(); err != nil {
 		t.Fatal("counter must survive")
+	}
+}
+
+func TestActiveHoldIsReadOnlyAndOwnerScoped(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	if _, ok, err := e.g.ActiveHold(ctx, e.show, "u1"); err != nil || ok {
+		t.Fatalf("no hold: ok=%v err=%v", ok, err)
+	}
+	r, _ := e.g.Hold(ctx, e.params("u1", "h1", "A1", "A2"))
+	if !r.OK {
+		t.Fatal(r)
+	}
+	before := redistest.KeysOf(t, e.rdb, e.show)
+	info, ok, err := e.g.ActiveHold(ctx, e.show, "u1")
+	if err != nil || !ok || info.HoldID != "h1" || info.State != "HELD" || info.Counter != r.Counter ||
+		info.Generation != 41 || info.ShowVersion != 3 || len(info.SeatIDs) != 2 || info.ExpiresAt.Before(time.Now()) {
+		t.Fatalf("info=%+v ok=%v err=%v", info, ok, err)
+	}
+	if _, ok, _ := e.g.ActiveHold(ctx, e.show, "u2"); ok {
+		t.Fatal("another user must not see u1's hold")
+	}
+	if after := redistest.KeysOf(t, e.rdb, e.show); len(after) != len(before) {
+		t.Fatalf("ActiveHold wrote keys: %v -> %v", before, after)
+	}
+	if _, _, err := e.g.ActiveHold(ctx, e.show, "bad{user"); !errors.Is(err, redisgate.ErrBadIdentifier) {
+		t.Fatalf("err=%v", err)
 	}
 }

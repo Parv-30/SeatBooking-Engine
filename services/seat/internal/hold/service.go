@@ -1,6 +1,16 @@
 // Package hold implements the hold / renew / release HTTP API of the Seat
 // Service (RFC 0001 sections 3 and 10).
 //
+// Idempotency semantics: a successful hold is stored under
+// idem:{<show>}:<hash(user)>:<key> with TTL = HoldTTL (the hold's original
+// life). Within that window the same user + key + body replays the original
+// 201; a different body is 422. The record is NOT extended by renew and NOT
+// deleted by release or expiry of a renewed hold, so a replay after release
+// returns the original (now dead) hold: clients must use a fresh key per
+// attempt. Failed attempts are never stored. If a hold was created but its
+// response was lost, a retry with the same seat set and showVersion recovers
+// that same hold (same holdId, expiresAt, fencing) instead of 409.
+//
 // Redis holds are an optimization, Postgres is the authority on seats
 // (CLAUDE.md invariant 1); nothing here writes seat_booking. This package fails
 // closed (invariant 5): when the generation manager is not ok, or Redis errors,
@@ -21,6 +31,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sync/singleflight"
 
 	"seatflow/libs/platform/admission"
 	"seatflow/libs/platform/logx"
@@ -33,6 +44,8 @@ type Gate interface {
 	Hold(ctx context.Context, p redisgate.HoldParams) (redisgate.Result, error)
 	Renew(ctx context.Context, showID, userID, holdID string, gen int64, ttl time.Duration) (redisgate.Result, error)
 	Release(ctx context.Context, showID, userID, holdID string, gen int64) (redisgate.Result, error)
+	// ActiveHold is a read-only lookup of the caller's own active hold.
+	ActiveHold(ctx context.Context, showID, userID string) (redisgate.HoldInfo, bool, error)
 }
 
 // Shows gives the current Postgres show_state and (re)loads the Redis layout.
@@ -139,6 +152,7 @@ type Service struct {
 	cfg  Config
 	d    Deps
 	sems *showSems
+	sf   singleflight.Group // coalesces concurrent show_state reads
 }
 
 // NewService builds a Service.
@@ -250,7 +264,7 @@ func (s *Service) Hold(ctx context.Context, req HoldRequest) (Reply, *Error) {
 	}
 	// Current show state from Postgres on every request: a committed version
 	// bump or status change is visible immediately (no cache).
-	st, err := s.d.Shows.State(ctx, req.ShowID)
+	st, err := s.showState(ctx, req.ShowID)
 	if errors.Is(err, layout.ErrNotFound) {
 		return Reply{}, errShowNotFound
 	}
@@ -303,15 +317,19 @@ func (s *Service) Hold(ctx context.Context, req HoldRequest) (Reply, *Error) {
 		}
 	}()
 
-	resp, e := s.doHold(ctx, req, gen, st.ShowVersion)
+	resp, expires, e := s.doHold(ctx, req, gen, st.ShowVersion)
 	if e != nil {
 		return Reply{}, e
 	}
 	body, _ := json.Marshal(resp)
+	ttl := min(s.cfg.HoldTTL, expires.Sub(s.d.Now()))
+	if ttl <= 0 {
+		ttl = time.Millisecond
+	}
 	// Detached so a client disconnect cannot lose the stored answer of a hold
 	// that already exists.
 	fctx, fcancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.OpTimeout)
-	ferr := s.d.Idem.Finish(fctx, ik, begin.Nonce, http.StatusCreated, body, s.cfg.HoldTTL)
+	ferr := s.d.Idem.Finish(fctx, ik, begin.Nonce, http.StatusCreated, body, ttl)
 	fcancel()
 	if ferr != nil {
 		// The hold exists; the client still gets its 201. A retry would see
@@ -332,7 +350,7 @@ func (s *Service) idemAbort(ctx context.Context, k IdemKey, nonce string) {
 	}
 }
 
-func (s *Service) doHold(ctx context.Context, req HoldRequest, gen, version int64) (HoldResponse, *Error) {
+func (s *Service) doHold(ctx context.Context, req HoldRequest, gen, version int64) (HoldResponse, time.Time, *Error) {
 	holdID := uuid.NewString()
 	now := s.d.Now()
 	p := redisgate.HoldParams{ShowID: req.ShowID, UserID: req.UserID, HoldID: holdID, SeatIDs: req.SeatIDs,
@@ -347,25 +365,91 @@ func (s *Service) doHold(ctx context.Context, req HoldRequest, gen, version int6
 		cancel()
 		if lerr != nil {
 			if errors.Is(lerr, layout.ErrNotFound) {
-				return HoldResponse{}, errShowNotFound
+				return HoldResponse{}, time.Time{}, errShowNotFound
 			}
 			logx.FromContext(ctx).Error("layout load failed", "error", lerr.Error())
-			return HoldResponse{}, errRedis
+			return HoldResponse{}, time.Time{}, errRedis
 		}
 		res, e = s.callHold(ctx, p)
 	}
+	// Orphaned-hold recovery: the Lua may have run while its response was lost
+	// (timeout, cancel, crash before the idempotency record). Both an ambiguous
+	// Redis error and ACTIVE_HOLD_EXISTS can mean "this caller's earlier attempt
+	// succeeded". Read the caller's own hold (read-only) and, if it is exactly
+	// this request, return it; never create a second hold.
+	if e == errRedis || (e == nil && !res.OK && res.Err == "ACTIVE_HOLD_EXISTS") {
+		if r, exp, ok := s.recoverHold(ctx, req, version); ok {
+			return r, exp, nil
+		}
+	}
 	if e != nil {
-		return HoldResponse{}, e
+		return HoldResponse{}, time.Time{}, e
 	}
 	if !res.OK {
-		return HoldResponse{}, mapHoldErr(res)
+		return HoldResponse{}, time.Time{}, mapHoldErr(res)
 	}
+	// Millisecond precision: identical to what Redis records, so a recovered
+	// hold reports the very same expiresAt.
+	exp := time.UnixMilli(now.UnixMilli()).Add(s.cfg.HoldTTL).UTC()
 	return HoldResponse{
 		HoldID:    holdID,
-		ExpiresAt: now.Add(s.cfg.HoldTTL).UTC().Format(time.RFC3339Nano),
+		ExpiresAt: exp.Format(time.RFC3339Nano),
 		SeatIDs:   req.SeatIDs,
 		Fencing:   Fencing{Generation: gen, Counter: res.Counter},
-	}, nil
+	}, exp, nil
+}
+
+func (s *Service) recoverHold(ctx context.Context, req HoldRequest, version int64) (HoldResponse, time.Time, bool) {
+	c, cancel := context.WithTimeout(ctx, s.cfg.OpTimeout)
+	defer cancel()
+	info, ok, err := s.d.Gate.ActiveHold(c, req.ShowID, req.UserID)
+	if err != nil || !ok || info.State != "HELD" || info.ShowVersion != version ||
+		!info.ExpiresAt.After(s.d.Now()) || !sameSet(info.SeatIDs, req.SeatIDs) {
+		return HoldResponse{}, time.Time{}, false
+	}
+	logx.FromContext(ctx).Info("recovered orphaned hold", "showId", req.ShowID, "holdId", info.HoldID)
+	return HoldResponse{
+		HoldID:    info.HoldID,
+		ExpiresAt: info.ExpiresAt.Format(time.RFC3339Nano),
+		SeatIDs:   info.SeatIDs,
+		Fencing:   Fencing{Generation: info.Generation, Counter: info.Counter},
+	}, info.ExpiresAt, true
+}
+
+func sameSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	m := make(map[string]struct{}, len(a))
+	for _, x := range a {
+		m[x] = struct{}{}
+	}
+	for _, x := range b {
+		if _, ok := m[x]; !ok {
+			return false
+		}
+	}
+	return len(m) == len(b)
+}
+
+// showState reads show_state with a timeout, coalescing concurrent lookups of
+// the same show into one query (a spike sends thousands of holds at one row).
+// There is no cache: a lookup that starts after a committed change sees it.
+func (s *Service) showState(ctx context.Context, showID string) (layout.ShowState, error) {
+	ch := s.sf.DoChan(showID, func() (any, error) {
+		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.OpTimeout)
+		defer cancel()
+		return s.d.Shows.State(c, showID)
+	})
+	select {
+	case r := <-ch:
+		if r.Err != nil {
+			return layout.ShowState{}, r.Err
+		}
+		return r.Val.(layout.ShowState), nil
+	case <-ctx.Done():
+		return layout.ShowState{}, ctx.Err()
+	}
 }
 
 func (s *Service) callHold(ctx context.Context, p redisgate.HoldParams) (redisgate.Result, *Error) {
@@ -480,7 +564,7 @@ func (s *Service) ownerOp(ctx context.Context, userID, showID, holdID string,
 	}
 	// Existence check bounds the per-show semaphore map to real shows. The
 	// status is irrelevant: users may always release or renew-fail on any show.
-	if _, err := s.d.Shows.State(ctx, showID); err != nil {
+	if _, err := s.showState(ctx, showID); err != nil {
 		if errors.Is(err, layout.ErrNotFound) {
 			return errShowNotFound
 		}

@@ -32,7 +32,7 @@ for i = 1, n do redis.call('SET', KEYS[5 + i], val, 'PX', ttl) end
 local ctr = redis.call('INCR', KEYS[3])
 redis.call('HSET', KEYS[5], 'userId', ARGV[2], 'showVersion', ARGV[7], 'seats', table.concat(ARGV, ',', 8),
   'createdAt', ARGV[5], 'expiresAt', tostring(tonumber(ARGV[5]) + ttl), 'generation', ARGV[1],
-  'state', 'HELD', 'renewals', '0')
+  'state', 'HELD', 'renewals', '0', 'counter', tostring(ctr))
 redis.call('PEXPIRE', KEYS[5], ttl)
 redis.call('SET', KEYS[4], ARGV[3], 'PX', ttl)
 return cjson.encode({ok = true, counter = ctr})

@@ -2,7 +2,9 @@ package hold
 
 import (
 	"context"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -65,7 +67,7 @@ type idemRec struct {
 }
 
 // RedisIdem is the Redis-backed IdemStore. Record: key
-// idem:{<show>}:<user>:<key> = {bodyHash, status, response}; a placeholder
+// idem:{<show>}:<hash(user)>:<key> = {bodyHash, status, response}; a placeholder
 // (status 0, with a nonce) is written with SET NX before the hold is made and
 // replaced by the final record, so two concurrent identical requests cannot both
 // create holds. Only successful (201) answers are kept: a failed attempt aborts
@@ -75,7 +77,15 @@ type RedisIdem struct{ rdb *redis.Client }
 // NewRedisIdem returns the Redis-backed store.
 func NewRedisIdem(rdb *redis.Client) *RedisIdem { return &RedisIdem{rdb: rdb} }
 
-func idemKey(k IdemKey) string { return "idem:{" + k.ShowID + "}:" + k.UserID + ":" + k.Key }
+// IdemRedisKey is the Redis key of an idempotency record. The user is hashed
+// (fixed width) so no user/key pair can collide through ':' ambiguity; the
+// show stays in the {hash tag}.
+func IdemRedisKey(k IdemKey) string {
+	h := sha256.Sum256([]byte(k.UserID))
+	return "idem:{" + k.ShowID + "}:" + hex.EncodeToString(h[:16]) + ":" + k.Key
+}
+
+func idemKey(k IdemKey) string { return IdemRedisKey(k) }
 
 // Begin implements IdemStore.
 func (r *RedisIdem) Begin(ctx context.Context, k IdemKey, bodyHash string) (IdemBegin, error) {

@@ -6,11 +6,12 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.7.2
 	github.com/redis/go-redis/v9 v9.7.0
+	golang.org/x/sync v0.10.0
 	seatflow/libs/events v0.0.0
 	seatflow/libs/platform v0.0.0
 )
 
-require github.com/golang-jwt/jwt/v5 v5.4.0 // indirect
+require github.com/golang-jwt/jwt/v5 v5.4.0
 
 require (
 	github.com/cespare/xxhash/v2 v2.2.0 // indirect
@@ -20,7 +21,6 @@ require (
 	github.com/jackc/puddle/v2 v2.2.2 // indirect
 	github.com/santhosh-tekuri/jsonschema/v5 v5.3.1 // indirect
 	golang.org/x/crypto v0.31.0 // indirect
-	golang.org/x/sync v0.10.0 // indirect
 	golang.org/x/text v0.21.0 // indirect
 )
 
