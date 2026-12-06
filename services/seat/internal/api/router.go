@@ -39,6 +39,7 @@ func New(d Deps) http.Handler {
 		service := d.Auth.Middleware("service")
 		mux.Handle("POST /internal/v1/reservations", service(http.HandlerFunc(d.Reserve.Reserve)))
 		mux.Handle("POST /internal/v1/reservations/{bookingId}/confirm", service(http.HandlerFunc(d.Reserve.Confirm)))
+		mux.Handle("DELETE /internal/v1/reservations/{bookingId}", service(http.HandlerFunc(d.Reserve.Release)))
 	}
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
