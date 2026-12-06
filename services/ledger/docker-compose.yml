@@ -1,0 +1,107 @@
+# The payment provider: ledger-service, gateway-simulator, their databases and the simulator's
+# broker. Credentials come from .env (`make env` copies .env.example). Every port is bound to
+# 127.0.0.1; the host side of each can be overridden.
+services:
+  ledger-postgres:
+    image: postgres:16.4
+    environment:
+      POSTGRES_DB: ledger_db
+      POSTGRES_USER: ledger
+      POSTGRES_PASSWORD: ${LEDGER_DB_PASSWORD:?}
+    volumes:
+      - ledger-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ledger -d ledger_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    ports:
+      # Debug only. 5433 so it does not clash with a locally installed PostgreSQL on 5432.
+      - "127.0.0.1:${LEDGER_DB_HOST_PORT:-5433}:5432"
+
+  gateway-sim-db:
+    image: postgres:16.4
+    environment:
+      POSTGRES_DB: gateway_sim_db
+      POSTGRES_USER: gatewaysim
+      POSTGRES_PASSWORD: ${GATEWAY_SIM_DB_PASSWORD:?}
+    volumes:
+      - gateway-sim-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gatewaysim -d gateway_sim_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?}
+    ports:
+      - "127.0.0.1:${RABBITMQ_HOST_PORT:-5672}:5672"
+      - "127.0.0.1:${RABBITMQ_UI_HOST_PORT:-15672}:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  ledger-service:
+    build:
+      context: .
+      dockerfile: ledger-service/Dockerfile
+    environment:
+      DB_HOST: ledger-postgres
+      DB_PORT: "5432"
+      DB_NAME: ledger_db
+      DB_USER: ledger
+      DB_PASSWORD: ${LEDGER_DB_PASSWORD:?}
+      SERVER_PORT: "8090"
+      # The Holds, FX and Transaction Processor services are not part of this fork.
+      HOLDS_ENABLED: "false"
+      FX_ENABLED: "false"
+      FX_TRANSFER_SWEEP_ENABLED: "false"
+      LEDGER_OUTBOX_ENABLED: "false"
+    ports:
+      - "127.0.0.1:${LEDGER_HOST_PORT:-8090}:8090"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8090/actuator/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    depends_on:
+      ledger-postgres:
+        condition: service_healthy
+
+  gateway-simulator:
+    build:
+      context: .
+      dockerfile: gateway-simulator/Dockerfile
+    environment:
+      DB_HOST: gateway-sim-db
+      DB_PORT: "5432"
+      DB_NAME: gateway_sim_db
+      DB_USER: gatewaysim
+      DB_PASSWORD: ${GATEWAY_SIM_DB_PASSWORD:?}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: ${RABBITMQ_USER:?}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?}
+      LEDGER_SERVICE_URL: http://ledger-service:8090
+    ports:
+      - "127.0.0.1:${GATEWAY_SIM_HOST_PORT:-8084}:8084"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8084/actuator/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    depends_on:
+      gateway-sim-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+volumes:
+  ledger-pgdata:
+  gateway-sim-pgdata:

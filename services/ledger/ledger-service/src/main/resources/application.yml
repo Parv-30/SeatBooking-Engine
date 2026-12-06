@@ -1,0 +1,67 @@
+server:
+  port: ${SERVER_PORT:8090}
+
+spring:
+  application:
+    name: ledger-service
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:ledger_db}
+    username: ${DB_USER:ledger}
+    password: ${DB_PASSWORD}
+  flyway:
+    enabled: true
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  task:
+    scheduling:
+      # The reconciliation job and the FX transfer recovery sweep are both @Scheduled; with
+      # Spring's default single scheduler thread a slow/hung run of one starved the other.
+      pool:
+        size: 4
+
+processor:
+  base-url: ${PROCESSOR_BASE_URL:http://localhost:8081}
+  connect-timeout-ms: ${PROCESSOR_CONNECT_TIMEOUT_MS:2000}
+  read-timeout-ms: ${PROCESSOR_READ_TIMEOUT_MS:10000}
+fx:
+  enabled: ${FX_ENABLED:true}
+  base-url: ${FX_SERVICE_URL:http://localhost:8083}
+  clearing-accounts:
+    USD: ${FX_CLEARING_ACCOUNT_USD:fx-clearing-USD}
+    EUR: ${FX_CLEARING_ACCOUNT_EUR:fx-clearing-EUR}
+    GBP: ${FX_CLEARING_ACCOUNT_GBP:fx-clearing-GBP}
+  transfer-sweep:
+    enabled: ${FX_TRANSFER_SWEEP_ENABLED:true}
+    interval-ms: ${FX_TRANSFER_SWEEP_INTERVAL_MS:15000}
+    stuck-threshold-ms: ${FX_TRANSFER_STUCK_THRESHOLD_MS:30000}
+reconciliation:
+  interval-ms: ${RECONCILIATION_INTERVAL_MS:300000}
+holds:
+  enabled: ${HOLDS_ENABLED:true}
+  base-url: ${HOLDS_SERVICE_URL:http://localhost:8082}
+  held-balance-timeout-ms: ${HOLDS_HELD_BALANCE_TIMEOUT_MS:2000}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: prometheus,health
+  metrics:
+    tags:
+      application: ${spring.application.name}
+
+ledger:
+  outbox:
+    # false: postings write no outbox row and reconciliation skips the outbox checks.
+    enabled: ${LEDGER_OUTBOX_ENABLED:true}
+  security:
+    # Caller identity: the API gateway forwards the user's Keycloak access token as
+    # "Authorization: Bearer <jwt>". Keys are fetched lazily on the first token seen, so the
+    # service starts without Keycloak. Requests with NO Authorization header are trusted
+    # internal (service-to-service) calls -- see com.ledger.ledgerservice.security.CallerContext.
+    jwk-set-uri: ${KEYCLOAK_JWK_SET_URI:http://localhost:8180/realms/ledger/protocol/openid-connect/certs}
+    issuer-uri: ${KEYCLOAK_ISSUER_URI:http://localhost:8180/realms/ledger}
+  onboarding:
+    welcome-deposit-minor: ${WELCOME_DEPOSIT_MINOR:100000}

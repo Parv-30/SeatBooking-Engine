@@ -1,0 +1,9 @@
+spring:
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+fx:
+  transfer-sweep:
+    # Keep the FX recovery sweep timer from firing during unrelated integration tests.
+    enabled: false
