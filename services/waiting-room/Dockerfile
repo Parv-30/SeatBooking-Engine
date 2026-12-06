@@ -2,8 +2,8 @@
 # Build context: the repository root (go.mod replace directives point into libs/).
 #   docker build -f services/waiting-room/Dockerfile .
 # Go version policy: go.mod states Go 1.25.0 (required by the patched dependencies); the
-# release images and CI use the latest 1.25.x patch so the stdlib carries current fixes.
-ARG GO_IMAGE=golang:1.25-bookworm@sha256:3b4a11519ad929d1e1d261a12cff056f0c85b735253d7d861346b9c6f8b36437
+# release images and CI use the latest 1.26.x patch (>= 1.26.10; stdlib CVE fixes are not in 1.25.x) so the stdlib carries current fixes.
+ARG GO_IMAGE=golang:1.26-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52
 ARG RUN_IMAGE=gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 
 FROM ${GO_IMAGE} AS build
