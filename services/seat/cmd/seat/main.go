@@ -27,7 +27,9 @@ import (
 	"seatflow/services/seat/internal/generation"
 	"seatflow/services/seat/internal/hold"
 	"seatflow/services/seat/internal/layout"
+	"seatflow/services/seat/internal/outbox"
 	"seatflow/services/seat/internal/redisgate"
+	"seatflow/services/seat/internal/reserve"
 )
 
 func main() {
@@ -84,6 +86,11 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	wg.Add(1)
 	go func() { defer wg.Done(); gen.Run(ctx) }()
 
+	recovery := reserve.NewRecovery(pool, gate, gen, log)
+	reserveSvc := reserve.NewService(reserve.Config{HardCap: cfg.ReserveHardCap, ReservingTTL: cfg.ReservingTTL}, reserve.Deps{
+		Pool: pool, Gate: gate, Gen: gen, Outbox: outbox.New(), Rebuilder: recovery, Log: log,
+	})
+
 	svc := hold.NewService(hold.Config{
 		MaxSeats: cfg.MaxSeats, HoldTTL: cfg.HoldTTL, ConcurrencyPerShow: cfg.HoldConcurrencyPerShow,
 		AdmissionKey: ed25519.PublicKey(pubRaw),
@@ -93,11 +100,12 @@ func serve(log *slog.Logger, cfg config.Config) error {
 		Gen:         gen,
 		Revocations: hold.NewRedisRevocations(rdb),
 		Idem:        hold.NewRedisIdem(rdb),
-		Events:      hold.NopEvents{}, // outbox-backed writer arrives with Task 8/10
+		Events:      hold.NopEvents{}, // hold events: outbox-backed writer + relay arrive with Task 10
+		Recovery:    recovery,
 		Log:         log,
 	})
 	handler := api.New(api.Deps{
-		Log: log, Auth: verifier, Hold: hold.NewHandlers(svc, nil),
+		Log: log, Auth: verifier, Hold: hold.NewHandlers(svc, nil), Reserve: reserve.NewHandlers(reserveSvc),
 		Checks: map[string]api.Check{
 			"postgres": func(c context.Context) error { return pool.Ping(c) },
 			"redis":    func(c context.Context) error { return rdb.Ping(c).Err() },

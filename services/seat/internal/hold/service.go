@@ -59,6 +59,12 @@ type Generation interface {
 	Current() (int64, bool)
 }
 
+// Recovery rebuilds a show's Redis seat keys from Postgres (once per show per
+// generation) so a Redis that lost data cannot hand out seats Postgres owns.
+type Recovery interface {
+	EnsureRebuilt(ctx context.Context, showID string) error
+}
+
 // Revocations answers whether an admission token (by jti) was revoked.
 type Revocations interface {
 	Revoked(ctx context.Context, showID, jti string) (bool, error)
@@ -81,8 +87,11 @@ type Deps struct {
 	Revocations Revocations
 	Idem        IdemStore
 	Events      Events
-	Log         *slog.Logger
-	Now         func() time.Time
+	// Recovery is optional (nil skips it): the lazy rebuild runs before the first
+	// hold of a show under a new generation.
+	Recovery Recovery
+	Log      *slog.Logger
+	Now      func() time.Time
 }
 
 // Error is an API error: status, machine code and optional extras.
@@ -351,6 +360,15 @@ func (s *Service) idemAbort(ctx context.Context, k IdemKey, nonce string) {
 }
 
 func (s *Service) doHold(ctx context.Context, req HoldRequest, gen, version int64) (HoldResponse, time.Time, *Error) {
+	if s.d.Recovery != nil {
+		rctx, rcancel := context.WithTimeout(ctx, 3*s.cfg.OpTimeout)
+		rerr := s.d.Recovery.EnsureRebuilt(rctx, req.ShowID)
+		rcancel()
+		if rerr != nil {
+			logx.FromContext(ctx).Error("redis rebuild failed; holds fail closed", "error", rerr.Error())
+			return HoldResponse{}, time.Time{}, errRedis
+		}
+	}
 	holdID := uuid.NewString()
 	now := s.d.Now()
 	p := redisgate.HoldParams{ShowID: req.ShowID, UserID: req.UserID, HoldID: holdID, SeatIDs: req.SeatIDs,
