@@ -50,6 +50,7 @@ import (
 
 	"seatflow/libs/platform/envx"
 	"seatflow/libs/platform/logx"
+	"seatflow/services/seat/internal/feed"
 	"seatflow/services/seat/internal/outbox"
 	"seatflow/services/seat/internal/redisgate"
 )
@@ -72,6 +73,19 @@ type Gate interface {
 	ClearOwnerMarks(ctx context.Context, showID string, marks []redisgate.OwnerMark) (int, error)
 	Release(ctx context.Context, showID, userID, holdID string, gen int64) (redisgate.Result, error)
 }
+
+// Feed receives seat state changes for the live seat feed. Both methods are
+// non-blocking and never fail: the feed is a display aid and no reservation
+// decision ever reads it. Always called AFTER Postgres decided.
+type Feed interface {
+	Publish(showID string, changes ...feed.Change)
+	Resync(showID string)
+}
+
+type nopFeed struct{}
+
+func (nopFeed) Publish(string, ...feed.Change) {}
+func (nopFeed) Resync(string)                  {}
 
 // Generation is the fencing generation manager.
 type Generation interface {
@@ -105,6 +119,7 @@ type Deps struct {
 	Gen       Generation
 	Outbox    *outbox.Writer
 	Rebuilder Rebuilder // optional
+	Feed      Feed      // optional: nil disables live feed publishing
 	Log       *slog.Logger
 }
 
@@ -132,6 +147,9 @@ func NewService(cfg Config, d Deps) (*Service, error) {
 	}
 	if d.Log == nil {
 		d.Log = slog.Default()
+	}
+	if d.Feed == nil {
+		d.Feed = nopFeed{}
 	}
 	return &Service{cfg: cfg, d: d}, nil
 }
@@ -308,6 +326,9 @@ func (s *Service) Reserve(ctx context.Context, req Request) (Result, error) {
 	if err != nil {
 		if !unknownCommit {
 			s.abort(ctx, req, gen)
+			// The aborted hold's seats are free in Redis again, except any that
+			// Postgres says another booking owns: let clients re-read.
+			s.d.Feed.Resync(req.ShowID)
 		}
 		// unknownCommit: the commit may have succeeded. Do NOT abort: the retry
 		// finds the rows (idempotent) and repairs Redis, else the TTL frees the keys.
@@ -616,6 +637,11 @@ func (s *Service) finishRedis(ctx context.Context, req Request, res Result, gen 
 	if remaining <= 0 {
 		return // already past its deadline: the expiry sweeper owns it
 	}
+	ids := make([]string, len(res.Seats))
+	for i, st := range res.Seats {
+		ids[i] = st.SeatID
+	}
+	s.d.Feed.Publish(req.ShowID, feed.Changes(feed.StateReserved, ids...)...)
 	log := logx.FromContext(ctx)
 	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.OpTimeout)
 	defer cancel()

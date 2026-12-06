@@ -9,6 +9,7 @@ import (
 
 	"seatflow/libs/platform/authn"
 	"seatflow/libs/platform/httpx"
+	"seatflow/services/seat/internal/feed"
 	"seatflow/services/seat/internal/hold"
 	"seatflow/services/seat/internal/reserve"
 )
@@ -22,6 +23,7 @@ type Deps struct {
 	Auth    *authn.Verifier
 	Hold    *hold.Handlers
 	Reserve *reserve.Handlers // optional: nil leaves the internal API unmounted
+	Feed    *feed.Handlers    // optional: nil leaves the live seat map unmounted
 	Checks  map[string]Check  // readiness checks, e.g. postgres, redis, generation
 }
 
@@ -33,6 +35,14 @@ func New(d Deps) http.Handler {
 	mux.Handle("POST /v1/shows/{showId}/holds", customer(http.HandlerFunc(d.Hold.Hold)))
 	mux.Handle("POST /v1/shows/{showId}/holds/{holdId}/renew", customer(http.HandlerFunc(d.Hold.Renew)))
 	mux.Handle("DELETE /v1/shows/{showId}/holds/{holdId}", customer(http.HandlerFunc(d.Hold.Release)))
+
+	if d.Feed != nil {
+		// The snapshot goes through the middleware; the WebSocket validates the
+		// JWT itself before upgrading because browsers cannot send an
+		// Authorization header on a WebSocket (see feed.Subprotocol).
+		mux.Handle("GET /v1/shows/{showId}/seats", customer(http.HandlerFunc(d.Feed.Snapshot)))
+		mux.HandleFunc("GET /v1/shows/{showId}/feed", d.Feed.Feed)
+	}
 
 	if d.Reserve != nil {
 		// Service-to-service API (Booking): role service, re-checked in the handler.

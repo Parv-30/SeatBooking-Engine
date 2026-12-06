@@ -10,6 +10,7 @@ import (
 
 	"seatflow/libs/platform/envx"
 	"seatflow/libs/platform/logx"
+	"seatflow/services/seat/internal/feed"
 )
 
 // SweeperConfig tunes the Sweeper.
@@ -254,6 +255,7 @@ func (w *Sweeper) expireBooking(ctx context.Context, bookingID string) (int, err
 	if err := tx.Commit(tctx); err != nil {
 		return 0, err
 	}
+	s.d.Feed.Publish(showID, feed.Changes(feed.StateAvailable, ids...)...)
 	s.cleanupAfterCommit(ctx, job)
 	return len(seats), nil
 }

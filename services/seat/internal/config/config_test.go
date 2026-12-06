@@ -31,6 +31,21 @@ func TestLoadFrom(t *testing.T) {
 				t.Fatalf("brokers: %v", c.KafkaBrokers)
 			}
 		}},
+		{"feed defaults", func(map[string]string) {}, "", func(t *testing.T, c Config) {
+			if c.FeedMaxSockets != 20000 || c.FeedMaxSocketsPerUser != 5 || len(c.FeedAllowedOrigins) != 0 {
+				t.Fatalf("%+v", c)
+			}
+		}},
+		{"feed overrides", func(m map[string]string) {
+			m["FEED_MAX_SOCKETS"] = "10"
+			m["FEED_MAX_SOCKETS_PER_USER"] = "2"
+			m["FEED_ALLOWED_ORIGINS"] = "app.example.com, *.example.org,"
+		}, "", func(t *testing.T, c Config) {
+			if c.FeedMaxSockets != 10 || c.FeedMaxSocketsPerUser != 2 || len(c.FeedAllowedOrigins) != 2 || c.FeedAllowedOrigins[1] != "*.example.org" {
+				t.Fatalf("%+v", c)
+			}
+		}},
+		{"bad feed limit", func(m map[string]string) { m["FEED_MAX_SOCKETS_PER_USER"] = "0" }, "FEED_MAX_SOCKETS_PER_USER", nil},
 		{"sweep interval default", func(map[string]string) {}, "", func(t *testing.T, c Config) {
 			if c.SweepInterval != 5*time.Second {
 				t.Fatalf("%+v", c)

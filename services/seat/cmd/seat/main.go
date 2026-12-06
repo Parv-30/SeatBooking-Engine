@@ -25,6 +25,7 @@ import (
 	"seatflow/services/seat/internal/api"
 	"seatflow/services/seat/internal/config"
 	"seatflow/services/seat/internal/db"
+	"seatflow/services/seat/internal/feed"
 	"seatflow/services/seat/internal/generation"
 	"seatflow/services/seat/internal/hold"
 	"seatflow/services/seat/internal/inbox"
@@ -105,6 +106,18 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	defer func() { stop(); wstop(); wg.Wait() }()
 
 	gate := redisgate.New(rdb)
+
+	// Live seat feed: display only, never read by a hold or reserve decision.
+	// The publisher is fed best effort by the hold/reserve code paths; the hub
+	// subscribes to Redis pub/sub and fans messages out to this replica's sockets.
+	// Both are stopped by wctx so that requests drained by srv.Shutdown can
+	// still enqueue (and be flushed).
+	feedPub := feed.NewPublisher(rdb, feed.PublisherConfig{Log: log})
+	wg.Add(1)
+	go func() { defer wg.Done(); feedPub.Run(wctx) }()
+	hub := feed.NewHub(rdb, feed.HubConfig{MaxSockets: cfg.FeedMaxSockets, MaxPerUser: cfg.FeedMaxSocketsPerUser, Log: log})
+	wg.Add(1)
+	go func() { defer wg.Done(); hub.Run(wctx) }()
 	gen := generation.New(pool, rdb, log, generation.Config{})
 	wg.Add(1)
 	go func() { defer wg.Done(); gen.Run(ctx) }()
@@ -112,7 +125,7 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	recovery := reserve.NewRecovery(pool, gate, gen, log)
 	recovery.HardCap = cfg.ReserveHardCap // payment-unknown reservations keep their Redis marker that long
 	reserveSvc, err := reserve.NewService(reserve.Config{HardCap: cfg.ReserveHardCap, ReservingTTL: cfg.ReservingTTL}, reserve.Deps{
-		Pool: pool, Gate: gate, Gen: gen, Outbox: outbox.New(), Rebuilder: recovery, Log: log,
+		Pool: pool, Gate: gate, Gen: gen, Outbox: outbox.New(), Rebuilder: recovery, Feed: feedPub, Log: log,
 	})
 	if err != nil {
 		return err
@@ -128,7 +141,7 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	wg.Add(1)
 	go func() { defer wg.Done(); relay.Run(ctx) }()
 
-	catalogC := inbox.NewCatalogConsumer(pool, layout.New(pool), gate, func(msg string, kv ...any) { log.Info(msg, kv...) })
+	catalogC := inbox.NewCatalogConsumer(pool, layout.New(pool), gate, func(msg string, kv ...any) { log.Info(msg, kv...) }).WithFeed(feedPub)
 	bookingC := inbox.NewBookingConsumer(pool, reserveSvc)
 	for _, c := range []struct {
 		group, topic string
@@ -163,11 +176,20 @@ func serve(log *slog.Logger, cfg config.Config) error {
 		Revocations: hold.NewRedisRevocations(rdb),
 		Idem:        hold.NewRedisIdem(rdb),
 		Events:      holdEvents,
+		Feed:        feedPub,
 		Recovery:    recovery,
 		Log:         log,
 	})
+	layouts := layout.New(pool)
 	handler := api.New(api.Deps{
 		Log: log, Auth: verifier, Hold: hold.NewHandlers(svc, nil), Reserve: reserve.NewHandlers(reserveSvc),
+		Feed: &feed.Handlers{
+			Snap:           &feed.Snapshotter{Shows: layouts, Keys: gate, RDB: rdb, Pool: pool},
+			Hub:            hub,
+			Shows:          layouts,
+			Verifier:       verifier,
+			OriginPatterns: cfg.FeedAllowedOrigins,
+		},
 		Checks: map[string]api.Check{
 			"postgres": func(c context.Context) error { return pool.Ping(c) },
 			"redis":    func(c context.Context) error { return rdb.Ping(c).Err() },
@@ -192,6 +214,7 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	case err := <-errc:
 		stop()
 		wstop()
+		hub.Shutdown(context.Background())
 		wg.Wait()
 		return err
 	case <-ctx.Done():
@@ -199,6 +222,8 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	log.Info("shutting down")
 	sctx, scancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer scancel()
+	// Hijacked WebSockets are invisible to srv.Shutdown: close them first (1001).
+	hub.Shutdown(sctx)
 	shutErr := srv.Shutdown(sctx) // drains in-flight requests
 	stop()                        // then stops the generation manager, sweeper, relay, consumers
 	wstop()                       // and finally the hold-event writer, which flushes its queue
