@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>com.ledger</groupId>
+    <artifactId>ledger-platform</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+    <packaging>pom</packaging>
+
+    <modules>
+        <module>ledger-service</module>
+        <module>gateway-simulator</module>
+    </modules>
+
+    <properties>
+        <java.version>21</java.version>
+        <maven.compiler.source>21</maven.compiler.source>
+        <maven.compiler.target>21</maven.compiler.target>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <spring-boot.version>3.3.4</spring-boot.version>
+        <testcontainers.version>2.0.5</testcontainers.version>
+    </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <!-- Must be imported BEFORE spring-boot-dependencies: the first BOM import wins in
+                 Maven, and Boot 3.3.x pins Testcontainers 1.19.8, which cannot talk to Docker
+                 Engine 29+ (it sends a Docker API version the daemon rejects with HTTP 400). -->
+            <dependency>
+                <groupId>org.testcontainers</groupId>
+                <artifactId>testcontainers-bom</artifactId>
+                <version>${testcontainers.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-dependencies</artifactId>
+                <version>${spring-boot.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <!--
+        This reactor imports spring-boot-dependencies as a BOM (for dependency versions) but
+        does NOT inherit from spring-boot-starter-parent as its Maven <parent>, because both
+        modules already have this reactor pom as their <parent> for shared groupId/version.
+        spring-boot-starter-parent is normally what supplies pluginManagement binding
+        spring-boot-maven-plugin's "repackage" goal to the package phase with a resolved
+        version. Without that, spring-boot-maven-plugin declared bare (no version, no
+        executions) in each module's pom resolves via Maven's super-POM default plugin
+        version resolution but never actually runs repackage, silently producing a plain
+        (non-executable, "no main manifest attribute") jar instead of the Spring Boot fat
+        jar. Confirmed by reproduction: ledger-service's Docker image failed to start with
+        exactly that error. This pluginManagement block restores the correct binding for
+        every module in the reactor.
+    -->
+    <build>
+        <pluginManagement>
+            <plugins>
+                <plugin>
+                    <groupId>org.springframework.boot</groupId>
+                    <artifactId>spring-boot-maven-plugin</artifactId>
+                    <version>${spring-boot.version}</version>
+                    <executions>
+                        <execution>
+                            <goals>
+                                <goal>repackage</goal>
+                            </goals>
+                        </execution>
+                    </executions>
+                </plugin>
+            </plugins>
+        </pluginManagement>
+    </build>
+</project>
