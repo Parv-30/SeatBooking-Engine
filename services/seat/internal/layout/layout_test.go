@@ -179,3 +179,20 @@ func TestEnsureLoadedIdempotentAndRestores(t *testing.T) {
 		t.Fatalf("unknown show: %v", err)
 	}
 }
+
+func TestStateIsLightViewOfShowState(t *testing.T) {
+	pool := dbtest.Pool(t)
+	st := layout.New(pool)
+	ctx := context.Background()
+	if _, err := st.State(ctx, "s-state"); !errors.Is(err, layout.ErrNotFound) {
+		t.Fatalf("want ErrNotFound, got %v", err)
+	}
+	snap := layout.ShowSnapshot{ShowID: "s-state", ShowVersion: 4, Status: "OPEN", Hot: true, LayoutVersion: 1, SeatIDs: []string{"A1"}}
+	if err := inTx(t, pool, func(tx pgx.Tx) error { return st.Upsert(ctx, tx, snap) }); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.State(ctx, "s-state")
+	if err != nil || got != (layout.ShowState{ShowID: "s-state", ShowVersion: 4, Status: "OPEN", Hot: true}) {
+		t.Fatalf("got %+v err=%v", got, err)
+	}
+}

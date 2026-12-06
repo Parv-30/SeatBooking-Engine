@@ -40,6 +40,26 @@ func TestLoadFrom(t *testing.T) {
 		{"bad duration", func(m map[string]string) { m["HOLD_TTL"] = "abc" }, "HOLD_TTL", nil},
 		{"cap below base", func(m map[string]string) { m["RESERVE_HARD_CAP"] = "1m" }, "RESERVE_HARD_CAP", nil},
 		{"bad max seats", func(m map[string]string) { m["MAX_SEATS"] = "0" }, "MAX_SEATS", nil},
+		{"max seats above 6", func(m map[string]string) { m["MAX_SEATS"] = "7" }, "MAX_SEATS", nil},
+		{"max seats 6 ok", func(m map[string]string) { m["MAX_SEATS"] = "6" }, "", func(t *testing.T, c Config) {
+			if c.MaxSeats != 6 {
+				t.Fatalf("%+v", c)
+			}
+		}},
+		{"hold concurrency default", func(map[string]string) {}, "", func(t *testing.T, c Config) {
+			if c.HoldConcurrencyPerShow != 512 || c.KeycloakAudience != "seatflow-api" || c.RunMigrations {
+				t.Fatalf("%+v", c)
+			}
+		}},
+		{"hold concurrency override", func(m map[string]string) {
+			m["HOLD_CONCURRENCY_PER_SHOW"] = "64"
+			m["SEAT_RUN_MIGRATIONS"] = "1"
+		}, "", func(t *testing.T, c Config) {
+			if c.HoldConcurrencyPerShow != 64 || !c.RunMigrations {
+				t.Fatalf("%+v", c)
+			}
+		}},
+		{"bad hold concurrency", func(m map[string]string) { m["HOLD_CONCURRENCY_PER_SHOW"] = "0" }, "HOLD_CONCURRENCY_PER_SHOW", nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

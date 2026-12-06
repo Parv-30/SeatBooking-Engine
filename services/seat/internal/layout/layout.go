@@ -205,3 +205,28 @@ func (s *Store) Reload(ctx context.Context, gate RedisLayout, showID string) err
 	}
 	return gate.LoadLayout(ctx, showID, snap.SeatIDs)
 }
+
+// ShowState is the light view of show_state used on the hold hot path (no
+// seat list, no join).
+type ShowState struct {
+	ShowID      string
+	ShowVersion int64
+	Status      string
+	Hot         bool
+}
+
+// State reads show_state only. It is what the hold handler checks on every
+// request, so a committed version bump or status change is visible at once.
+func (s *Store) State(ctx context.Context, showID string) (ShowState, error) {
+	st := ShowState{ShowID: showID}
+	err := s.pool.QueryRow(ctx,
+		`SELECT show_version, status, hot FROM show_state WHERE show_id=$1`, showID).
+		Scan(&st.ShowVersion, &st.Status, &st.Hot)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ShowState{}, ErrNotFound
+	}
+	if err != nil {
+		return ShowState{}, fmt.Errorf("layout: get show state: %w", err)
+	}
+	return st, nil
+}
