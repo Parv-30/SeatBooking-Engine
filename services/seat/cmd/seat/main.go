@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 	"github.com/twmb/franz-go/pkg/kgo"
 
@@ -59,6 +60,13 @@ func main() {
 	}
 }
 
+// redisOptions builds the go-redis options; see the comment at its use in serve.
+func redisOptions(cfg config.Config) *redis.Options {
+	return &redis.Options{Addr: cfg.RedisAddr, Password: cfg.RedisPassword,
+		DialTimeout: 3 * time.Second, ReadTimeout: 2 * time.Second, WriteTimeout: 2 * time.Second,
+		ContextTimeoutEnabled: true, MaxRetries: 1, PoolSize: cfg.RedisPoolSize, PoolTimeout: time.Second}
+}
+
 func serve(log *slog.Logger, cfg config.Config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
@@ -86,14 +94,26 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	}
 
 	octx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	pool, err := db.Open(octx, cfg.DBURL)
+	pool, err := db.OpenSized(octx, cfg.DBURL, int32(cfg.DBMaxConns))
+	if err != nil {
+		cancel()
+		return err
+	}
+	defer pool.Close()
+	// A separate small pool for the hold path's show_state read, so hold latency
+	// is never queued behind reserve/confirm/relay/sweeper work on the main pool.
+	holdPool, err := db.OpenSized(octx, cfg.DBURL, int32(cfg.DBHoldMaxConns))
 	cancel()
 	if err != nil {
 		return err
 	}
-	defer pool.Close()
-	rdb := redis.NewClient(&redis.Options{Addr: cfg.RedisAddr, Password: cfg.RedisPassword,
-		DialTimeout: 3 * time.Second, ReadTimeout: 2 * time.Second, WriteTimeout: 2 * time.Second})
+	defer holdPool.Close()
+	// ContextTimeoutEnabled makes every per-call context deadline (OpTimeout etc.)
+	// apply to the Redis round trip instead of being capped by the client-wide
+	// read/write timeouts. One retry only: callers decide about retrying, and the
+	// hold path must fail fast (invariant 5). PoolTimeout bounds the wait for a
+	// pooled connection under overload.
+	rdb := redis.NewClient(redisOptions(cfg))
 	defer rdb.Close()
 
 	verifier, err := authn.New(authn.Config{Issuer: cfg.KeycloakIssuer, JWKSURL: cfg.KeycloakJWKSURL, Audience: cfg.KeycloakAudience})
@@ -110,12 +130,20 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	defer producer.Close()
 
 	// Every background worker is waited for BEFORE the producer, Redis and the
-	// pool close, on every return path: this defer is registered after theirs,
-	// so it runs first (LIFO). wctx outlives ctx for the hold-event writer so
-	// that requests drained by srv.Shutdown can still enqueue and be flushed.
+	// pools close, on every return path: this defer is registered after theirs,
+	// so it runs first (LIFO). ALL workers run on wctx, which is cancelled only
+	// after srv.Shutdown has drained the in-flight requests: the generation
+	// manager must keep the service ready (and the sweeper, relay, consumers and
+	// writers keep working) while requests drain. ctx (the signal context) only
+	// triggers the shutdown sequence.
 	var wg sync.WaitGroup
 	wctx, wstop := context.WithCancel(context.Background())
 	defer func() { stop(); wstop(); wg.Wait() }()
+
+	for name, p := range map[string]*pgxpool.Pool{"main": pool, "hold": holdPool} {
+		wg.Add(1)
+		go func() { defer wg.Done(); db.WatchPool(wctx, name, p, log, 30*time.Second) }()
+	}
 
 	gate := redisgate.New(rdb)
 
@@ -132,7 +160,7 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	go func() { defer wg.Done(); hub.Run(wctx) }()
 	gen := generation.New(pool, rdb, log, generation.Config{})
 	wg.Add(1)
-	go func() { defer wg.Done(); gen.Run(ctx) }()
+	go func() { defer wg.Done(); gen.Run(wctx) }()
 
 	recovery := reserve.NewRecovery(pool, gate, gen, log)
 	recovery.HardCap = cfg.ReserveHardCap // payment-unknown reservations keep their Redis marker that long
@@ -146,12 +174,12 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	// Expiry sweeper and post-confirm Redis repair; any number of replicas may run it.
 	sweeper := reserve.NewSweeper(reserveSvc, reserve.SweeperConfig{Interval: cfg.SweepInterval})
 	wg.Add(1)
-	go func() { defer wg.Done(); sweeper.Run(ctx) }()
+	go func() { defer wg.Done(); sweeper.Run(wctx) }()
 
 	// Outbox relay (any number of replicas) and the event consumers.
 	relay := outbox.NewRelay(pool, producer, outbox.RelayConfig{}, log)
 	wg.Add(1)
-	go func() { defer wg.Done(); relay.Run(ctx) }()
+	go func() { defer wg.Done(); relay.Run(wctx) }()
 
 	catalogC := inbox.NewCatalogConsumer(pool, layout.New(pool), gate, func(msg string, kv ...any) { log.Info(msg, kv...) }).WithFeed(feedPub)
 	bookingC := inbox.NewBookingConsumer(pool, reserveSvc)
@@ -165,7 +193,7 @@ func serve(log *slog.Logger, cfg config.Config) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := inbox.RunConsumer(ctx, inbox.ConsumerConfig{Brokers: cfg.KafkaBrokers, Group: c.group,
+			if err := inbox.RunConsumer(wctx, inbox.ConsumerConfig{Brokers: cfg.KafkaBrokers, Group: c.group,
 				Topics: []string{c.topic}, Handle: c.h, Log: log}); err != nil {
 				// A dead consumer must not leave the service looking ready.
 				fatal(fmt.Errorf("consumer %s: %w", c.group, err))
@@ -183,7 +211,7 @@ func serve(log *slog.Logger, cfg config.Config) error {
 		AdmissionKey: ed25519.PublicKey(pubRaw),
 	}, hold.Deps{
 		Gate:        gate,
-		Shows:       hold.LayoutShows{Store: layout.New(pool), Gate: gate},
+		Shows:       hold.LayoutShows{Store: layout.New(holdPool), Gate: gate},
 		Gen:         gen,
 		Revocations: hold.NewRedisRevocations(rdb),
 		Idem:        hold.NewRedisIdem(rdb),
@@ -237,8 +265,8 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	// Hijacked WebSockets are invisible to srv.Shutdown: close them first (1001).
 	hub.Shutdown(sctx)
 	shutErr := srv.Shutdown(sctx) // drains in-flight requests
-	stop()                        // then stops the generation manager, sweeper, relay, consumers
-	wstop()                       // and finally the hold-event writer, which flushes its queue
+	stop()
+	wstop() // only now stop the generation manager, sweeper, relay, consumers and the hold-event writer (which flushes its queue)
 	wg.Wait()
 	if fatalErr != nil {
 		return fatalErr

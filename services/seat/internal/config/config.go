@@ -38,6 +38,15 @@ type Config struct {
 	HoldConcurrencyPerShow int
 	RunMigrations          bool // SEAT_RUN_MIGRATIONS=1: migrate as owner at start-up
 
+	// Connection pools. DBMaxConns sizes the main Postgres pool (reserve, confirm,
+	// sweeper, relay, consumers, generation manager; needs >= 2). DBHoldMaxConns
+	// sizes a SEPARATE small pool used only by the hold path's show_state read, so
+	// hold latency never queues behind reserve/confirm/relay work. Per replica:
+	// Postgres max_connections must cover (DBMaxConns + DBHoldMaxConns) x replicas.
+	DBMaxConns     int // SEAT_DB_MAX_CONNS (default 40)
+	DBHoldMaxConns int // SEAT_DB_HOLD_MAX_CONNS (default 20)
+	RedisPoolSize  int // REDIS_POOL_SIZE (default 200)
+
 	// Live seat feed (WebSocket). Limits are per replica.
 	FeedMaxSockets        int      // FEED_MAX_SOCKETS (default 20000)
 	FeedMaxSocketsPerUser int      // FEED_MAX_SOCKETS_PER_USER (default 5)
@@ -98,6 +107,9 @@ func LoadFrom(get func(string) string) (Config, error) {
 		HoldConcurrencyPerShow: 512,
 		FeedMaxSockets:         20000,
 		FeedMaxSocketsPerUser:  5,
+		DBMaxConns:             40,
+		DBHoldMaxConns:         20,
+		RedisPoolSize:          200,
 		RunMigrations:          strings.TrimSpace(get("SEAT_RUN_MIGRATIONS")) == "1",
 	}
 	for _, b := range strings.Split(req("KAFKA_BROKERS"), ",") {
@@ -125,7 +137,8 @@ func LoadFrom(get func(string) string) (Config, error) {
 	for _, f := range []struct {
 		key string
 		dst *int
-	}{{"FEED_MAX_SOCKETS", &c.FeedMaxSockets}, {"FEED_MAX_SOCKETS_PER_USER", &c.FeedMaxSocketsPerUser}} {
+	}{{"FEED_MAX_SOCKETS", &c.FeedMaxSockets}, {"FEED_MAX_SOCKETS_PER_USER", &c.FeedMaxSocketsPerUser},
+		{"SEAT_DB_HOLD_MAX_CONNS", &c.DBHoldMaxConns}, {"REDIS_POOL_SIZE", &c.RedisPoolSize}} {
 		if v := strings.TrimSpace(get(f.key)); v != "" {
 			n, err := strconv.Atoi(v)
 			if err != nil || n < 1 {
@@ -133,6 +146,16 @@ func LoadFrom(get func(string) string) (Config, error) {
 			} else {
 				*f.dst = n
 			}
+		}
+	}
+	if v := strings.TrimSpace(get("SEAT_DB_MAX_CONNS")); v != "" {
+		n, err := strconv.Atoi(v)
+		// The generation manager holds one connection for its advisory lock while it
+		// runs queries on another (see generation.lock).
+		if err != nil || n < 2 {
+			errs = append(errs, fmt.Errorf("SEAT_DB_MAX_CONNS: must be an integer >= 2, got %q", v))
+		} else {
+			c.DBMaxConns = n
 		}
 	}
 	for _, o := range strings.Split(get("FEED_ALLOWED_ORIGINS"), ",") {
