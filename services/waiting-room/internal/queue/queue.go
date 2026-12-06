@@ -23,6 +23,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"seatflow/libs/platform/admission"
 )
 
 //go:embed scripts/*.lua
@@ -120,7 +122,7 @@ func New(rdb redis.Cmdable, cfg Config) *Queue {
 func prefix(show string) string { return "wr:{" + show + "}:" }
 
 // RevokedKey is the key the Seat Service reads (hold.RedisRevocations).
-func RevokedKey(show, jti string) string { return prefix(show) + "revoked:" + jti }
+func RevokedKey(show, jti string) string { return admission.RevokedKey(show, jti) }
 
 func (q *Queue) run(ctx context.Context, s *redis.Script, keys []string, args ...any) ([]any, error) {
 	ctx, cancel := context.WithTimeout(ctx, q.cfg.OpTimeout)
@@ -163,8 +165,8 @@ func decodeLease(v any) (Lease, error) {
 func (q *Queue) Join(ctx context.Context, show, user string) (Status, error) {
 	p := prefix(show)
 	v, err := q.run(ctx, q.join,
-		[]string{p + "q", p + "hb", p + "lease:" + user, p + "cd:" + user, p + "rl:" + user, p + "seq"},
-		user, q.cfg.JoinRatePerSec, q.cfg.QueueMaxLen)
+		[]string{p + "q", p + "hb", p + "lease:" + user, p + "cd:" + user, p + "rl:" + user, p + "seq", ActiveKey},
+		user, q.cfg.JoinRatePerSec, q.cfg.QueueMaxLen, show)
 	if err != nil {
 		return Status{}, err
 	}
@@ -180,13 +182,7 @@ func (q *Queue) Join(ctx context.Context, show, user string) (Status, error) {
 		return Status{State: StateAdmitted, Lease: l}, err
 	case "OK":
 		st := Status{State: StateQueued, Position: asInt(v[1]), Size: asInt(v[2]), Added: asInt(v[3]) == 1}
-		// Register the show for the scheduler AFTER the entry exists. If this
-		// fails the join fails closed; retrying it is idempotent.
-		rctx, cancel := context.WithTimeout(ctx, q.cfg.OpTimeout)
-		defer cancel()
-		if err := q.rdb.SAdd(rctx, ActiveKey, show).Err(); err != nil {
-			return Status{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
-		}
+		// The show was registered in wr:active inside join.lua (atomic).
 		return st, nil
 	}
 	return Status{}, fmt.Errorf("queue: unexpected join reply %v", v)
@@ -195,7 +191,7 @@ func (q *Queue) Join(ctx context.Context, show, user string) (Status, error) {
 // Status reports the caller's position or lease and records a heartbeat.
 func (q *Queue) Status(ctx context.Context, show, user string) (Status, error) {
 	p := prefix(show)
-	v, err := q.run(ctx, q.status, []string{p + "q", p + "hb", p + "lease:" + user}, user)
+	v, err := q.run(ctx, q.status, []string{p + "q", p + "hb", p + "lease:" + user, ActiveKey}, user, show)
 	if err != nil {
 		return Status{}, err
 	}
@@ -210,7 +206,8 @@ func (q *Queue) Status(ctx context.Context, show, user string) (Status, error) {
 }
 
 // Leave removes the caller's entry (cooldown applies) or, if already
-// admitted, revokes the caller's lease. It reports whether anything existed.
+// admitted, revokes the caller's lease (so the token stops working at Seat
+// immediately; no rejoin cooldown applies in that case). It reports whether anything existed.
 func (q *Queue) Leave(ctx context.Context, show, user string) (bool, error) {
 	p := prefix(show)
 	v, err := q.run(ctx, q.leave, []string{p + "q", p + "hb", p + "lease:" + user, p + "cd:" + user},

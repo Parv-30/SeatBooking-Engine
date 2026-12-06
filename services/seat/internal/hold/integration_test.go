@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	"seatflow/libs/platform/admission"
 	"seatflow/services/seat/internal/db/dbtest"
 	"seatflow/services/seat/internal/generation"
 	"seatflow/services/seat/internal/hold"
@@ -652,5 +653,28 @@ func TestHoldRebuildsRedisFromPostgresFirst(t *testing.T) {
 	}
 	if rec := it.hold("u1", "k2", []string{"A2"}, 3); rec.Code != 201 {
 		t.Fatalf("hold on a free seat: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// Contract with the Waiting Room: the revocation marker key is defined once in
+// libs/platform/admission and written there by Waiting Room's Queue.Revoke
+// (tested in services/waiting-room/internal/queue). Seat's real Redis check
+// must see a marker at exactly that key, and only for that show and jti.
+func TestRedisRevocationsSeesWaitingRoomKey(t *testing.T) {
+	rdb := redistest.Client(t)
+	show := redistest.ShowID(t, rdb)
+	rev := hold.NewRedisRevocations(rdb)
+	ctx := context.Background()
+	if got, err := rev.Revoked(ctx, show, "jti-1"); err != nil || got {
+		t.Fatalf("before revoke: %v %v", got, err)
+	}
+	if err := rdb.Set(ctx, admission.RevokedKey(show, "jti-1"), "1", time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := rev.Revoked(ctx, show, "jti-1"); err != nil || !got {
+		t.Fatalf("revoked marker not seen: %v %v", got, err)
+	}
+	if got, _ := rev.Revoked(ctx, show, "jti-2"); got {
+		t.Fatal("other jti reported revoked")
 	}
 }

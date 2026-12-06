@@ -58,7 +58,9 @@ func ValidUserID(s string) bool {
 	return true
 }
 
-// EstimatedWaitSeconds is ceil(position / admitPerSec).
+// EstimatedWaitSeconds is ceil(position / admitPerSec). Known limit: position
+// counts entries whose heartbeat is stale but which the scheduler has not
+// reaped yet, so the estimate is an upper bound that can overstate the wait.
 func EstimatedWaitSeconds(position int64, perSec int) int64 {
 	if perSec < 1 || position < 1 {
 		return 0

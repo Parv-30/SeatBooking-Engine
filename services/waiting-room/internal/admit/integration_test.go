@@ -165,3 +165,30 @@ func TestStaleDroppedByScheduler(t *testing.T) {
 		t.Fatal("empty show still registered")
 	}
 }
+
+// Crash window: the queue entry exists but the show is absent from wr:active.
+// The scheduler cannot see it until the user's next heartbeat/join re-registers
+// the show; after that it admits normally.
+func TestSchedulerAdmitsAfterOrphanedShowIsReRegistered(t *testing.T) {
+	rdb := redistest.Client(t)
+	show := redistest.ShowID(t, rdb)
+	q := queue.New(rdb, cfg())
+	ctx := context.Background()
+	fill(t, q, show, 5)
+	rdb.SRem(ctx, queue.ActiveKey, show) // simulated crash between entry and registration
+	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	s := admit.New(onlyShow{q, show}, admit.Config{Owner: "A", RatePerSec: 100, Tick: 100 * time.Millisecond,
+		LeaderTTL: 5 * time.Second, Now: clk.Now})
+	s.Tick(ctx)
+	if n := rdb.ZCard(ctx, "wr:{"+show+"}:q").Val(); n != 5 {
+		t.Fatalf("orphaned show admitted (%d left): precondition of the test is wrong", n)
+	}
+	if _, err := q.Status(ctx, show, "u0000"); err != nil { // the client's next poll
+		t.Fatal(err)
+	}
+	clk.t = clk.t.Add(100 * time.Millisecond)
+	s.Tick(ctx)
+	if st, _ := q.Status(ctx, show, "u0000"); st.State != queue.StateAdmitted {
+		t.Fatalf("scheduler did not admit after re-registration: %+v", st)
+	}
+}

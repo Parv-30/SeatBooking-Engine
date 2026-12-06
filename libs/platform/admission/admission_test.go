@@ -133,3 +133,11 @@ func TestSignRejectsInvalidClaims(t *testing.T) {
 		})
 	}
 }
+
+func TestRevokedKeyFormat(t *testing.T) {
+	// Wire contract between Waiting Room (writer) and Seat (reader); the show
+	// id must stay inside the hash tag.
+	if got := RevokedKey("s1", "j1"); got != "wr:{s1}:revoked:j1" {
+		t.Fatalf("got %q", got)
+	}
+}

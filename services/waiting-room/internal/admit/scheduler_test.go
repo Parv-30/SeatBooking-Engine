@@ -1,8 +1,11 @@
 package admit
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"sync"
 	"testing"
 	"time"
@@ -188,5 +191,56 @@ func TestRunStopsAndReleasesLeadership(t *testing.T) {
 	}
 	if len(f.released) != 2 {
 		t.Fatalf("released %v", f.released)
+	}
+}
+
+func TestKnownFollowerProbesWithEmptyBatchAndTakesOverWithoutBurst(t *testing.T) {
+	f := &fakeStore{shows: []string{"s"}, leader: false, queued: 1000}
+	s, c := newSched(f, 100)
+	ticks(s, c, 5)
+	// first tick is optimistic (full batch), every later tick is a probe
+	for i, b := range f.batches[1:] {
+		if b != 0 {
+			t.Fatalf("follower tick %d built a batch of %d (jti ids for a non-leader)", i+1, b)
+		}
+	}
+	f.leader = true
+	s.Tick(context.Background()) // probe wins leadership, then one real batch
+	if got := f.batches[len(f.batches)-1]; got != 10 {
+		t.Fatalf("takeover batch %d, want 10 (one tick of budget, no burst)", got)
+	}
+}
+
+func TestReleaseAllCoversLeaderWhoseFirstAdmitErrored(t *testing.T) {
+	f := &fakeStore{shows: []string{"s"}, leader: true, queued: 5, err: errors.New("redis down")}
+	ch := make(chan time.Time)
+	c := &clock{t: time.Unix(1_700_000_000, 0)}
+	s := New(f, Config{Owner: "me", RatePerSec: 10, Now: c.Now, Ticks: ch})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { s.Run(ctx); close(done) }()
+	ch <- c.t
+	ch <- c.t
+	cancel()
+	<-done
+	// the Admit outcome was unknown (st.last never set): the lock may be ours
+	if len(f.released) != 1 || f.released[0] != "s/me" {
+		t.Fatalf("released %v", f.released)
+	}
+}
+
+func TestTickLogsCarryTraceAndCorrelationIDs(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewJSONHandler(&buf, nil))
+	f := &fakeStore{shows: []string{"s"}, leader: true, queued: 100}
+	c := &clock{t: time.Unix(1_700_000_000, 0)}
+	s := New(f, Config{Owner: "me", RatePerSec: 100, Tick: 100 * time.Millisecond, Now: c.Now, Log: log})
+	s.Tick(context.Background())
+	var m map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &m); err != nil {
+		t.Fatalf("log %q: %v", buf.String(), err)
+	}
+	if m["traceId"] == "" || m["traceId"] == nil || m["correlationId"] == "" || m["correlationId"] == nil {
+		t.Fatalf("missing ids: %v", m)
 	}
 }
