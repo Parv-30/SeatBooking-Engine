@@ -675,7 +675,6 @@ func TestBadArgsLeaveStateUnchanged(t *testing.T) {
 		"script reserving -1": func(e env) redisgate.Result {
 			return runScript(t, e, "to_reserving.lua", "u1", "h1", gen, -1, "A1", "A2")
 		},
-		"script hold ttl 0": nil,
 	}
 	snapshot := func(e env) (string, string, time.Duration, time.Duration) {
 		return e.rdb.HGet(ctx, e.k("holdrec:{%s}:h1", e.show), "state").Val(),
