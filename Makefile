@@ -46,7 +46,7 @@ test-go:
 test-java:
 > mvn -B -q -f libs/events/java/pom.xml test
 
-lint: ## gofmt, go vet, shell syntax and compose validation
+lint: env ## gofmt, go vet, shell syntax and compose validation
 > cd libs/events && go vet ./... && test -z "$$(gofmt -l .)"
 > bash -n tools/lib.sh tools/checks/*.sh tools/keycloak/*.sh tools/schema-compat.sh
 > $(COMPOSE) --profile core --profile tools config -q
