@@ -53,8 +53,8 @@ type HoldParams struct {
 
 // Gate runs the hold scripts against one Redis.
 type Gate struct {
-	rdb                                                        *redis.Client
-	hold, renew, release, toReserving, toReserved, abortReserv *redis.Script
+	rdb                                                                        *redis.Client
+	hold, renew, release, toReserving, toReserved, abortReserv, invalidateHold *redis.Script
 }
 
 // New loads and registers the embedded scripts.
@@ -67,7 +67,7 @@ func New(rdb *redis.Client) *Gate {
 		return redis.NewScript(string(b))
 	}
 	return &Gate{rdb: rdb, hold: load("hold"), renew: load("renew"), release: load("release"),
-		toReserving: load("to_reserving"), toReserved: load("to_reserved"), abortReserv: load("abort_reserving")}
+		toReserving: load("to_reserving"), toReserved: load("to_reserved"), abortReserv: load("abort_reserving"), invalidateHold: load("invalidate_hold")}
 }
 
 func genKey() string                { return "sf:gen" }
@@ -81,7 +81,7 @@ func seatKey(s, seat string) string { return "hold:{" + s + "}:" + seat }
 var ErrBadIdentifier = errors.New("redisgate: unsafe identifier")
 
 func checkID(kind, v string) error {
-	if v == "" || strings.ContainsAny(v, "{},") {
+	if v == "" || strings.ContainsAny(v, "{},\\") {
 		return fmt.Errorf("%w: %s %q", ErrBadIdentifier, kind, v)
 	}
 	return nil
@@ -299,37 +299,60 @@ func (g *Gate) EnsureLayout(ctx context.Context, showID string, seatIDs []string
 // globEscape escapes MATCH metacharacters so a show id can never widen a SCAN
 // pattern onto another show's keys.
 func globEscape(s string) string {
-	return strings.NewReplacer(`\`, `\`, `*`, `\*`, `?`, `\?`, `[`, `\[`, `]`, `\]`).Replace(s)
+	return strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`, `]`, `\]`).Replace(s)
 }
 
-// InvalidateHolds deletes every hold, hold record and per-user hold key of one
-// show (never ctr:{S}, the fencing counter, and never another show's keys).
-// SCAN with COUNT and UNLINK in batches; never KEYS. It returns the number of
-// keys removed.
-func (g *Gate) InvalidateHolds(ctx context.Context, showID string) (int, error) {
+// InvalidateHolds deletes the show's stale holds and is idempotent, so it can
+// be re-run on redelivery to heal a crash or Redis outage after the Postgres
+// commit. Without all, only holds whose holdrec showVersion is below
+// currentVersion go (a hold made at the current version survives); with all
+// (show CANCELLED) every hold goes. Each hold is removed by invalidate_hold.lua
+// with all its keys declared and compare-by-holdId, so it never clobbers a
+// newer owner of a seat. SCAN with COUNT, never KEYS. Never touches ctr:{S},
+// layout:{S} or another show's keys. Seat keys whose holdrec already expired
+// are left to their own TTL. It returns the number of holds removed.
+func (g *Gate) InvalidateHolds(ctx context.Context, showID string, currentVersion int64, all bool) (int, error) {
 	if err := checkID("showID", showID); err != nil {
 		return 0, err
 	}
-	e := globEscape(showID)
-	total := 0
-	for _, pat := range []string{"hold:{" + e + "}:*", "holdrec:{" + e + "}:*", "uhold:{" + e + "}:*"} {
-		var cursor uint64
-		for {
-			keys, next, err := g.rdb.Scan(ctx, cursor, pat, 500).Result()
+	pat := "holdrec:{" + globEscape(showID) + "}:*"
+	prefix := "holdrec:{" + showID + "}:"
+	removed := 0
+	var cursor uint64
+	for {
+		keys, next, err := g.rdb.Scan(ctx, cursor, pat, 500).Result()
+		if err != nil {
+			return removed, fmt.Errorf("redisgate: scan %s: %w", pat, err)
+		}
+		for _, rk := range keys {
+			if !strings.HasPrefix(rk, prefix) {
+				continue
+			}
+			holdID := strings.TrimPrefix(rk, prefix)
+			vals, err := g.rdb.HMGet(ctx, rk, "userId", "seats").Result()
 			if err != nil {
-				return total, fmt.Errorf("redisgate: scan %s: %w", pat, err)
+				return removed, fmt.Errorf("redisgate: read holdrec: %w", err)
 			}
-			if len(keys) > 0 {
-				n, err := g.rdb.Unlink(ctx, keys...).Result()
-				if err != nil {
-					return total, fmt.Errorf("redisgate: unlink: %w", err)
+			user, _ := vals[0].(string)
+			seats, _ := vals[1].(string)
+			kk := []string{rk, uholdKey(showID, user)}
+			if seats != "" {
+				for _, st := range strings.Split(seats, ",") {
+					kk = append(kk, seatKey(showID, st))
 				}
-				total += int(n)
 			}
-			if cursor = next; cursor == 0 {
-				break
+			flag := "0"
+			if all {
+				flag = "1"
 			}
+			n, err := g.invalidateHold.Run(ctx, g.rdb, kk, holdID, strconv.FormatInt(currentVersion, 10), flag).Int()
+			if err != nil {
+				return removed, fmt.Errorf("redisgate: invalidate hold: %w", err)
+			}
+			removed += n
+		}
+		if cursor = next; cursor == 0 {
+			return removed, nil
 		}
 	}
-	return total, nil
 }
