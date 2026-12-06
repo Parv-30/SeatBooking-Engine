@@ -2,7 +2,10 @@ module seatflow/libs/platform
 
 go 1.23
 
-require seatflow/libs/events v0.0.0
+require (
+	github.com/golang-jwt/jwt/v5 v5.4.0
+	seatflow/libs/events v0.0.0
+)
 
 replace seatflow/libs/events => ../events
 

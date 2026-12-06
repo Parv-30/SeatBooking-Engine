@@ -7,9 +7,22 @@
   "ssoSessionMaxLifespan": 36000,
   "roles": {
     "realm": [
-      { "name": "customer", "description": "Ticket buyer" },
-      { "name": "admin", "description": "Platform administrator (admin console)" },
-      { "name": "support", "description": "Support agent (read-mostly, ticket scanning)" }
+      {
+        "name": "customer",
+        "description": "Ticket buyer"
+      },
+      {
+        "name": "admin",
+        "description": "Platform administrator (admin console)"
+      },
+      {
+        "name": "support",
+        "description": "Support agent (read-mostly, ticket scanning)"
+      },
+      {
+        "name": "service",
+        "description": "Service-to-service identity (internal endpoints)"
+      }
     ]
   },
   "clients": [
@@ -20,9 +33,15 @@
       "publicClient": true,
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": false,
-      "redirectUris": ["http://localhost:5173/*"],
-      "webOrigins": ["http://localhost:5173"],
-      "attributes": { "pkce.code.challenge.method": "S256" },
+      "redirectUris": [
+        "http://localhost:5173/*"
+      ],
+      "webOrigins": [
+        "http://localhost:5173"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
       "protocolMappers": [
         {
           "name": "seatflow-api-audience",
@@ -43,8 +62,12 @@
       "publicClient": true,
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": false,
-      "redirectUris": ["http://localhost:5174/*"],
-      "webOrigins": ["http://localhost:5174"],
+      "redirectUris": [
+        "http://localhost:5174/*"
+      ],
+      "webOrigins": [
+        "http://localhost:5174"
+      ],
       "attributes": {
         "pkce.code.challenge.method": "S256",
         "client.session.idle.timeout": "900",
@@ -81,6 +104,39 @@
             "access.token.claim": "true"
           }
         }
+      ]
+    },
+    {
+      "clientId": "seatflow-svc",
+      "name": "SeatFlow service-to-service client",
+      "enabled": true,
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${SVC_CLIENT_SECRET}",
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "protocolMappers": [
+        {
+          "name": "seatflow-api-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "seatflow-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "service-account-seatflow-svc",
+      "enabled": true,
+      "serviceAccountClientId": "seatflow-svc",
+      "realmRoles": [
+        "service"
       ]
     }
   ]

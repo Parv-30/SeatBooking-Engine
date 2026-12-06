@@ -39,6 +39,14 @@ case ",$(claim "$support_token" realm_access.roles)," in *,support,*) ok "suppor
 case ",$(claim "$customer_token" aud)," in *,seatflow-api,*) ok "access token audience includes seatflow-api" ;; *) bad "audience seatflow-api missing" ;; esac
 assert_eq "token issuer matches realm" "$REALM_URL" "$(claim "$customer_token" iss)"
 
+# service client: client-credentials token carries role service and audience seatflow-api
+svc_token="$(curl -fsS -X POST "$TOKEN_URL" -d grant_type=client_credentials -d client_id=seatflow-svc \
+  --data-urlencode "client_secret=$SVC_CLIENT_SECRET" \
+  | js 'process.stdout.write(JSON.parse(require("fs").readFileSync(0,"utf8")).access_token)')"
+case ",$(claim "$svc_token" realm_access.roles)," in *,service,*) ok "seatflow-svc token has role service" ;; *) bad "seatflow-svc token lacks role service" ;; esac
+case ",$(claim "$svc_token" aud)," in *,seatflow-api,*) ok "seatflow-svc token audience includes seatflow-api" ;; *) bad "seatflow-svc audience seatflow-api missing" ;; esac
+case ",$(claim "$customer_token" realm_access.roles)," in *,service,*) bad "customer1 must not have role service" ;; *) ok "customer1 does not have role service" ;; esac
+
 AUTH_URL="$REALM_URL/protocol/openid-connect/auth"
 base="client_id=seatflow-site&response_type=code&scope=openid&redirect_uri=http%3A%2F%2Flocalhost%3A5173%2Fcallback"
 no_pkce="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$AUTH_URL?$base")"
