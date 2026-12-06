@@ -607,3 +607,101 @@ func TestSecondInsertBlocksOnUncommittedFirstThenConflicts(t *testing.T) {
 		t.Fatalf("rows A=%d B=%d", f.rowsOf(bkA), f.rowsOf(bkB))
 	}
 }
+
+// A replay must come from the very same reservation. A reused bookingId with a
+// different hold, user, seat set, show version or show is BOOKING_ID_CONFLICT,
+// and the request's own hold must not be touched in Redis.
+func TestReplayWithDifferentIdentityIsConflict(t *testing.T) {
+	f := newFX(t, 30)
+	ctx := context.Background()
+	h := f.mustHold("u1", "A1", "A2")
+	bk := newBooking()
+	if _, err := f.svc.Reserve(ctx, f.req(h, bk)); err != nil {
+		t.Fatal(err)
+	}
+	f.rdb.Del(ctx, f.seatKey("A1"), f.seatKey("A2")) // Redis lost them: a wrongly accepted replay would "repair" them
+
+	h2 := f.mustHold("u2", "A5", "A6") // a different hold on a different seat set
+	otherUser := f.req(h, bk)
+	otherUser.UserID = "u2"
+	otherVersion := f.req(h, bk)
+	otherVersion.ShowVersion = showVersion + 1
+	otherShow := f.req(h, bk)
+	otherShow.ShowID = "another-show"
+	for name, req := range map[string]reserve.Request{
+		"different hold and seats": f.req(h2, bk),
+		"different user":           otherUser,
+		"different show version":   otherVersion,
+		"different show":           otherShow,
+	} {
+		_, err := f.svc.Reserve(ctx, req)
+		if e := asErr(t, err); e.Status != http.StatusConflict || e.Code != "BOOKING_ID_CONFLICT" {
+			t.Fatalf("%s: %+v", name, e)
+		}
+	}
+	if st := f.rdb.HGet(ctx, "holdrec:{"+f.show+"}:"+h2.id, "state").Val(); st != "HELD" {
+		t.Fatalf("the other hold was touched: state %q", st)
+	}
+	for s, st := range f.states("A1", "A2") {
+		if st != "FREE" {
+			t.Fatalf("rejected replay repaired Redis for %s", s)
+		}
+	}
+	if f.rowsOf(bk) != 2 || f.q1(`SELECT count(*) FROM seat_booking`) != 2 || f.q1(`SELECT count(*) FROM outbox`) != 1 {
+		t.Fatal("rows changed by a conflicting replay")
+	}
+	// The genuine replay still works.
+	if _, err := f.svc.Reserve(ctx, f.req(h, bk)); err != nil {
+		t.Fatalf("genuine replay: %v", err)
+	}
+}
+
+func TestReplayOfExpiredReservationIsExpired(t *testing.T) {
+	f := newFX(t, 30)
+	ctx := context.Background()
+	h := f.mustHold("u1", "A1", "A2")
+	bk := newBooking()
+	if _, err := f.svc.Reserve(ctx, f.req(h, bk)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(ctx, `UPDATE seat_booking SET reserved_until = now() - interval '2 seconds' WHERE booking_id=$1`, bk); err != nil {
+		t.Fatal(err)
+	}
+	f.rdb.Del(ctx, f.seatKey("A1"), f.seatKey("A2"))
+	_, err := f.svc.Reserve(ctx, f.req(h, bk))
+	f.wantCode(err, http.StatusConflict, "RESERVATION_EXPIRED")
+	for s, st := range f.states("A1", "A2") {
+		if st != "FREE" {
+			t.Fatalf("expired replay repaired Redis for %s", s)
+		}
+	}
+	// A CONFIRMED booking has no deadline: its replay is still a success.
+	if _, err := f.pool.Exec(ctx, `UPDATE seat_booking SET status='CONFIRMED' WHERE booking_id=$1`, bk); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := f.svc.Reserve(ctx, f.req(h, bk)); err != nil || !res.Replayed {
+		t.Fatalf("confirmed replay: %+v %v", res, err)
+	}
+}
+
+func TestHardCapAndMinimumDeadlineValidated(t *testing.T) {
+	f := newFX(t, 30)
+	for _, hc := range []time.Duration{0, -time.Second} {
+		if _, err := reserve.NewService(reserve.Config{HardCap: hc}, reserve.Deps{Pool: f.pool, Gate: f.gate, Gen: f.gen}); err == nil {
+			t.Fatalf("HardCap %v accepted", hc)
+		}
+	}
+	h := f.mustHold("u1", "A1")
+	short := f.req(h, newBooking())
+	short.Deadline = time.Now().Add(500 * time.Millisecond)
+	_, err := f.svc.Reserve(context.Background(), short)
+	f.wantCode(err, http.StatusBadRequest, "VALIDATION_ERROR")
+	if f.q1(`SELECT count(*) FROM seat_booking`) != 0 || f.rdb.HGet(context.Background(), "holdrec:{"+f.show+"}:"+h.id, "state").Val() != "HELD" {
+		t.Fatal("a rejected short deadline had side effects")
+	}
+	ok := f.req(h, newBooking())
+	ok.Deadline = time.Now().Add(3 * time.Second)
+	if _, err := f.svc.Reserve(context.Background(), ok); err != nil {
+		t.Fatalf("3s deadline: %v", err)
+	}
+}

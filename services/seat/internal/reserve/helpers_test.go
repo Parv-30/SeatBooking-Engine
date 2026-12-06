@@ -84,7 +84,11 @@ func newFX(t *testing.T, nSeats int, mod ...func(*reserve.Config)) *fx {
 }
 
 func (f *fx) newSvc(g reserve.Gate, gen reserve.Generation) *reserve.Service {
-	return reserve.NewService(f.cfg, reserve.Deps{Pool: f.pool, Gate: g, Gen: gen, Outbox: outbox.New(), Log: quiet()})
+	s, err := reserve.NewService(f.cfg, reserve.Deps{Pool: f.pool, Gate: g, Gen: gen, Outbox: outbox.New(), Log: quiet()})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return s
 }
 
 // held is a live Redis hold made through the real Gate.
