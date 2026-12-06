@@ -1,0 +1,247 @@
+//go:build integration
+
+package inbox_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/twmb/franz-go/pkg/kadm"
+	"github.com/twmb/franz-go/pkg/kgo"
+
+	"seatflow/libs/platform/envx"
+	"seatflow/services/seat/internal/inbox"
+)
+
+func brokers() []string {
+	if v := os.Getenv("KAFKA_BROKERS"); v != "" {
+		return strings.Split(v, ",")
+	}
+	return []string{"localhost:9092"}
+}
+
+func mkTopics(t *testing.T, names ...string) {
+	t.Helper()
+	cl, err := kgo.NewClient(kgo.SeedBrokers(brokers()...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	adm := kadm.NewClient(cl)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	for _, n := range names {
+		if _, err := adm.CreateTopic(ctx, 1, 1, nil, n); err != nil {
+			t.Fatalf("create %s: %v", n, err)
+		}
+	}
+	t.Cleanup(func() {
+		c, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, _ = adm.DeleteTopics(c, names...)
+	})
+}
+
+func produce(t *testing.T, topic string, bodies ...[]byte) {
+	t.Helper()
+	cl, err := kgo.NewClient(kgo.SeedBrokers(brokers()...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	for _, b := range bodies {
+		var id string
+		var env struct {
+			EventID string `json:"eventId"`
+		}
+		if json_err := jsonUnmarshal(b, &env); json_err == nil {
+			id = env.EventID
+		}
+		r := &kgo.Record{Topic: topic, Key: []byte("show-k"), Value: b}
+		if id != "" {
+			r.Headers = []kgo.RecordHeader{{Key: "eventId", Value: []byte(id)}}
+		}
+		if err := cl.ProduceSync(context.Background(), r).FirstErr(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func kenvelope(t *testing.T) (id string, raw []byte) {
+	t.Helper()
+	env, err := envx.New("catalog", "ShowCancelled", "show-k", 1, envx.Actor{ID: "u", Role: "admin"}, context.Background(),
+		map[string]any{"showId": "show-k", "showVersion": 2, "reason": "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return env.EventID, mustJSON(t, env)
+}
+
+func runConsumer(t *testing.T, group, topic string, h inbox.Handler) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = inbox.RunConsumer(ctx, inbox.ConsumerConfig{Brokers: brokers(), Group: group, Topics: []string{topic}, Handle: h,
+			Log: slog.New(slog.NewTextHandler(io.Discard, nil)), BackoffBase: 10 * time.Millisecond, BackoffMax: 50 * time.Millisecond})
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+}
+
+func uniq(p string) string { return p + "-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12] }
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+func TestPoisonMessageLandsOnDLQWithOriginalEventID(t *testing.T) {
+	topic, group := uniq("poison"), uniq("grp")
+	mkTopics(t, topic, group+".dlq")
+	id, raw := kenvelope(t)
+	produce(t, topic, raw)
+
+	var mu sync.Mutex
+	calls := 0
+	runConsumer(t, group, topic, func(context.Context, []byte) error {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		return errors.New("poison")
+	})
+
+	cl, err := kgo.NewClient(kgo.SeedBrokers(brokers()...), kgo.ConsumeTopics(group+".dlq"),
+		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var got *kgo.Record
+	for got == nil && ctx.Err() == nil {
+		cl.PollFetches(ctx).EachRecord(func(r *kgo.Record) { got = r })
+	}
+	if got == nil {
+		t.Fatal("nothing on the DLQ")
+	}
+	var hid string
+	for _, h := range got.Headers {
+		if h.Key == "eventId" {
+			hid = string(h.Value)
+		}
+	}
+	if hid != id || string(got.Value) != string(raw) {
+		t.Fatalf("DLQ record eventId=%q (want %q), body preserved=%v", hid, id, string(got.Value) == string(raw))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if calls != 3 {
+		t.Fatalf("handler called %d times, want 3 attempts", calls)
+	}
+}
+
+// ErrPostCommit is redelivered (not committed, not dead-lettered) until it heals.
+func TestPostCommitErrorIsRedeliveredNotDeadLettered(t *testing.T) {
+	topic, group := uniq("postcommit"), uniq("grp")
+	mkTopics(t, topic, group+".dlq")
+	_, raw := kenvelope(t)
+	produce(t, topic, raw)
+
+	var mu sync.Mutex
+	calls := 0
+	runConsumer(t, group, topic, func(context.Context, []byte) error {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		if calls <= 5 { // more than the 3 normal attempts
+			return fmt.Errorf("%w: redis down", inbox.ErrPostCommit)
+		}
+		return nil
+	})
+	waitFor(t, "handler success after redelivery", func() bool { mu.Lock(); defer mu.Unlock(); return calls >= 6 })
+
+	// Nothing may be on the DLQ.
+	cl, _ := kgo.NewClient(kgo.SeedBrokers(brokers()...), kgo.ConsumeTopics(group+".dlq"),
+		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()))
+	defer cl.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	n := 0
+	for ctx.Err() == nil {
+		cl.PollFetches(ctx).EachRecord(func(*kgo.Record) { n++ })
+	}
+	if n != 0 {
+		t.Fatalf("%d records on the DLQ, want 0", n)
+	}
+}
+
+// Offsets are committed after success: a restarted consumer in the same group
+// does not see the record again, and a transient failure is retried then succeeds.
+func TestSuccessCommitsAndTransientFailureRetries(t *testing.T) {
+	topic, group := uniq("ok"), uniq("grp")
+	mkTopics(t, topic, group+".dlq")
+	_, raw := kenvelope(t)
+	produce(t, topic, raw)
+
+	var mu sync.Mutex
+	calls := 0
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = inbox.RunConsumer(ctx, inbox.ConsumerConfig{Brokers: brokers(), Group: group, Topics: []string{topic},
+			Log: slog.New(slog.NewTextHandler(io.Discard, nil)), BackoffBase: 10 * time.Millisecond,
+			Handle: func(context.Context, []byte) error {
+				mu.Lock()
+				defer mu.Unlock()
+				calls++
+				if calls == 1 {
+					return errors.New("transient")
+				}
+				return nil
+			}})
+	}()
+	waitFor(t, "retry success", func() bool { mu.Lock(); defer mu.Unlock(); return calls == 2 })
+	time.Sleep(500 * time.Millisecond) // let the commit land
+	cancel()
+	<-done
+
+	again := 0
+	runConsumer(t, group, topic, func(context.Context, []byte) error { mu.Lock(); again++; mu.Unlock(); return nil })
+	time.Sleep(3 * time.Second)
+	mu.Lock()
+	defer mu.Unlock()
+	if again != 0 {
+		t.Fatalf("committed record redelivered %d times to a new consumer", again)
+	}
+}
+
+func jsonUnmarshal(b []byte, v any) error { return json.Unmarshal(b, v) }
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}

@@ -15,4 +15,7 @@ create seat.events 6
 create payment.events 6
 create catalog.events 3
 create admin.actions 3
+# dead-letter topics, one per consumer group (<group>.dlq)
+create seat-service-catalog.dlq 1
+create seat-service-booking.dlq 1
 echo "topics ready"

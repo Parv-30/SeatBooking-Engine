@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"github.com/twmb/franz-go/pkg/kgo"
 
 	"seatflow/libs/platform/authn"
 	"seatflow/libs/platform/logx"
@@ -26,6 +27,7 @@ import (
 	"seatflow/services/seat/internal/db"
 	"seatflow/services/seat/internal/generation"
 	"seatflow/services/seat/internal/hold"
+	"seatflow/services/seat/internal/inbox"
 	"seatflow/services/seat/internal/layout"
 	"seatflow/services/seat/internal/outbox"
 	"seatflow/services/seat/internal/redisgate"
@@ -100,6 +102,36 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	wg.Add(1)
 	go func() { defer wg.Done(); sweeper.Run(ctx) }()
 
+	// Outbox relay (any number of replicas) and the event consumers.
+	producer, err := kgo.NewClient(kgo.SeedBrokers(cfg.KafkaBrokers...), kgo.RequiredAcks(kgo.AllISRAcks()),
+		kgo.RecordDeliveryTimeout(10*time.Second), kgo.ProduceRequestTimeout(5*time.Second))
+	if err != nil {
+		return fmt.Errorf("kafka producer: %w", err)
+	}
+	defer producer.Close()
+	relay := outbox.NewRelay(pool, producer, outbox.RelayConfig{}, log)
+	wg.Add(1)
+	go func() { defer wg.Done(); relay.Run(ctx) }()
+
+	catalogC := inbox.NewCatalogConsumer(pool, layout.New(pool), gate, func(msg string, kv ...any) { log.Info(msg, kv...) })
+	bookingC := inbox.NewBookingConsumer(pool, reserveSvc)
+	for _, c := range []struct {
+		group, topic string
+		h            inbox.Handler
+	}{
+		{inbox.CatalogConsumerName, "catalog.events", catalogC.Handle},
+		{inbox.BookingConsumerName, "booking.events", bookingC.Handle},
+	} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := inbox.RunConsumer(ctx, inbox.ConsumerConfig{Brokers: cfg.KafkaBrokers, Group: c.group,
+				Topics: []string{c.topic}, Handle: c.h, Log: log}); err != nil {
+				log.Error("consumer stopped", "group", c.group, "error", err.Error())
+			}
+		}()
+	}
+
 	svc := hold.NewService(hold.Config{
 		MaxSeats: cfg.MaxSeats, HoldTTL: cfg.HoldTTL, ConcurrencyPerShow: cfg.HoldConcurrencyPerShow,
 		AdmissionKey: ed25519.PublicKey(pubRaw),
@@ -109,7 +141,7 @@ func serve(log *slog.Logger, cfg config.Config) error {
 		Gen:         gen,
 		Revocations: hold.NewRedisRevocations(rdb),
 		Idem:        hold.NewRedisIdem(rdb),
-		Events:      hold.NopEvents{}, // hold events: outbox-backed writer + relay arrive with Task 10
+		Events:      hold.NewOutboxEvents(pool, outbox.New()),
 		Recovery:    recovery,
 		Log:         log,
 	})
