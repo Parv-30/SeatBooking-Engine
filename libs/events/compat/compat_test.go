@@ -64,3 +64,49 @@ func TestCheckRejectsBadJSON(t *testing.T) {
 		t.Fatal("expected error for malformed new schema")
 	}
 }
+
+func TestCheckPairs(t *testing.T) {
+	tests := []struct {
+		name       string
+		old, new   string
+		wantSubstr string // empty means compatible
+	}{
+		{"lower maxLength", `{"maxLength":10}`, `{"maxLength":5}`, "maxLength tightened"},
+		{"raise maxLength", `{"maxLength":10}`, `{"maxLength":20}`, ""},
+		{"remove maxLength", `{"maxLength":10}`, `{}`, ""},
+		{"raise minimum", `{"minimum":1}`, `{"minimum":2}`, "minimum tightened"},
+		{"lower minimum", `{"minimum":5}`, `{"minimum":1}`, ""},
+		{"add minItems", `{"type":"array"}`, `{"type":"array","minItems":1}`, "minItems tightened"},
+		{"raise minItems", `{"type":"array","minItems":1}`, `{"type":"array","minItems":3}`, "minItems tightened"},
+		{"lower maxItems", `{"type":"array","maxItems":6}`, `{"type":"array","maxItems":3}`, "maxItems tightened"},
+		{"items type change", `{"type":"array","items":{"type":"string"}}`, `{"type":"array","items":{"type":"integer"}}`, "[]: type changed"},
+		{"items nested bound", `{"type":"array","items":{"type":"string","minLength":1}}`, `{"type":"array","items":{"type":"string","minLength":4}}`, "[]: minLength tightened"},
+		{"items unchanged", `{"type":"array","items":{"type":"string"}}`, `{"type":"array","items":{"type":"string"}}`, ""},
+		{"enum value removed", `{"enum":["a","b","c"]}`, `{"enum":["a","c"]}`, "enum value b removed"},
+		{"required removed", `{"required":["a","b"]}`, `{"required":["a"]}`, ""},
+		{"additionalProperties false to absent", `{"additionalProperties":false}`, `{}`, ""},
+		{"additionalProperties absent to false", `{}`, `{"additionalProperties":false}`, "additionalProperties closed"},
+		{"format added", `{"type":"string"}`, `{"type":"string","format":"uuid"}`, "format changed"},
+		{"format changed", `{"type":"string","format":"uuid"}`, `{"type":"string","format":"date-time"}`, "format changed"},
+		{"const changed", `{"const":1}`, `{"const":2}`, "const changed"},
+		{"const unchanged", `{"const":1}`, `{"const":1}`, ""},
+	}
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			violations, err := Check([]byte(tc.old), []byte(tc.new))
+			if err != nil {
+				t.Fatalf("Check error: %v", err)
+			}
+			if tc.wantSubstr == "" {
+				if len(violations) != 0 {
+					t.Fatalf("expected compatible, got violations: %v", violations)
+				}
+				return
+			}
+			if !strings.Contains(strings.Join(violations, "\n"), tc.wantSubstr) {
+				t.Fatalf("expected a violation containing %q, got: %v", tc.wantSubstr, violations)
+			}
+		})
+	}
+}

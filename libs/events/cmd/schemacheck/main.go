@@ -25,6 +25,11 @@ func main() {
 		os.Exit(2)
 	}
 
+	if len(files) == 0 {
+		fmt.Fprintf(os.Stderr, "schemacheck: no *.json baseline schemas found in -base %q (missing or empty directory); refusing to pass vacuously\n", *baseDir)
+		os.Exit(2)
+	}
+
 	failed := false
 	for _, baseFile := range files {
 		name := filepath.Base(baseFile)

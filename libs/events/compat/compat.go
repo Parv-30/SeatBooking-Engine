@@ -37,6 +37,12 @@ func walk(path string, o, n map[string]any, out *[]string) {
 	if !reflect.DeepEqual(o["pattern"], n["pattern"]) {
 		add("pattern changed from %v to %v", o["pattern"], n["pattern"])
 	}
+	if !reflect.DeepEqual(o["format"], n["format"]) {
+		add("format changed from %v to %v", o["format"], n["format"])
+	}
+	if !reflect.DeepEqual(o["const"], n["const"]) {
+		add("const changed from %v to %v", o["const"], n["const"])
+	}
 
 	// properties: nothing may disappear; recurse into the ones that remain.
 	oldProps, _ := o["properties"].(map[string]any)
