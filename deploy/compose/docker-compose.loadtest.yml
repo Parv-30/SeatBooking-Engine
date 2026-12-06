@@ -1,0 +1,36 @@
+# Load-test overrides. NEVER part of the core profile; use it explicitly:
+#   docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/docker-compose.loadtest.yml --profile core up -d
+#
+# Seat and Waiting Room verify JWTs against a static JWKS instead of Keycloak, so k6
+# can mint 10k distinct users locally without hammering the identity provider.
+# The token minter (Task 14) writes loadtest/.generated/jwks.json (gitignored) and
+# signs tokens with the matching key; this file only mounts that directory.
+# The issuer stays the Keycloak realm issuer, so the minter must use the same `iss`.
+services:
+  jwks:
+    image: nginx:1.27.3-alpine
+    profiles: ["core"]
+    volumes:
+      - ../../loadtest/.generated:/usr/share/nginx/html:ro
+    mem_limit: 32m
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/jwks.json"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  seat:
+    depends_on:
+      jwks:
+        condition: service_healthy
+    environment:
+      KEYCLOAK_JWKS_URL: http://jwks/jwks.json
+      SEAT_DEV_SEED: "1"
+      HOLD_CONCURRENCY_PER_SHOW: ${HOLD_CONCURRENCY_PER_SHOW:-4096}
+
+  waiting-room:
+    depends_on:
+      jwks:
+        condition: service_healthy
+    environment:
+      KEYCLOAK_JWKS_URL: http://jwks/jwks.json

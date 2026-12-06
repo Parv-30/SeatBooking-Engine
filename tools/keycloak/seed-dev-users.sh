@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Creates dev users customer1/admin1/support1 in realm seatflow. Dev only.
+# Creates dev users customer1/customer2/admin1/support1 in realm seatflow. Dev only.
 . "$(dirname "$0")/../lib.sh"
 
 export MSYS_NO_PATHCONV=1  # Git Bash on Windows would rewrite /opt/... into a host path
@@ -21,5 +21,6 @@ seed_user() { # username role
 }
 
 seed_user customer1 customer
+seed_user customer2 customer
 seed_user admin1 admin
 seed_user support1 support

@@ -78,7 +78,7 @@ services:
 
   kafka-init:
     image: apache/kafka:3.8.0
-    profiles: ["tools"]
+    profiles: ["core", "tools"]
     depends_on:
       kafka:
         condition: service_healthy
@@ -119,6 +119,83 @@ services:
       timeout: 5s
       retries: 30
       start_period: 60s
+
+  # Seat Service (Go, distroless). Migrates as seat_owner on start, then runs as seat_app.
+  # Healthcheck: the binary probes its own /readyz (-healthcheck); the image has no shell or curl.
+  seat:
+    build:
+      context: ../..
+      dockerfile: services/seat/Dockerfile
+    image: seatflow/seat:dev
+    profiles: ["core"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      keycloak:
+        condition: service_healthy
+    environment:
+      LISTEN_ADDR: ":8080"
+      SEAT_DB_URL: postgres://seat_app:${SEAT_APP_PASSWORD:?SEAT_APP_PASSWORD must be set}@postgres:5432/${POSTGRES_DB}
+      SEAT_MIGRATE_DB_URL: postgres://seat_owner:${SEAT_OWNER_PASSWORD:?SEAT_OWNER_PASSWORD must be set}@postgres:5432/${POSTGRES_DB}
+      SEAT_RUN_MIGRATIONS: "1"
+      REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      KAFKA_BROKERS: kafka:19092
+      KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_HOST_PORT:-8080}/realms/seatflow
+      KEYCLOAK_JWKS_URL: http://keycloak:8080/realms/seatflow/protocol/openid-connect/certs
+      ADMISSION_PUBLIC_KEY_B64: ${ADMISSION_PUBLIC_KEY_B64:?run make env to generate the admission keys}
+      HOLD_CONCURRENCY_PER_SHOW: ${HOLD_CONCURRENCY_PER_SHOW:-512}
+      FEED_MAX_SOCKETS: ${FEED_MAX_SOCKETS:-20000}
+      FEED_MAX_SOCKETS_PER_USER: ${FEED_MAX_SOCKETS_PER_USER:-5}
+      FEED_ALLOWED_ORIGINS: ${FEED_ALLOWED_ORIGINS:-}
+    ports:
+      - "127.0.0.1:${SEAT_HOST_PORT:-8090}:8080"
+    mem_limit: 256m
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/seat", "-healthcheck"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+      start_period: 5s
+
+  # Waiting Room (Go, distroless). Holds the admission PRIVATE key; Seat only gets the public key.
+  waiting-room:
+    build:
+      context: ../..
+      dockerfile: services/waiting-room/Dockerfile
+    image: seatflow/waiting-room:dev
+    profiles: ["core"]
+    depends_on:
+      redis:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    environment:
+      LISTEN_ADDR: ":8080"
+      REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_HOST_PORT:-8080}/realms/seatflow
+      KEYCLOAK_JWKS_URL: http://keycloak:8080/realms/seatflow/protocol/openid-connect/certs
+      ADMISSION_PRIVATE_KEY_B64: ${ADMISSION_PRIVATE_KEY_B64:?run make env to generate the admission keys}
+      ADMIT_PER_SEC: ${ADMIT_PER_SEC:-50}
+      JOIN_RATE_PER_SEC: ${JOIN_RATE_PER_SEC:-2}
+    ports:
+      - "127.0.0.1:${WAITING_ROOM_HOST_PORT:-8091}:8080"
+    mem_limit: 128m
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/waiting-room", "-healthcheck"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+      start_period: 3s
 
 volumes:
   pgdata:
