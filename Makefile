@@ -5,7 +5,7 @@ SHELL := bash
 COMPOSE := docker compose -f deploy/compose/docker-compose.yml
 RACE ?= -race
 
-.PHONY: help env up down reset ps logs smoke seed-dev-users test test-go test-java lint
+.PHONY: help env up down reset ps logs smoke seed-dev-users test test-go test-java lint schema-compat
 
 help: ## list targets
 > @grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-18s %s\n", $$1, $$2}'
@@ -50,3 +50,6 @@ lint: ## gofmt, go vet, shell syntax and compose validation
 > cd libs/events && go vet ./... && test -z "$$(gofmt -l .)"
 > bash -n tools/lib.sh tools/checks/*.sh tools/keycloak/*.sh tools/schema-compat.sh
 > $(COMPOSE) --profile core --profile tools config -q
+
+schema-compat: ## fail on backward-incompatible event schema changes (BASE=origin/main)
+> bash tools/schema-compat.sh $(or $(BASE),origin/main)
