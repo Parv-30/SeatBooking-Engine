@@ -129,12 +129,13 @@ Proposed layout; follow what actually exists in the repo if it differs and updat
   /site             (React customer site)
   /admin            (React admin console, separate bundle)
 /libs
-  /events           shared event envelope + schemas (Java and Go bindings)
+  /events           JSON Schema envelope, fixtures, Go module (seatflow/libs/events), Java module (libs/events/java, Maven), schema compat checker
 /deploy
   /compose          docker-compose.yml with profiles
   /helm             charts for kind/k3d
 /loadtest           k6 scripts + invariant check SQL
 /tools              seed scripts, TMDB importer, reconciliation helpers
+                    checks/ (infrastructure smoke checks), keycloak/ (dev user seeding), schema-compat.sh
 /docs               spec, plans, ADRs
 ```
 
@@ -150,19 +151,20 @@ Proposed layout; follow what actually exists in the repo if it differs and updat
 The commands below are the intended conventions. If a target does not exist yet, create it (a root `Makefile` is preferred) rather than inventing ad hoc invocations, and update this section.
 
 ```
-make up            # docker compose --profile core up -d
-make up-obs        # add the observability profile
-make up-ledger     # add the existing Ledger Platform
-make down
-make test          # unit tests, all services
-make test-int      # integration tests (Testcontainers)
-make lint
-make seed          # TMDB import + generated venues/screens/shows
-make loadtest      # k6 hot-show spike, then run reconciliation
-make reconcile     # reconciliation job, prints discrepancies
+make up            # core profile: Postgres, Redis, Kafka (+topics), Keycloak (+dev users)
+make down          # stop (keeps data)
+make reset         # stop and delete data volumes
+make smoke         # infrastructure checks (tools/checks/*.sh)
+make test          # Go + Java unit tests (RACE= to disable -race without a C compiler)
+make lint          # gofmt, go vet, shell syntax, compose validation
+make schema-compat # event schema backward-compatibility vs BASE (default origin/main)
 ```
 
-Per-language defaults: Go: `go test ./...`, `go vet ./...`, `golangci-lint run`, `govulncheck ./...`. Java: Gradle or Maven wrapper from the service directory (`./gradlew test`, or `./mvnw verify`, whichever the repo uses; check before running).
+Targets `up-obs`, `up-ledger`, `test-int`, `seed`, `loadtest`, `reconcile` are added by later sub-projects; do not stub them earlier.
+
+Makefile recipes use `.RECIPEPREFIX := >` (not tabs); run `make` from Git Bash.
+
+Per-language defaults: Go: `go test ./...`, `go vet ./...`, `golangci-lint run`, `govulncheck ./...`. Java: Maven (`mvn -B -f <module>/pom.xml verify`); no wrapper yet.
 
 ## 8. Coding conventions
 
