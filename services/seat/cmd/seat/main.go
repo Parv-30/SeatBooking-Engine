@@ -21,6 +21,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"seatflow/libs/platform/authn"
+	"seatflow/libs/platform/healthcheck"
 	"seatflow/libs/platform/logx"
 	"seatflow/services/seat/internal/api"
 	"seatflow/services/seat/internal/config"
@@ -36,6 +37,17 @@ import (
 )
 
 func main() {
+	if healthcheck.Requested(os.Args[1:]) { // container healthcheck: distroless has no curl
+		addr := os.Getenv("LISTEN_ADDR")
+		if addr == "" {
+			addr = ":8080"
+		}
+		if err := healthcheck.Probe(context.Background(), addr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	log := logx.New("seat")
 	cfg, err := config.Load()
 	if err == nil {

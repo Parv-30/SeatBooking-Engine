@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"seatflow/libs/platform/authn"
+	"seatflow/libs/platform/healthcheck"
 	"seatflow/libs/platform/logx"
 	"seatflow/services/waiting-room/internal/admit"
 	"seatflow/services/waiting-room/internal/api"
@@ -25,6 +27,17 @@ import (
 )
 
 func main() {
+	if healthcheck.Requested(os.Args[1:]) { // container healthcheck: distroless has no curl
+		addr := os.Getenv("LISTEN_ADDR")
+		if addr == "" {
+			addr = ":8080"
+		}
+		if err := healthcheck.Probe(context.Background(), addr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	log := logx.New("waiting-room")
 	cfg, err := config.Load()
 	if err == nil {
