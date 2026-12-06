@@ -244,10 +244,15 @@ func writeBatch(ctx context.Context, pool *pgxpool.Pool, w *outbox.Writer, batch
 		return fmt.Errorf("hold events: begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	for _, env := range envs {
-		if err := w.Add(ctx, tx, env, eventsTopic, env.AggregateID); err != nil {
-			return err
-		}
+	items := make([]outbox.BatchItem, len(envs))
+	for i, env := range envs {
+		items[i] = outbox.BatchItem{Env: env, Topic: eventsTopic, Key: env.AggregateID}
+	}
+	// One sequence allocation per show and a single INSERT: the per-show
+	// aggregate_seq lock (shared with reserve/confirm/release) is held for a
+	// couple of round trips, not one per event.
+	if err := w.AddBatch(ctx, tx, items); err != nil {
+		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("hold events: commit: %w", err)
