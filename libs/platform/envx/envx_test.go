@@ -22,7 +22,7 @@ func TestNew(t *testing.T) {
 		{"unknown role", Actor{ID: "u1", Role: "root"}, map[string]any{}, true},
 		{"empty actor id", Actor{ID: "", Role: "customer"}, map[string]any{}, true},
 		{"non-object payload", Actor{ID: "u1", Role: "customer"}, []int{1}, true},
-		{"bad type", Actor{ID: "u1", Role: "customer"}, nil, true},
+		{"bad type", Actor{ID: "u1", Role: "customer"}, map[string]any{"seatIds": []string{"A1"}}, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -40,6 +40,9 @@ func TestNew(t *testing.T) {
 			raw, _ := json.Marshal(env)
 			if _, err := events.Parse(raw); err != nil {
 				t.Fatalf("does not validate: %v", err)
+			}
+			if env.CausationID != env.CorrelationID {
+				t.Fatalf("causationId %q must default to correlationId %q", env.CausationID, env.CorrelationID)
 			}
 			if env.TraceID != "trace-1" || env.CorrelationID != "corr-1" || env.AggregateSeq != 3 || env.Version != 1 {
 				t.Fatalf("env=%+v", env)

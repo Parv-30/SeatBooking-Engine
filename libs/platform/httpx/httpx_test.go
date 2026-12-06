@@ -3,6 +3,7 @@ package httpx
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -78,6 +79,46 @@ func TestPanicBecomes500JSON(t *testing.T) {
 		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
 			t.Fatalf("content-type=%q", ct)
 		}
+	}
+}
+
+func TestPanicLogHasTypeAndStackButNotTheValue(t *testing.T) {
+	var buf bytes.Buffer
+	h := Middleware(newLog(&buf))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		panic(errors.New("token=s3cr3t-value"))
+	}))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/p", nil))
+	var found bool
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatalf("log line is not JSON: %q", line)
+		}
+		if m["msg"] == "panic in handler" {
+			found = true
+			if m["panicType"] != "*errors.errorString" || m["stack"] == "" || m["stack"] == nil {
+				t.Fatalf("panic log fields: %v", m)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no panic log in %s", buf.String())
+	}
+	if strings.Contains(buf.String(), "s3cr3t-value") {
+		t.Fatal("the panic value leaked into the log")
+	}
+}
+
+// A 1xx informational response must not be taken for the final status.
+func TestInformationalStatusIsNotFinal(t *testing.T) {
+	var buf bytes.Buffer
+	h := Middleware(newLog(&buf))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusEarlyHints)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/p", nil))
+	if !strings.Contains(buf.String(), `"status":204`) {
+		t.Fatalf("final status not logged: %s", buf.String())
 	}
 }
 
