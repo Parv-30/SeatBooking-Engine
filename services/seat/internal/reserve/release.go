@@ -8,6 +8,7 @@ import (
 
 	"seatflow/libs/platform/envx"
 	"seatflow/libs/platform/logx"
+	"seatflow/services/seat/internal/feed"
 )
 
 // ReasonCancelled is the only reason that may release a CONFIRMED seat (the
@@ -63,6 +64,11 @@ func (s *Service) Release(ctx context.Context, bookingID string, seats []Seat, r
 		return ReleaseResult{}, err
 	}
 	if len(res.Released) > 0 {
+		ids := make([]string, len(res.Released))
+		for i, st := range res.Released {
+			ids[i] = st.SeatID
+		}
+		s.d.Feed.Publish(res.ShowID, feed.Changes(feed.StateAvailable, ids...)...)
 		s.cleanupAfterCommit(ctx, job)
 	} else {
 		s.healReplay(ctx, bookingID, res.AlreadyReleased)

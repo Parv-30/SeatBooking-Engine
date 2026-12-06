@@ -31,6 +31,18 @@ type CatalogConsumer struct {
 	store  *layout.Store
 	gate   *redisgate.Gate
 	logger func(msg string, kv ...any)
+	feed   Resyncer
+}
+
+// Resyncer tells live seat feed clients to re-fetch the snapshot. Best effort,
+// non-blocking (the feed never affects correctness).
+type Resyncer interface{ Resync(showID string) }
+
+// WithFeed sets the optional live feed notifier (a show change or cancellation
+// invalidates holds, which produces no per-seat messages).
+func (c *CatalogConsumer) WithFeed(r Resyncer) *CatalogConsumer {
+	c.feed = r
+	return c
 }
 
 // NewCatalogConsumer wires the consumer. logger may be nil.
@@ -158,6 +170,9 @@ func (c *CatalogConsumer) invalidate(ctx context.Context, showID string, version
 			if err = c.store.Reload(ctx, c.gate, showID); err != nil {
 				continue
 			}
+		}
+		if c.feed != nil {
+			c.feed.Resync(showID)
 		}
 		return nil
 	}

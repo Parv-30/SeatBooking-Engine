@@ -35,6 +35,7 @@ import (
 
 	"seatflow/libs/platform/admission"
 	"seatflow/libs/platform/logx"
+	"seatflow/services/seat/internal/feed"
 	"seatflow/services/seat/internal/layout"
 	"seatflow/services/seat/internal/redisgate"
 )
@@ -70,6 +71,16 @@ type Revocations interface {
 	Revoked(ctx context.Context, showID, jti string) (bool, error)
 }
 
+// Feed receives seat state changes for the live seat feed. Publish never
+// blocks or fails (the feed is a display aid, never read by a hold decision).
+type Feed interface {
+	Publish(showID string, changes ...feed.Change)
+}
+
+type nopFeed struct{}
+
+func (nopFeed) Publish(string, ...feed.Change) {}
+
 // Config tunes the Service.
 type Config struct {
 	MaxSeats           int
@@ -87,6 +98,8 @@ type Deps struct {
 	Revocations Revocations
 	Idem        IdemStore
 	Events      Events
+	// Feed is optional (nil disables live feed publishing).
+	Feed Feed
 	// Recovery is optional (nil skips it): the lazy rebuild runs before the first
 	// hold of a show under a new generation.
 	Recovery Recovery
@@ -177,6 +190,9 @@ func NewService(cfg Config, d Deps) *Service {
 	}
 	if d.Events == nil {
 		d.Events = NopEvents{}
+	}
+	if d.Feed == nil {
+		d.Feed = nopFeed{}
 	}
 	return &Service{cfg: cfg, d: d, sems: newShowSems(cfg.ConcurrencyPerShow)}
 }
@@ -348,6 +364,7 @@ func (s *Service) Hold(ctx context.Context, req HoldRequest) (Reply, *Error) {
 		finished = true
 	}
 	s.emitHeld(ctx, req, resp, st.ShowVersion, gen)
+	s.publishHeld(req.ShowID, resp.SeatIDs, resp.ExpiresAt)
 	return Reply{Status: http.StatusCreated, Body: body}, nil
 }
 
@@ -537,12 +554,16 @@ func (s *Service) checkAdmission(ctx context.Context, userID, showID, token stri
 // Renew extends the caller's HELD hold once.
 func (s *Service) Renew(ctx context.Context, userID, showID, holdID string) (Reply, *Error) {
 	var out Reply
+	var seats []string
 	e := s.ownerOp(ctx, userID, showID, holdID, func(c context.Context, gen int64) (redisgate.Result, error) {
-		return s.d.Gate.Renew(c, showID, userID, holdID, gen, s.cfg.HoldTTL)
+		res, err := s.d.Gate.Renew(c, showID, userID, holdID, gen, s.cfg.HoldTTL)
+		seats = res.HoldSeats
+		return res, err
 	}, func() {
 		exp := s.d.Now().Add(s.cfg.HoldTTL).UTC().Format(time.RFC3339Nano)
 		b, _ := json.Marshal(RenewResponse{HoldID: holdID, ExpiresAt: exp})
 		out = Reply{Status: http.StatusOK, Body: b}
+		s.publishHeld(showID, seats, exp) // the new expiry
 	})
 	return out, e
 }
@@ -550,11 +571,15 @@ func (s *Service) Renew(ctx context.Context, userID, showID, holdID string) (Rep
 // Release releases the caller's hold.
 func (s *Service) Release(ctx context.Context, userID, showID, holdID string) *Error {
 	var gen int64
+	var seats []string
 	e := s.ownerOp(ctx, userID, showID, holdID, func(c context.Context, g int64) (redisgate.Result, error) {
 		gen = g
-		return s.d.Gate.Release(c, showID, userID, holdID, g)
+		res, err := s.d.Gate.Release(c, showID, userID, holdID, g)
+		seats = res.HoldSeats
+		return res, err
 	}, func() {})
 	if e == nil {
+		s.d.Feed.Publish(showID, feed.Changes(feed.StateAvailable, seats...)...)
 		ev := SeatHoldReleased{ShowID: showID, HoldID: holdID, UserID: userID, Reason: "RELEASED", Generation: gen}
 		ectx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.OpTimeout)
 		defer cancel()
@@ -620,6 +645,16 @@ func (s *Service) ownerOp(ctx context.Context, userID, showID, holdID string,
 		return errf(http.StatusBadRequest, "VALIDATION_ERROR", "invalid request")
 	}
 	return errf(http.StatusInternalServerError, "INTERNAL", "internal error")
+}
+
+// publishHeld tells the live feed that seats are HELD until expiresAt. Best
+// effort and non-blocking: a feed problem never affects the hold.
+func (s *Service) publishHeld(showID string, seatIDs []string, expiresAt string) {
+	ch := make([]feed.Change, len(seatIDs))
+	for i, id := range seatIDs {
+		ch[i] = feed.Change{SeatID: id, State: feed.StateHeld, ExpiresAt: expiresAt}
+	}
+	s.d.Feed.Publish(showID, ch...)
 }
 
 func (s *Service) emitHeld(ctx context.Context, req HoldRequest, resp HoldResponse, version, gen int64) {

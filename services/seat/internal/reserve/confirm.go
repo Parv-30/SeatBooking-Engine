@@ -11,6 +11,7 @@ import (
 
 	"seatflow/libs/platform/envx"
 	"seatflow/libs/platform/logx"
+	"seatflow/services/seat/internal/feed"
 )
 
 var seatRe = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,32}$`)
@@ -124,6 +125,11 @@ func (s *Service) Confirm(ctx context.Context, bookingID string, seats []Seat) (
 	}
 	// Best effort, after Postgres decided. Runs for replays too (heals Redis).
 	s.afterConfirm(ctx, bookingID, res.ShowID)
+	ids := make([]string, len(res.Seats))
+	for i, st := range res.Seats {
+		ids[i] = st.SeatID
+	}
+	s.d.Feed.Publish(res.ShowID, feed.Changes(feed.StateConfirmed, ids...)...)
 	return res, nil
 }
 

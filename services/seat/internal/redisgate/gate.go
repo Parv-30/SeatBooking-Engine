@@ -36,6 +36,10 @@ type Result struct {
 	Err         string   `json:"err,omitempty"`
 	FailedSeats []string `json:"seats,omitempty"`
 	Counter     int64    `json:"counter,omitempty"`
+	// HoldSeats is the hold's seat list as read from its record by Renew,
+	// Release, ToReserving, ToReserved and AbortReserving (Go side only; the
+	// script re-checks it atomically). The live seat feed uses it.
+	HoldSeats []string `json:"-"`
 }
 
 // HoldParams are the inputs of Hold.
@@ -213,7 +217,9 @@ func (g *Gate) holdScript(ctx context.Context, sc *redis.Script, showID, userID,
 		keys = append(keys, seatKey(showID, s))
 		args = append(args, s)
 	}
-	return run(ctx, sc, g.rdb, keys, args)
+	r, err := run(ctx, sc, g.rdb, keys, args)
+	r.HoldSeats = seats
+	return r, err
 }
 
 // Renew extends a HELD hold once.
@@ -296,6 +302,74 @@ func (g *Gate) SeatStates(ctx context.Context, showID string, seatIDs []string) 
 		}
 	}
 	return out, nil
+}
+
+// SeatKeyState is one seat as the live seat map sees its Redis key.
+type SeatKeyState struct {
+	// State is "FREE" (no key), "HELD" (a hold's key) or "RESERVED" (an owner
+	// marker: Postgres says a booking owns the seat).
+	State string
+	// TTL is the remaining life of a HELD key (zero when unknown or no expiry).
+	TTL time.Duration
+}
+
+// SeatKeyStates reads the seat keys with chunked MGET plus a pipelined PTTL for
+// held seats. It is read-only and only feeds the display snapshot: no hold or
+// reserve decision depends on it.
+func (g *Gate) SeatKeyStates(ctx context.Context, showID string, seatIDs []string) (map[string]SeatKeyState, error) {
+	if err := checkID("showID", showID); err != nil {
+		return nil, err
+	}
+	out := make(map[string]SeatKeyState, len(seatIDs))
+	const chunk = 1000
+	for from := 0; from < len(seatIDs); from += chunk {
+		part := seatIDs[from:min(from+chunk, len(seatIDs))]
+		keys := make([]string, len(part))
+		for i, s := range part {
+			keys[i] = seatKey(showID, s)
+		}
+		vals, err := g.rdb.MGet(ctx, keys...).Result()
+		if err != nil {
+			return nil, fmt.Errorf("redisgate: mget: %w", err)
+		}
+		var heldIdx []int
+		for i, v := range vals {
+			raw, _ := v.(string)
+			switch {
+			case v == nil:
+				out[part[i]] = SeatKeyState{State: "FREE"}
+			case isMarkerValue(raw):
+				out[part[i]] = SeatKeyState{State: "RESERVED"}
+			default:
+				out[part[i]] = SeatKeyState{State: "HELD"}
+				heldIdx = append(heldIdx, i)
+			}
+		}
+		if len(heldIdx) == 0 {
+			continue
+		}
+		cmds, _ := g.rdb.Pipelined(ctx, func(p redis.Pipeliner) error {
+			for _, i := range heldIdx {
+				p.PTTL(ctx, keys[i])
+			}
+			return nil
+		})
+		for n, i := range heldIdx {
+			if n < len(cmds) {
+				if d, err := cmds[n].(*redis.DurationCmd).Result(); err == nil && d > 0 {
+					out[part[i]] = SeatKeyState{State: "HELD", TTL: d}
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+func isMarkerValue(v string) bool {
+	var m struct {
+		H string `json:"h"`
+	}
+	return json.Unmarshal([]byte(v), &m) == nil && strings.HasPrefix(m.H, OwnerMarkPrefix)
 }
 
 // SetGeneration publishes the current generation (generation manager only).

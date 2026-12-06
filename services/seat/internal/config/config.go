@@ -37,6 +37,11 @@ type Config struct {
 	// per replica; over the bound requests get 503 immediately (never queued).
 	HoldConcurrencyPerShow int
 	RunMigrations          bool // SEAT_RUN_MIGRATIONS=1: migrate as owner at start-up
+
+	// Live seat feed (WebSocket). Limits are per replica.
+	FeedMaxSockets        int      // FEED_MAX_SOCKETS (default 20000)
+	FeedMaxSocketsPerUser int      // FEED_MAX_SOCKETS_PER_USER (default 5)
+	FeedAllowedOrigins    []string // FEED_ALLOWED_ORIGINS: comma-separated Origin host patterns; empty = same host only
 }
 
 // Load reads configuration from the process environment.
@@ -91,6 +96,8 @@ func LoadFrom(get func(string) string) (Config, error) {
 		MaxSeats:              6,
 
 		HoldConcurrencyPerShow: 512,
+		FeedMaxSockets:         20000,
+		FeedMaxSocketsPerUser:  5,
 		RunMigrations:          strings.TrimSpace(get("SEAT_RUN_MIGRATIONS")) == "1",
 	}
 	for _, b := range strings.Split(req("KAFKA_BROKERS"), ",") {
@@ -113,6 +120,24 @@ func LoadFrom(get func(string) string) (Config, error) {
 			errs = append(errs, fmt.Errorf("HOLD_CONCURRENCY_PER_SHOW: invalid positive integer %q", v))
 		} else {
 			c.HoldConcurrencyPerShow = n
+		}
+	}
+	for _, f := range []struct {
+		key string
+		dst *int
+	}{{"FEED_MAX_SOCKETS", &c.FeedMaxSockets}, {"FEED_MAX_SOCKETS_PER_USER", &c.FeedMaxSocketsPerUser}} {
+		if v := strings.TrimSpace(get(f.key)); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 {
+				errs = append(errs, fmt.Errorf("%s: invalid positive integer %q", f.key, v))
+			} else {
+				*f.dst = n
+			}
+		}
+	}
+	for _, o := range strings.Split(get("FEED_ALLOWED_ORIGINS"), ",") {
+		if o = strings.TrimSpace(o); o != "" {
+			c.FeedAllowedOrigins = append(c.FeedAllowedOrigins, o)
 		}
 	}
 	if c.ReserveHardCap < c.ReserveBase {
