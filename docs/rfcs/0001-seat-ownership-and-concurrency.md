@@ -1,6 +1,6 @@
 # RFC 0001: Seat Ownership and Concurrency
 
-- Status: Draft (for review; gate for sub-project 2, Seat Service + Waiting Room)
+- Status: Accepted 2026-12-06 (decisions in section 13 approved by the owner; gate for sub-project 2, Seat Service + Waiting Room)
 - Date: 2026-12-06
 - Authority: design spec rev 3 (`docs/superpowers/specs/2026-12-06-booking-engine-design.md`, sections 4.1-4.5, 6). If this RFC and the spec disagree, the spec wins and this RFC is wrong.
 - Scope: Seat Service ownership model, Redis hold script, generation fencing, `ReserveSeats` / `ConfirmSeats` / release, expiry, recovery, show-change handling, live feed. Out of scope: booking and payment sagas (RFC 0002), waiting-room internals beyond the token contract.
@@ -159,7 +159,7 @@ Status codes: `409 SEAT_ALREADY_HELD` (expected contention, carries failing seat
 - **Idempotency tests**: repeat `ReserveSeats`/`ConfirmSeats`/release; stale-version release is a no-op.
 - **Early k6** (build-order item 2): single hot show, ramp to 1k then 10k VUs, then run the invariant SQL (`loadtest/`). Pass: zero discrepancies, hold p99 < 150 ms.
 
-## 13. Decisions requested
+## 13. Decisions (all four approved 2026-12-06)
 
 1. **Hash-tagged keys per show** (section 3): accepted unless you object; negligible cost.
 2. **Expiry sweeper in Seat Service**, not a separate job: simpler, uses `SKIP LOCKED`.
