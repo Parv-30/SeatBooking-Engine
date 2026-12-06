@@ -112,8 +112,11 @@ type Service struct {
 	Hooks Hooks
 }
 
-// NewService builds a Service. Zero timeouts take defaults.
-func NewService(cfg Config, d Deps) *Service {
+// NewService builds a Service. Zero timeouts take defaults; HardCap must be positive.
+func NewService(cfg Config, d Deps) (*Service, error) {
+	if cfg.HardCap <= 0 {
+		return nil, errors.New("reserve: HardCap must be positive (RESERVE_HARD_CAP)")
+	}
 	if cfg.OpTimeout <= 0 {
 		cfg.OpTimeout = 2 * time.Second
 	}
@@ -126,7 +129,7 @@ func NewService(cfg Config, d Deps) *Service {
 	if d.Log == nil {
 		d.Log = slog.Default()
 	}
-	return &Service{cfg: cfg, d: d}
+	return &Service{cfg: cfg, d: d}, nil
 }
 
 // Fencing is the (generation, counter) token returned by Hold.
@@ -193,6 +196,9 @@ var (
 	errInFlight   = errf(http.StatusConflict, "RESERVE_IN_PROGRESS", "another reserve attempt for this hold is in flight, retry shortly")
 )
 
+// minTTL is the shortest reservation we accept; below it Redis TTLs degenerate to 0 ms.
+const minTTL = time.Second
+
 var idRe = regexp.MustCompile(`^[A-Za-z0-9_.:@-]{1,128}$`)
 
 func validate(r Request) *Error {
@@ -210,15 +216,15 @@ func validate(r Request) *Error {
 		return bad("invalid showVersion")
 	case r.Fencing.Generation < 1 || r.Fencing.Counter < 1:
 		return bad("invalid fencing token")
-	case r.Deadline.IsZero() || !r.Deadline.After(time.Now()):
-		return bad("deadline must be in the future")
+	case r.Deadline.IsZero() || time.Until(r.Deadline) < minTTL:
+		return bad("deadline must be at least 1s in the future")
 	}
 	return nil
 }
 
 func (s *Service) deadlineTTL(r Request) time.Duration {
 	ttl := time.Until(r.Deadline)
-	if s.cfg.HardCap > 0 && ttl > s.cfg.HardCap {
+	if ttl > s.cfg.HardCap {
 		ttl = s.cfg.HardCap
 	}
 	return ttl
@@ -352,19 +358,24 @@ func (s *Service) existing(ctx context.Context, req Request) (Result, bool, erro
 	c, cancel := context.WithTimeout(ctx, s.cfg.TxTimeout)
 	defer cancel()
 	rows, err := s.d.Pool.Query(c,
-		`SELECT show_id, seat_id, ownership_version, reserved_until FROM seat_booking WHERE booking_id = $1 ORDER BY seat_id`, req.BookingID)
+		`SELECT show_id, seat_id, ownership_version, reserved_until,
+		        (status = 'PENDING_PAYMENT' AND reserved_until <= statement_timestamp())
+		   FROM seat_booking WHERE booking_id = $1 ORDER BY seat_id`, req.BookingID)
 	if err != nil {
 		return Result{}, false, dbErr(ctx, "read existing reservation", err)
 	}
 	defer rows.Close()
 	res := Result{BookingID: req.BookingID, Replayed: true}
+	expired := false
 	for rows.Next() {
 		var show, seat string
 		var ver int64
 		var until time.Time
-		if err := rows.Scan(&show, &seat, &ver, &until); err != nil {
+		var exp bool
+		if err := rows.Scan(&show, &seat, &ver, &until, &exp); err != nil {
 			return Result{}, false, dbErr(ctx, "scan existing reservation", err)
 		}
+		expired = expired || exp
 		if res.ShowID != "" && res.ShowID != show {
 			return Result{}, false, errf(http.StatusConflict, "BOOKING_ID_CONFLICT", "bookingId owns seats in several shows")
 		}
@@ -382,6 +393,24 @@ func (s *Service) existing(ctx context.Context, req Request) (Result, bool, erro
 	}
 	if res.ShowID != req.ShowID {
 		return Result{}, false, errf(http.StatusConflict, "BOOKING_ID_CONFLICT", "bookingId is already bound to another show")
+	}
+	rows.Close()
+	// The replay must come from the very same reservation: same hold, user and
+	// show version as the call that created it (read from the immutable
+	// reservation record). Anything else is a reused bookingId.
+	var holdID, userID string
+	var version int64
+	err = s.d.Pool.QueryRow(c, `SELECT hold_id, user_id, show_version FROM reservation WHERE booking_id = $1`, req.BookingID).Scan(&holdID, &userID, &version)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows): // reserved before migration 0003: no record to compare
+	case err != nil:
+		return Result{}, false, dbErr(ctx, "read reservation record", err)
+	case holdID != req.HoldID || userID != req.UserID || version != req.ShowVersion:
+		return Result{}, false, errf(http.StatusConflict, "BOOKING_ID_CONFLICT", "bookingId belongs to a different reservation")
+	}
+	if expired {
+		// Booking treats this as a lost reservation. No Redis repair: the expiry sweeper owns the rows.
+		return Result{}, false, errf(http.StatusConflict, "RESERVATION_EXPIRED", "the reservation has expired")
 	}
 	return res, true, nil
 }
@@ -475,6 +504,11 @@ func (s *Service) runTx(ctx context.Context, req Request, seats []string, gen in
 		req.ShowID, req.BookingID, ids, vers); err != nil {
 		return Result{}, false, dbErr(ctx, "write history", err)
 	}
+	if _, err := tx.Exec(tctx,
+		`INSERT INTO reservation (booking_id, show_id, hold_id, user_id, show_version, seat_ids) VALUES ($1,$2,$3,$4,$5,$6)`,
+		req.BookingID, req.ShowID, req.HoldID, req.UserID, req.ShowVersion, ids); err != nil {
+		return Result{}, false, dbErr(ctx, "write reservation record", err)
+	}
 	// 5. outbox, last (takes the aggregate_seq row lock until commit).
 	env, err := envx.New(Producer, "SeatsReserved", req.ShowID, 0, envx.Actor{ID: req.UserID, Role: "customer"}, ctx, map[string]any{
 		"bookingId": req.BookingID, "showId": req.ShowID, "holdId": req.HoldID, "userId": req.UserID, "showVersion": req.ShowVersion,
@@ -540,7 +574,11 @@ func (s *Service) afterInsertError(ctx context.Context, req Request, seats []str
 	}
 	if mine == len(seats) {
 		// A concurrent duplicate of this very booking committed first.
-		if res, found, e := s.existing(ctx, req); e == nil && found {
+		res, found, e := s.existing(ctx, req)
+		if e != nil {
+			return Result{}, false, e
+		}
+		if found {
 			return res, false, nil
 		}
 	}

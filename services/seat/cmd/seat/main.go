@@ -87,9 +87,12 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	go func() { defer wg.Done(); gen.Run(ctx) }()
 
 	recovery := reserve.NewRecovery(pool, gate, gen, log)
-	reserveSvc := reserve.NewService(reserve.Config{HardCap: cfg.ReserveHardCap, ReservingTTL: cfg.ReservingTTL}, reserve.Deps{
+	reserveSvc, err := reserve.NewService(reserve.Config{HardCap: cfg.ReserveHardCap, ReservingTTL: cfg.ReservingTTL}, reserve.Deps{
 		Pool: pool, Gate: gate, Gen: gen, Outbox: outbox.New(), Rebuilder: recovery, Log: log,
 	})
+	if err != nil {
+		return err
+	}
 
 	svc := hold.NewService(hold.Config{
 		MaxSeats: cfg.MaxSeats, HoldTTL: cfg.HoldTTL, ConcurrencyPerShow: cfg.HoldConcurrencyPerShow,

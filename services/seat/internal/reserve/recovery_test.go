@@ -264,7 +264,10 @@ func TestReserveTriggersLazyRebuild(t *testing.T) {
 	f.insertOwned("A5", "bk-old", "PENDING_PAYMENT", 10)
 	f.wipeRedis()
 	f.bump("reserve-test-run-lazy")
-	svc := reserve.NewService(f.cfg, reserve.Deps{Pool: f.pool, Gate: f.gate, Gen: f.gen, Outbox: outbox.New(), Rebuilder: f.rec, Log: quiet()})
+	svc, err := reserve.NewService(f.cfg, reserve.Deps{Pool: f.pool, Gate: f.gate, Gen: f.gen, Outbox: outbox.New(), Rebuilder: f.rec, Log: quiet()})
+	if err != nil {
+		t.Fatal(err)
+	}
 	h := f.mustHold("u1", "A1")
 	if _, err := svc.Reserve(ctx, f.req(h, newBooking())); err != nil {
 		t.Fatal(err)

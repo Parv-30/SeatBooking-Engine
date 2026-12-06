@@ -28,7 +28,7 @@ import (
 
 // Tables lists every seat table that is emptied at test start.
 var Tables = []string{
-	"aggregate_seq", "redis_generation", "show_layout", "show_state", "seat_booking", "seat_hold_history",
+	"reservation", "aggregate_seq", "redis_generation", "show_layout", "show_state", "seat_booking", "seat_hold_history",
 	"booking_hold_flag", "processed_event", "outbox",
 }
 
