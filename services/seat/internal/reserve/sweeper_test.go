@@ -225,6 +225,36 @@ func TestSweepReleasesRowsTheRebuildMarkedWithTheFloor(t *testing.T) {
 
 // A row another transaction holds locked (a confirm or release in flight, or
 // another sweeper) is skipped, never waited on, and released on a later pass.
+// A booking with ONE row locked elsewhere is not expired partially: nothing of
+// it is released (and no partial event written) until all its rows are free.
+func TestSweepNeverExpiresASubsetOfABooking(t *testing.T) {
+	f := newFX(t, 30)
+	ctx := context.Background()
+	_, bk, res := f.reserveFor("u1", "A1", "A2")
+	f.expire(bk, time.Minute)
+	tx, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM seat_booking WHERE booking_id=$1 AND seat_id=$2 FOR UPDATE`, bk, res.Seats[1].SeatID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.newSweeper().Sweep(ctx); err != nil || got.Seats != 0 {
+		t.Fatalf("sweep with one row locked: %+v %v", got, err)
+	}
+	if f.rowsOf(bk) != 2 || len(f.outboxEvents("SeatsExpired")) != 0 {
+		t.Fatal("a subset of the booking was expired")
+	}
+	_ = tx.Rollback(ctx)
+	if got, err := f.newSweeper().Sweep(ctx); err != nil || got.Seats != 2 {
+		t.Fatalf("sweep after unlock: %+v %v", got, err)
+	}
+	if len(f.outboxEvents("SeatsExpired")) != 1 {
+		t.Fatal("expected one SeatsExpired for the whole booking")
+	}
+}
+
 func TestSweepSkipsLockedRows(t *testing.T) {
 	f := newFX(t, 30)
 	ctx := context.Background()
