@@ -1,0 +1,13 @@
+# secrets and local env (only the example is committed)
+.env
+!.env.example
+
+# build output and tooling
+.tmp/
+target/
+node_modules/
+dist/
+*.log
+*.exe
+.idea/
+.vscode/
