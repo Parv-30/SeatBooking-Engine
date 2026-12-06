@@ -17,6 +17,8 @@ var payloadFS embed.FS
 var payloadSchemaFiles = map[string]string{
 	"ShowUpserted":     "catalog.show-upserted.v1.json",
 	"ShowCancelled":    "catalog.show-cancelled.v1.json",
+	"SeatHeld":         "seat.seat-held.v1.json",
+	"SeatHoldReleased": "seat.seat-hold-released.v1.json",
 	"SeatsReserved":    "seat.seats-reserved.v1.json",
 	"SeatsConfirmed":   "seat.seats-confirmed.v1.json",
 	"SeatsReleased":    "seat.seats-released.v1.json",
