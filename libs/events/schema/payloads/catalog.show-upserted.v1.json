@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://seatflow.dev/schemas/payloads/catalog.show-upserted.v1.json",
+  "title": "ShowUpserted payload v1 (catalog.events)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["showId", "showVersion", "status", "hot", "layoutVersion", "seatIds"],
+  "properties": {
+    "showId": { "type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9_.:-]+$" },
+    "showVersion": { "type": "integer", "minimum": 1 },
+    "status": { "enum": ["OPEN", "CLOSED"] },
+    "hot": { "type": "boolean" },
+    "layoutVersion": { "type": "integer", "minimum": 0 },
+    "seatIds": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1, "pattern": "^[^,]+$" }
+    }
+  }
+}
