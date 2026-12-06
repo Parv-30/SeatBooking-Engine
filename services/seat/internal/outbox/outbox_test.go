@@ -6,8 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"seatflow/libs/events"
 	"seatflow/libs/platform/envx"
@@ -180,5 +184,132 @@ func TestAddRejectsInvalidAndWritesNothing(t *testing.T) {
 	_ = pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM outbox) + (SELECT count(*) FROM aggregate_seq)`).Scan(&n)
 	if n != 0 {
 		t.Fatalf("invalid events left %d rows behind", n)
+	}
+}
+
+// recordingTx counts statements issued after the first aggregate_seq upsert,
+// i.e. while the per-aggregate lock is held.
+type recordingTx struct {
+	pgx.Tx
+	locked bool
+	after  int
+}
+
+func (r *recordingTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if strings.Contains(sql, "aggregate_seq") {
+		r.locked = true
+	} else if r.locked {
+		r.after++
+	}
+	return r.Tx.QueryRow(ctx, sql, args...)
+}
+
+func (r *recordingTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if r.locked {
+		r.after++
+	}
+	return r.Tx.Exec(ctx, sql, args...)
+}
+
+func TestAddBatchGaplessSeqAndShortLockWindow(t *testing.T) {
+	pool := dbtest.Pool(t)
+	ctx := context.Background()
+	w := outbox.New()
+	tx, _ := pool.Begin(ctx)
+	if err := w.Add(ctx, tx, confirmed(t, "agg-a"), "seat.events", "agg-a"); err != nil { // seq 1
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	var items []outbox.BatchItem
+	for i := 0; i < 300; i++ {
+		agg := "agg-a"
+		if i%3 == 0 {
+			agg = "agg-b"
+		}
+		items = append(items, outbox.BatchItem{Env: confirmed(t, agg), Topic: "seat.events", Key: agg})
+	}
+	tx, _ = pool.Begin(ctx)
+	rec := &recordingTx{Tx: tx}
+	if err := w.AddBatch(ctx, rec, items); err != nil {
+		t.Fatal(err)
+	}
+	// 300 events, 2 aggregates: the lock window is ONE statement (the bulk insert).
+	if rec.after != 1 {
+		t.Fatalf("%d statements ran while the aggregate locks were held, want 1", rec.after)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := pool.Query(ctx, `SELECT aggregate_id, aggregate_seq, body FROM outbox ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	next := map[string]int64{"agg-a": 2, "agg-b": 1} // agg-a already used seq 1
+	first := true
+	for rows.Next() {
+		var agg string
+		var seq int64
+		var body []byte
+		if err := rows.Scan(&agg, &seq, &body); err != nil {
+			t.Fatal(err)
+		}
+		if first { // the single Add row
+			first = false
+			continue
+		}
+		if seq != next[agg] {
+			t.Fatalf("%s: seq %d, want %d (gapless, in slice order)", agg, seq, next[agg])
+		}
+		next[agg]++
+		env, err := events.Parse(body)
+		if err != nil || env.AggregateSeq != seq {
+			t.Fatalf("body seq %d vs column %d (%v)", env.AggregateSeq, seq, err)
+		}
+	}
+	if next["agg-a"] != 202 || next["agg-b"] != 101 {
+		t.Fatalf("totals a=%d b=%d", next["agg-a"], next["agg-b"])
+	}
+}
+
+// A reserve-style Add on the same show is not held up by a big hold-event
+// batch being prepared: nothing is locked until the batch's single insert.
+func TestAddBatchPreparationDoesNotBlockOtherWriters(t *testing.T) {
+	pool := dbtest.Pool(t)
+	ctx := context.Background()
+	w := outbox.New()
+	var items []outbox.BatchItem
+	for i := 0; i < 2000; i++ {
+		items = append(items, outbox.BatchItem{Env: confirmed(t, "agg-a"), Topic: "seat.events", Key: "agg-a"})
+	}
+	done := make(chan error, 1)
+	go func() {
+		tx, _ := pool.Begin(ctx)
+		defer tx.Rollback(ctx)
+		if err := w.AddBatch(ctx, tx, items); err != nil {
+			done <- err
+			return
+		}
+		done <- tx.Commit(ctx)
+	}()
+	// Meanwhile another writer commits to the same aggregate.
+	for i := 0; i < 5; i++ {
+		tx, _ := pool.Begin(ctx)
+		if err := w.Add(ctx, tx, confirmed(t, "agg-a"), "seat.events", "agg-a"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	var n, distinct int64
+	if err := pool.QueryRow(ctx, `SELECT count(*), count(DISTINCT aggregate_seq) FROM outbox`).Scan(&n, &distinct); err != nil || n != 2005 || distinct != 2005 {
+		t.Fatalf("rows %d distinct seq %d (%v): sequences must be unique and gapless", n, distinct, err)
 	}
 }
