@@ -64,7 +64,8 @@ func (c Config) withDefaults() Config {
 	return c
 }
 
-// Manager keeps Postgres and Redis agreed on the current generation.
+// Manager keeps Postgres and Redis agreed on the current generation. Its pool
+// needs MaxConns >= 2 (see lock).
 type Manager struct {
 	pool *pgxpool.Pool
 	rdb  *redis.Client
@@ -307,9 +308,16 @@ func (m *Manager) readOrCreate(ctx context.Context, runID string) (row, bool, er
 // holds it until after the Redis publish, so a replica that deleted sf:gen or
 // observed a half-finished bump can never trigger a second bump for the same
 // event. try-lock with retries bounds the wait (LockTimeout) and honours ctx.
+// It needs TWO pool connections at once (this dedicated session plus the
+// ordinary queries run while it is held), so the pool must have MaxConns >= 2
+// (the pgxpool default is max(4, NumCPU)).
 // release drops the connection if the unlock fails, which frees the lock.
 func (m *Manager) lock(ctx context.Context) (release func(), err error) {
-	conn, err := m.pool.Acquire(ctx)
+	// Bounded: with every pool connection busy (or Postgres down) Acquire would
+	// otherwise wait for as long as the caller's ctx allows.
+	actx, acancel := m.opCtx(ctx)
+	conn, err := m.pool.Acquire(actx)
+	acancel()
 	if err != nil {
 		return nil, fmt.Errorf("acquire conn: %w", err)
 	}
