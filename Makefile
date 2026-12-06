@@ -11,8 +11,10 @@ GO_MODULES := libs/events libs/platform services/seat services/waiting-room
 help: ## list targets
 > @grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-18s %s\n", $$1, $$2}'
 
-env: ## create deploy/compose/.env from the example if it is missing
+env: ## create deploy/compose/.env if missing; add generated dev keys/secrets that are absent
 > @test -f deploy/compose/.env || cp deploy/compose/.env.example deploy/compose/.env
+> @grep -q '^ADMISSION_PRIVATE_KEY_B64=' deploy/compose/.env || go run tools/devkeys/main.go >> deploy/compose/.env
+> @grep -q '^SVC_CLIENT_SECRET=' deploy/compose/.env || echo 'SVC_CLIENT_SECRET=change-me-dev-only-svc-secret' >> deploy/compose/.env
 
 up: env ## start the core profile, create topics and dev users
 > $(COMPOSE) --profile core up -d --wait
