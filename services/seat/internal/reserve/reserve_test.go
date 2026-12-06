@@ -705,3 +705,46 @@ func TestHardCapAndMinimumDeadlineValidated(t *testing.T) {
 		t.Fatalf("3s deadline: %v", err)
 	}
 }
+
+// A bookingId whose reservation was released must not be reusable: the
+// immutable reservation record answers BOOKING_ID_CONFLICT (409), not a 503.
+func TestReusedReleasedBookingIDIsConflict(t *testing.T) {
+	f := newFX(t, 30)
+	ctx := context.Background()
+	_, bk, res := f.reserveFor("u1", "A1", "A2")
+	if _, err := f.svc.Release(ctx, bk, res.Seats, "PAYMENT_FAILED"); err != nil {
+		t.Fatal(err)
+	}
+	h2 := f.mustHold("u1", "A3")
+	_, err := f.svc.Reserve(ctx, f.req(h2, bk))
+	f.wantCode(err, http.StatusConflict, "BOOKING_ID_CONFLICT")
+	if f.rowsOf(bk) != 0 {
+		t.Fatal("the reused bookingId got rows")
+	}
+}
+
+// The seat of a released reservation can be reserved by a different booking.
+func TestSameSeatReReservedByDifferentBookingAfterRelease(t *testing.T) {
+	f := newFX(t, 30)
+	ctx := context.Background()
+	_, bkA, resA := f.reserveFor("u1", "A1", "A2")
+	if _, err := f.svc.Release(ctx, bkA, resA.Seats, "PAYMENT_FAILED"); err != nil {
+		t.Fatal(err)
+	}
+	_, bkB, resB := f.reserveFor("u2", "A1", "A2")
+	if f.rowsOf(bkA) != 0 || f.rowsOf(bkB) != 2 {
+		t.Fatalf("rows A=%d B=%d", f.rowsOf(bkA), f.rowsOf(bkB))
+	}
+	for i, st := range resB.Seats {
+		if st.OwnershipVersion <= resA.Seats[i].OwnershipVersion {
+			t.Fatalf("ownership_version did not advance: %d <= %d", st.OwnershipVersion, resA.Seats[i].OwnershipVersion)
+		}
+	}
+	// A's stale release/confirm must not touch B.
+	if got, err := f.svc.Release(ctx, bkA, resA.Seats, "PAYMENT_FAILED"); err != nil || len(got.Released) != 0 {
+		t.Fatalf("stale release: %+v %v", got, err)
+	}
+	if f.rowsOf(bkB) != 2 {
+		t.Fatal("A's stale release removed B's rows")
+	}
+}
