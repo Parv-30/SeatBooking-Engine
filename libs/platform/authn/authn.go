@@ -40,6 +40,13 @@ type Config struct {
 	// ForcedRefreshInterval bounds fetches forced by an unknown kid (default 5s).
 	ForcedRefreshInterval time.Duration
 	HTTPClient            *http.Client // default: 5s timeout
+	// FetchTimeout bounds one JWKS fetch whatever HTTPClient is (default 5s).
+	FetchTimeout time.Duration
+	// MaxStaleness is how long cached keys keep being served while refreshes
+	// fail (default 24h). Past it the keys are dropped and verification fails
+	// closed with ErrJWKSUnavailable until a fetch succeeds, so a revoked or
+	// rotated-out key cannot be trusted forever during a long Keycloak outage.
+	MaxStaleness time.Duration
 }
 
 // User is the authenticated caller.
@@ -102,6 +109,12 @@ func New(cfg Config) (*Verifier, error) {
 	}
 	if cfg.ForcedRefreshInterval <= 0 {
 		cfg.ForcedRefreshInterval = 5 * time.Second
+	}
+	if cfg.FetchTimeout <= 0 {
+		cfg.FetchTimeout = 5 * time.Second
+	}
+	if cfg.MaxStaleness <= 0 {
+		cfg.MaxStaleness = 24 * time.Hour
 	}
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = &http.Client{Timeout: 5 * time.Second}
@@ -208,6 +221,9 @@ func (v *Verifier) key(ctx context.Context, kid string) (any, error) {
 	v.mu.Lock()
 	now := time.Now()
 	fetched := false
+	if v.keys != nil && now.Sub(v.fetchedAt) > v.cfg.MaxStaleness {
+		v.keys = nil // too old to trust: take the cold-start path (fetch or fail closed)
+	}
 	if v.keys == nil {
 		if v.inflight != nil || now.Sub(v.lastAttempt) >= v.cfg.MinFetchInterval {
 			c := v.startLocked(now)
@@ -281,7 +297,9 @@ func (v *Verifier) startLocked(now time.Time) *fetchCall {
 }
 
 func (v *Verifier) fetch() (map[string]any, error) {
-	req, err := http.NewRequest(http.MethodGet, v.cfg.JWKSURL, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), v.cfg.FetchTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, v.cfg.JWKSURL, nil)
 	if err != nil {
 		return nil, err
 	}

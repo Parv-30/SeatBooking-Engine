@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -257,6 +258,58 @@ func TestStaleCacheServedWhenJWKSDown(t *testing.T) { // (d)
 	}
 }
 
+// callBody is call, but returns the response body too.
+func callBody(v *Verifier, token string) (int, string) {
+	h := v.Middleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec.Code, rec.Body.String()
+}
+
+// Stale keys are served only up to MaxStaleness; after that verification fails
+// closed (503 AUTH_UNAVAILABLE) until a fetch succeeds again.
+func TestStaleKeysNotServedPastMaxStaleness(t *testing.T) {
+	key := genKey(t)
+	js := newJWKS(t, map[string]*rsa.PublicKey{"k1": &key.PublicKey})
+	v, _ := New(Config{Issuer: testIss, JWKSURL: js.URL, Audience: testAud,
+		JWKSRefresh: 20 * time.Millisecond, MinFetchInterval: 20 * time.Millisecond, MaxStaleness: 400 * time.Millisecond})
+	warm(t, v, key)
+	js.down.Store(true)
+	tok := sign(t, key, "k1", claims(nil))
+	if code, _ := callBody(v, tok); code != 200 {
+		t.Fatalf("inside MaxStaleness the stale keys must serve, got %d", code)
+	}
+	time.Sleep(450 * time.Millisecond)
+	code, body := callBody(v, tok)
+	if code != 503 || !strings.Contains(body, `"code":"AUTH_UNAVAILABLE"`) {
+		t.Fatalf("past MaxStaleness: %d %s, want 503 AUTH_UNAVAILABLE", code, body)
+	}
+	js.down.Store(false) // Keycloak is back: service resumes
+	time.Sleep(30 * time.Millisecond)
+	if code, _ := callBody(v, tok); code != 200 {
+		t.Fatalf("after recovery: %d", code)
+	}
+}
+
+// FetchTimeout bounds a fetch even when the supplied client has no timeout.
+func TestFetchTimeoutBoundsCustomClient(t *testing.T) {
+	key := genKey(t)
+	js := newJWKS(t, map[string]*rsa.PublicKey{"k1": &key.PublicKey})
+	js.hang.Store(int64(3 * time.Second))
+	v, _ := New(Config{Issuer: testIss, JWKSURL: js.URL, Audience: testAud,
+		HTTPClient: &http.Client{}, FetchTimeout: 150 * time.Millisecond})
+	start := time.Now()
+	code, body := callBody(v, sign(t, key, "k1", claims(nil)))
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("request waited %v for a hanging JWKS", d)
+	}
+	if code != 503 || !strings.Contains(body, "AUTH_UNAVAILABLE") {
+		t.Fatalf("%d %s", code, body)
+	}
+}
+
 func TestColdStartJWKSDownBoundedFetches(t *testing.T) { // (e)
 	key := genKey(t)
 	js := newJWKS(t, map[string]*rsa.PublicKey{"k1": &key.PublicKey})
@@ -265,21 +318,22 @@ func TestColdStartJWKSDownBoundedFetches(t *testing.T) { // (e)
 	tok := sign(t, key, "k1", claims(nil))
 	var wg sync.WaitGroup
 	codes := make([]int, 50)
+	bodies := make([]string, 50)
 	start := time.Now()
 	for i := range codes {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			codes[i], _, _ = call(v, tok)
+			codes[i], bodies[i] = callBody(v, tok)
 		}(i)
 	}
 	wg.Wait()
 	if d := time.Since(start); d > 2*time.Second {
 		t.Fatalf("not prompt: %v", d)
 	}
-	for _, c := range codes {
-		if c != 401 && c != 503 {
-			t.Fatalf("want 401/503, got %d", c)
+	for i, c := range codes {
+		if c != 503 || !strings.Contains(bodies[i], `"code":"AUTH_UNAVAILABLE"`) {
+			t.Fatalf("want 503 AUTH_UNAVAILABLE, got %d %s", c, bodies[i])
 		}
 	}
 	if got := js.hits.Load(); got > 2 {
