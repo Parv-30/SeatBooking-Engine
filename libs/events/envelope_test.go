@@ -137,3 +137,18 @@ func TestValidatePayloadUnknownType(t *testing.T) {
 		t.Fatal("expected error for unregistered type")
 	}
 }
+
+// The booking schemas accept fields added by a newer producer, but card data
+// stays forbidden by name (invariant 11).
+func TestBookingPayloadsAreOpenExceptCardFields(t *testing.T) {
+	for _, typ := range []string{"BookingConfirmed", "BookingFailed", "PaymentResolved", "PaymentUnknown"} {
+		if err := ValidatePayload(typ, []byte(`{"bookingId":"bk-1","note":"x"}`)); err != nil {
+			t.Errorf("%s: extra field rejected: %v", typ, err)
+		}
+		for _, field := range []string{"cardNumber", "pan", "cvv", "cvc"} {
+			if err := ValidatePayload(typ, []byte(`{"bookingId":"bk-1","`+field+`":"1"}`)); err == nil {
+				t.Errorf("%s: %s accepted", typ, field)
+			}
+		}
+	}
+}
