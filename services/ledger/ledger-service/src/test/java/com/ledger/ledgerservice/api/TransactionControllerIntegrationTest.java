@@ -77,6 +77,34 @@ class TransactionControllerIntegrationTest {
         accountRepository.save(new Account(UUID.randomUUID(), bob, null, "USD", 0L, AccountStatus.ACTIVE, null));
     }
 
+    // ---- amounts are whole minor units -------------------------------------------------------
+
+    @Test
+    void aFractionalAmountIsRejectedWith400AndPostsNothing() {
+        // 1.9 used to be truncated to 1 and posted. A fraction written as 1.0 is refused too.
+        for (String amount : new String[] {"1.9", "1.0", "0.5", "\"1.9\""}) {
+            HttpHeaders headers = new HttpHeaders();
+            headers.setContentType(MediaType.APPLICATION_JSON);
+            headers.set("Idempotency-Key", "fraction-" + alice);
+            String json = "{\"debitAccountRef\":\"" + alice + "\",\"creditAccountRef\":\"" + bob
+                    + "\",\"amountMinor\":" + amount + ",\"currency\":\"USD\"}";
+
+            ResponseEntity<String> response = restTemplate.postForEntity(
+                    "http://localhost:" + port + "/transactions", new HttpEntity<>(json, headers), String.class);
+
+            assertThat(response.getStatusCode()).as("amount %s", amount).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(balanceOf(alice)).isEqualTo(10_000L);
+            assertThat(balanceOf(bob)).isZero();
+        }
+
+        // The key was not claimed: a whole amount posts under it.
+        var response = post(body(alice, bob, 2L, "USD"), "fraction-" + alice, null);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(balanceOf(alice)).isEqualTo(9_998L);
+        assertThat(balanceOf(bob)).isEqualTo(2L);
+    }
+
     // ---- C1: clearing accounts -------------------------------------------------------------
 
     @Test
