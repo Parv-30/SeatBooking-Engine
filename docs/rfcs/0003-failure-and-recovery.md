@@ -94,4 +94,4 @@ Principles that every cell must respect: Postgres is the final authority on seat
 | Kafka outage with the full stack under load, Redis loss under load, kill-mid-reserve under load | Sub-project 8 (chaos tests, Toxiproxy) | pending |
 | HPA scale-out of Seat/Waiting Room/Booking while the spike runs | Sub-project 8 | pending |
 | Audit consumption of Seat events including gaps (`GAP` records) | Sub-project 4 (Audit) | pending |
-| Show cancelled in Catalog: bookings in the lag window compensated | Sub-project 5 (Catalog) + 3 | pending |
+| Show cancelled in Catalog: bookings in the lag window compensated | none | deferred (D20, `docs/deferred-scope.md`) |

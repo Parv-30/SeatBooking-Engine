@@ -18,6 +18,14 @@ Date: 2026-12-07. Subject: `services/ledger` exactly as imported in `26ac55f` (n
 | Chaos 09 | FAIL once (in sequence), then PASS 3 of 3 |
 | Trivy HIGH/CRITICAL | 15 critical and 75 high unique IDs, 0 secrets |
 
+## Red items afterwards (not a waiver)
+
+RFC 0002 section 9.0 asks for each failure to be fixed or waived. No waiver by the owner is recorded. State after Task A2 and its follow-up:
+
+- Web test: the web app was deleted (D19), so the failing command no longer exists.
+- Chaos 04 and 09: the scripts were deleted (D11) without being fixed; Part B Task 17 adds the new failure tests.
+- Trivy: open until Task A2b, or its dated D13 exception; either is required before the first push of `main`.
+
 ## Environment
 
 - Java 21.0.8 (Temurin), Maven 3.9.12, Docker Engine 29.10.1 (VM: 7.6 GiB, 20 CPUs), Node 26.12.1, Trivy 0.77.0.
@@ -85,7 +93,7 @@ Scenarios 01-05 ran as `make chaos-test-0N`. The aggregate `make chaos-test` wou
 - 601 findings (102 critical, 499 high) counted per POM; 90 unique IDs (15 critical, 75 high) in 33 package versions. No secrets reported at these severities.
 - Critical, by package: `tomcat-embed-core` 10.1.30 (8), `bcprov-jdk18on` 1.78 (2), `spring-security-web` 6.3.3 (2), `netty-handler` 4.1.113 (1), `spring-webmvc` 6.1.13 (1), `spring-webflux` 6.1.13 (1).
 - High only, among others: jackson 2.17.2, netty codecs, `postgresql` 42.7.4, `amqp-client` 5.21.0, Spring Boot 3.3.4, `spring-cloud-gateway-server` 4.1.5, Jetty 12.0.13, `react-router` 6.30.6 (npm).
-- Most come from the Spring Boot 3.3.4 BOM (plan Open item 1). The CI `scan` job covers the whole repo with `exit-code: 1`, so it will fail once the import is pushed. `26ac55f` is not on any remote branch yet.
+- Most come from the Spring Boot 3.3.4 BOM (plan Task A2b). The CI `scan` job covers the whole repo with `exit-code: 1`, so it will fail once the import is pushed. `26ac55f` is not on any remote branch yet.
 
 ## BUG_REPORT status (Critical and High)
 

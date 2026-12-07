@@ -142,7 +142,7 @@ Catalog publishes `show_version` bumps and cancellations on `catalog.events`. Se
 2. Updates version/status, commits.
 3. Invalidates outstanding Redis holds for that show (delete keys by show hash tag set).
 
-`ReserveSeats` with an outdated `showVersion` is rejected. Reservations created in the lag window are compensated by the show-change saga (100% refund; RFC 0002). Reschedule = cancel + refund for MVP.
+`ReserveSeats` with an outdated `showVersion` is rejected. Show cancel and reschedule are deferred (D20, `docs/deferred-scope.md`): there is no show-change saga and a show on sale is not changed. Seat's handling above and its rejection of an outdated `showVersion` stay.
 
 ## 9. Live seat feed
 
