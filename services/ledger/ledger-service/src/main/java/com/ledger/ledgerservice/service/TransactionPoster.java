@@ -141,7 +141,7 @@ public class TransactionPoster {
                                                       String requestHash, PostingOptions requestedOptions) {
         var existing = transactionRepository.findByIdempotencyKey(idempotencyKey);
         if (existing.isPresent()) {
-            TransactionResponse replay = replayOrConflict(existing.get(), requestHash, request);
+            TransactionResponse replay = replayOrConflict(existing.get(), requestHash, request, requestedOptions);
             if (requestedOptions.reversalOfTransactionId() != null) {
                 // An admin reversal replaying a reversal that was posted earlier WITHOUT the link
                 // (e.g. by Gateway Simulator through POST /transactions before the admin call, or
@@ -172,7 +172,7 @@ public class TransactionPoster {
             // its own retry and report a posted refund as refused.
             var committed = transactionRepository.findByIdempotencyKey(idempotencyKey);
             if (committed.isPresent()) {
-                return replayOrConflict(committed.get(), requestHash, request);
+                return replayOrConflict(committed.get(), requestHash, request, options);
             }
         }
         Account debitAccount = byRef.get(request.debitAccountRef());
@@ -376,14 +376,29 @@ public class TransactionPoster {
      * {@code transactionRepository.findByIdempotencyKey}, already committed, needs none).
      */
     TransactionResponse replayOrConflict(Transaction existing, String requestHash,
-                                          CreateTransactionRequest request) {
-        if (!matchesStoredHash(existing, requestHash, request)) {
+                                          CreateTransactionRequest request, PostingOptions options) {
+        if (!matchesStoredHash(existing, requestHash, request)
+                || !matchesStoredRefundTerms(existing.getId(), request, options)) {
             throw new IdempotencyConflictException(existing.getIdempotencyKey());
         }
         meterRegistry.counter("ledger.idempotency.replay").increment();
         return new TransactionResponse(existing.getId(), existing.getStatus().name(),
                 request.debitAccountRef(), request.creditAccountRef(),
                 request.amountMinor(), request.currency(), true);
+    }
+
+    /**
+     * The request hash does not cover what a posting means for the refund cap. Replaying a refund
+     * of another charge, or a plain posting as a charge or refund (or the reverse), would report
+     * success while the cap was never counted, so the stored columns must match too.
+     */
+    private boolean matchesStoredRefundTerms(UUID transactionId, CreateTransactionRequest request,
+                                             PostingOptions options) {
+        Long chargedMinor = options.charge() ? request.amountMinor() : null;
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT refund_of_transaction_id IS NOT DISTINCT FROM ?::uuid "
+                        + "AND charged_minor IS NOT DISTINCT FROM ?::bigint FROM transactions WHERE id = ?",
+                Boolean.class, options.refundOf(), chargedMinor, transactionId));
     }
 
     /**

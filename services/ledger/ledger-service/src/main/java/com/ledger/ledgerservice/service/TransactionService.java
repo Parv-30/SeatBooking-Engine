@@ -97,7 +97,7 @@ public class TransactionService {
                 // without a winner row it is rethrown rather than misreported as a replay.
                 Transaction winner = transactionRepository.findByIdempotencyKey(idempotencyKey)
                         .orElseThrow(() -> raceLost);
-                return transactionPoster.replayOrConflict(winner, requestHash, request);
+                return transactionPoster.replayOrConflict(winner, requestHash, request, options);
             }
         } catch (AccountNotFoundException | InsufficientFundsException | AccountNotActiveException
                  | IdempotencyConflictException | HoldsServiceUnavailableException
