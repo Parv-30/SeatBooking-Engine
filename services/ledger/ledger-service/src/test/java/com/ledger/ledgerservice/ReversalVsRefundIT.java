@@ -7,6 +7,7 @@ import com.ledger.ledgerservice.service.RefundCapExceededException;
 import com.ledger.ledgerservice.service.ReversalBlockedException;
 import com.ledger.ledgerservice.service.TransactionPoster;
 import com.ledger.ledgerservice.service.TransactionService;
+import com.ledger.ledgerservice.testsupport.BlockingSession;
 import com.ledger.ledgerservice.testsupport.ProviderPostingFixture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,6 +22,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import javax.sql.DataSource;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
@@ -57,6 +59,7 @@ class ReversalVsRefundIT {
     @Autowired TransactionService transactions;
     @Autowired IdempotencyHasher hasher;
     @Autowired JdbcTemplate jdbc;
+    @Autowired DataSource dataSource;
 
     ProviderPostingFixture ledger;
 
@@ -139,16 +142,43 @@ class ReversalVsRefundIT {
     void linkingAnEarlierUnlinkedReversalIsBlockedOnceTheChargeHasARefund() {
         UUID charge = ledger.charge(600);
         ledger.refund(charge, 1, "link-" + charge);
-        UUID unlinked = ledger.post(REVENUE, CLEARING, 600, "REVERSAL", "unlinked-" + charge, PostingOptions.NONE);
-        jdbc.update("UPDATE transactions SET idempotency_key = ? WHERE id = ?",
-                TransactionService.ADMIN_REVERSAL_KEY_PREFIX + charge, unlinked);
-        jdbc.update("UPDATE transactions SET request_payload_hash = ? WHERE id = ?",
-                hasher.hash(REVENUE, CLEARING, 600, "INR", "REVERSAL"), unlinked);
+        unlinkedReversalOf(charge, 600);
 
         assertThatThrownBy(() -> transactions.reverseTransaction(charge))
                 .isInstanceOf(ReversalBlockedException.class);
         assertThat(ledger.status(charge)).isEqualTo("POSTED");
         assertThat(ledger.reversalsOf(charge)).isZero();
+    }
+
+    /**
+     * The late-link path takes no account locks, so the row lock on the charge is its only guard
+     * against a refund that has not committed yet.
+     */
+    @Test
+    void linkingWaitsForAnUncommittedRefundAndThenRefuses() throws Exception {
+        UUID charge = ledger.charge(600);
+        unlinkedReversalOf(charge, 600);
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try (var refundInFlight = new BlockingSession(dataSource)) {
+            refundInFlight.run("UPDATE transactions SET refunded_minor = 1 WHERE id = ?", charge);
+            Future<?> reversal = pool.submit(() -> transactions.reverseTransaction(charge));
+            refundInFlight.awaitBlocked(reversal);
+            refundInFlight.commit();
+
+            assertThat(failureOf(reversal)).isInstanceOf(ReversalBlockedException.class);
+            assertThat(ledger.status(charge)).isEqualTo("POSTED");
+            assertThat(ledger.reversalsOf(charge)).isZero();
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    /** A mirrored reversal posted earlier under the reserved key but never linked to its original. */
+    private void unlinkedReversalOf(UUID charge, long amountMinor) {
+        UUID unlinked = ledger.post(REVENUE, CLEARING, amountMinor, "REVERSAL", "unlinked-" + charge,
+                PostingOptions.NONE);
+        jdbc.update("UPDATE transactions SET idempotency_key = ? WHERE id = ?",
+                TransactionService.ADMIN_REVERSAL_KEY_PREFIX + charge, unlinked);
     }
 
     @Test

@@ -1,9 +1,11 @@
 package com.ledger.ledgerservice;
 
+import com.ledger.ledgerservice.service.IdempotencyConflictException;
 import com.ledger.ledgerservice.service.IdempotencyHasher;
 import com.ledger.ledgerservice.service.PostingOptions;
 import com.ledger.ledgerservice.service.RefundCapExceededException;
 import com.ledger.ledgerservice.service.TransactionPoster;
+import com.ledger.ledgerservice.testsupport.BlockingSession;
 import com.ledger.ledgerservice.testsupport.ProviderPostingFixture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -17,6 +19,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import javax.sql.DataSource;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -54,6 +57,7 @@ class RefundCapConcurrencyIT {
     @Autowired TransactionPoster poster;
     @Autowired IdempotencyHasher hasher;
     @Autowired JdbcTemplate jdbc;
+    @Autowired DataSource dataSource;
 
     ProviderPostingFixture ledger;
 
@@ -148,6 +152,70 @@ class RefundCapConcurrencyIT {
         for (UUID target : List.of(refund, untracked, UUID.randomUUID())) {
             assertThatThrownBy(() -> ledger.refund(target, 1, "bad-" + target))
                     .isInstanceOf(RefundCapExceededException.class);
+        }
+    }
+
+    @Test
+    void aKeyReusedForAnotherChargeOrAmountIsAConflict() {
+        UUID chargeA = ledger.charge(1_000);
+        UUID chargeB = ledger.charge(1_000);
+        String key = "reuse-" + chargeA;
+        UUID refund = ledger.refund(chargeA, 400, key);
+
+        assertThat(ledger.refund(chargeA, 400, key)).isEqualTo(refund);
+        assertThatThrownBy(() -> ledger.refund(chargeB, 400, key)).isInstanceOf(IdempotencyConflictException.class);
+        assertThatThrownBy(() -> ledger.refund(chargeA, 401, key)).isInstanceOf(IdempotencyConflictException.class);
+        assertThat(ledger.refundedMinor(chargeA)).isEqualTo(400);
+        assertThat(ledger.refundedMinor(chargeB)).isZero();
+    }
+
+    @Test
+    void aPlainPostingAndAProviderPostingNeverReplayEachOther() {
+        UUID charge = ledger.charge(1_000);
+        String claimed = "claimed-" + charge;
+        ledger.post(REVENUE, CLEARING, 100, "REFUND", claimed, PostingOptions.NONE);
+        assertThatThrownBy(() -> ledger.refund(charge, 100, claimed))
+                .isInstanceOf(IdempotencyConflictException.class);
+        assertThat(ledger.refundedMinor(charge)).isZero();
+
+        String refundKey = "as-plain-" + charge;
+        ledger.refund(charge, 100, refundKey);
+        assertThatThrownBy(() -> ledger.post(REVENUE, CLEARING, 100, "REFUND", refundKey, PostingOptions.NONE))
+                .isInstanceOf(IdempotencyConflictException.class);
+
+        PostingOptions charging = PostingOptions.charging("ref", "{}");
+        String plainKey = "plain-first-" + charge;
+        ledger.post(CLEARING, REVENUE, 100, "CHARGE", plainKey, PostingOptions.NONE);
+        assertThatThrownBy(() -> ledger.post(CLEARING, REVENUE, 100, "CHARGE", plainKey, charging))
+                .isInstanceOf(IdempotencyConflictException.class);
+
+        String chargeKey = "charge-first-" + charge;
+        UUID posted = ledger.post(CLEARING, REVENUE, 100, "CHARGE", chargeKey, charging);
+        assertThat(ledger.post(CLEARING, REVENUE, 100, "CHARGE", chargeKey, charging)).isEqualTo(posted);
+        assertThatThrownBy(() -> ledger.post(CLEARING, REVENUE, 100, "CHARGE", chargeKey, PostingOptions.NONE))
+                .isInstanceOf(IdempotencyConflictException.class);
+    }
+
+    /** The second lookup, after the account locks, applies the same rule as the first. */
+    @Test
+    void aKeyClaimedWhileARefundWaitsForTheAccountLocksIsAConflict() throws Exception {
+        UUID charge = ledger.charge(1_000);
+        String key = "late-claim-" + charge;
+        var pool = Executors.newSingleThreadExecutor();
+        try (var other = new BlockingSession(dataSource)) {
+            other.run("SELECT 1 FROM accounts WHERE account_ref = ? FOR UPDATE", REVENUE);
+            Future<UUID> refund = pool.submit(() -> ledger.refund(charge, 100, key));
+            other.awaitBlocked(refund);
+            other.run("INSERT INTO transactions (id, idempotency_key, transaction_type, request_payload_hash) "
+                            + "VALUES (?, ?, 'REFUND', ?)",
+                    UUID.randomUUID(), key, hasher.hash(REVENUE, CLEARING, 100, "INR", "REFUND"));
+            other.commit();
+
+            assertThatThrownBy(() -> refund.get(60, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(IdempotencyConflictException.class);
+            assertThat(ledger.refundedMinor(charge)).isZero();
+        } finally {
+            pool.shutdownNow();
         }
     }
 
