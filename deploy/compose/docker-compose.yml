@@ -10,10 +10,10 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./postgres/init:/docker-entrypoint-initdb.d:ro
-    # Seat opens SEAT_DB_MAX_CONNS + SEAT_DB_HOLD_MAX_CONNS (40 + 20) connections per replica
-    # and Keycloak a pool of its own: the default max_connections=100 is too tight.
+    # Connections (RFC 0002 section 14.2): Seat 40 + 20 per replica, Keycloak capped at 20, Booking 20,
+    # Payment 20, Notification 5: the default max_connections=100 is too tight.
     command: ["postgres", "-c", "max_connections=200"]
-    mem_limit: 512m
+    mem_limit: 768m
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -106,6 +106,7 @@ services:
       KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
       KC_DB_USERNAME: keycloak
       KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD}
+      KC_DB_POOL_MAX_SIZE: "20"
       KC_HOSTNAME: http://localhost:${KEYCLOAK_HOST_PORT:-8080}
       KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
       KC_HTTP_ENABLED: "true"
@@ -203,6 +204,93 @@ services:
       timeout: 4s
       retries: 20
       start_period: 3s
+
+  # Java services (booking, payment, notification). Flyway migrates as <svc>_owner on start, then the
+  # service runs as <svc>_app.
+  booking:
+    build:
+      context: ../..
+      dockerfile: services/booking/Dockerfile
+    image: seatflow/booking:dev
+    profiles: ["core"]
+    depends_on: &java-depends-on
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      keycloak:
+        condition: service_healthy
+    environment:
+      BOOKING_DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
+      BOOKING_DB_PASSWORD: ${BOOKING_APP_PASSWORD:?BOOKING_APP_PASSWORD must be set}
+      BOOKING_MIGRATE_DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
+      BOOKING_MIGRATE_DB_PASSWORD: ${BOOKING_OWNER_PASSWORD:?BOOKING_OWNER_PASSWORD must be set}
+      KAFKA_BROKERS: kafka:19092
+      KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_HOST_PORT:-8080}/realms/seatflow
+      KEYCLOAK_JWKS_URL: http://keycloak:8080/realms/seatflow/protocol/openid-connect/certs
+      JAVA_TOOL_OPTIONS: &java-tool-options "-XX:MaxRAMPercentage=60 -XX:+UseSerialGC -Xss512k"
+    ports:
+      - "127.0.0.1:${BOOKING_HOST_PORT:-8092}:8080"
+    mem_limit: 640m
+    restart: unless-stopped
+    # Longer than the 20 s shutdown phase plus the outbox relay finishing its batch.
+    stop_grace_period: 45s
+    healthcheck: &java-healthcheck
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/actuator/health/readiness > /dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 40s
+
+  payment:
+    build:
+      context: ../..
+      dockerfile: services/payment/Dockerfile
+    image: seatflow/payment:dev
+    profiles: ["core"]
+    depends_on: *java-depends-on
+    environment:
+      PAYMENT_DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
+      PAYMENT_DB_PASSWORD: ${PAYMENT_APP_PASSWORD:?PAYMENT_APP_PASSWORD must be set}
+      PAYMENT_MIGRATE_DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
+      PAYMENT_MIGRATE_DB_PASSWORD: ${PAYMENT_OWNER_PASSWORD:?PAYMENT_OWNER_PASSWORD must be set}
+      KAFKA_BROKERS: kafka:19092
+      KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_HOST_PORT:-8080}/realms/seatflow
+      KEYCLOAK_JWKS_URL: http://keycloak:8080/realms/seatflow/protocol/openid-connect/certs
+      JAVA_TOOL_OPTIONS: *java-tool-options
+    ports:
+      - "127.0.0.1:${PAYMENT_HOST_PORT:-8093}:8080"
+    mem_limit: 640m
+    restart: unless-stopped
+    # Longer than the 20 s shutdown phase plus the outbox relay finishing its batch.
+    stop_grace_period: 45s
+    healthcheck: *java-healthcheck
+
+  notification:
+    build:
+      context: ../..
+      dockerfile: services/notification/Dockerfile
+    image: seatflow/notification:dev
+    profiles: ["core"]
+    depends_on: *java-depends-on
+    environment:
+      NOTIFICATION_DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
+      NOTIFICATION_DB_PASSWORD: ${NOTIFICATION_APP_PASSWORD:?NOTIFICATION_APP_PASSWORD must be set}
+      NOTIFICATION_MIGRATE_DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
+      NOTIFICATION_MIGRATE_DB_PASSWORD: ${NOTIFICATION_OWNER_PASSWORD:?NOTIFICATION_OWNER_PASSWORD must be set}
+      KAFKA_BROKERS: kafka:19092
+      KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_HOST_PORT:-8080}/realms/seatflow
+      KEYCLOAK_JWKS_URL: http://keycloak:8080/realms/seatflow/protocol/openid-connect/certs
+      JAVA_TOOL_OPTIONS: *java-tool-options
+    ports:
+      - "127.0.0.1:${NOTIFICATION_HOST_PORT:-8094}:8080"
+    mem_limit: 384m
+    restart: unless-stopped
+    # Longer than the 20 s shutdown phase plus the outbox relay finishing its batch.
+    stop_grace_period: 45s
+    healthcheck: *java-healthcheck
 
 volumes:
   pgdata:

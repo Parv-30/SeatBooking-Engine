@@ -1,0 +1,61 @@
+spring:
+  application:
+    name: payment
+  main:
+    banner-mode: "off"
+  datasource:
+    # Runtime role: DML on its own schema only. Credentials are never part of the URL.
+    url: ${PAYMENT_DB_URL}
+    username: ${PAYMENT_DB_USER:payment_app}
+    password: ${PAYMENT_DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 20   # RFC 0002 section 14.2
+      connection-timeout: 3000
+      data-source-properties:
+        connectTimeout: 3
+        socketTimeout: 30
+  flyway:
+    # Migrations run as the owner role on their own short-lived connection.
+    url: ${PAYMENT_MIGRATE_DB_URL}
+    user: ${PAYMENT_MIGRATE_DB_USER:payment_owner}
+    password: ${PAYMENT_MIGRATE_DB_PASSWORD}
+    default-schema: payment
+    schemas: payment
+    create-schemas: false
+  kafka:
+    bootstrap-servers: ${KAFKA_BROKERS}
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+
+server:
+  shutdown: graceful
+
+seatflow:
+  security:
+    issuer: ${KEYCLOAK_ISSUER}
+    jwks-url: ${KEYCLOAK_JWKS_URL}
+    audience: seatflow-api
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+      discovery:
+        enabled: false
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        readiness:
+          # Postgres only: a Kafka, Keycloak or Ledger outage must not take the service out of rotation.
+          include: readinessState,db
+
+logging:
+  structured:
+    format:
+      console: logstash
+    json:
+      add:
+        service: payment
