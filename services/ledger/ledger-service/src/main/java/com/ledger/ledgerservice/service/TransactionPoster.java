@@ -10,6 +10,7 @@ import com.ledger.ledgerservice.repository.EntryRepository;
 import com.ledger.ledgerservice.repository.OutboxRepository;
 import com.ledger.ledgerservice.repository.TransactionRepository;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -60,6 +61,7 @@ public class TransactionPoster {
     private final HoldsServiceClient holdsServiceClient;
     private final io.micrometer.core.instrument.MeterRegistry meterRegistry;
     private final IdempotencyHasher idempotencyHasher;
+    private final JdbcTemplate jdbc;
     private final boolean holdsEnabled;
     private final boolean outboxEnabled;
 
@@ -71,6 +73,7 @@ public class TransactionPoster {
                               HoldsServiceClient holdsServiceClient,
                               io.micrometer.core.instrument.MeterRegistry meterRegistry,
                               IdempotencyHasher idempotencyHasher,
+                              JdbcTemplate jdbc,
                               @Value("${holds.enabled:true}") boolean holdsEnabled,
                               @Value("${ledger.outbox.enabled:true}") boolean outboxEnabled) {
         this.accountRepository = accountRepository;
@@ -81,6 +84,7 @@ public class TransactionPoster {
         this.holdsServiceClient = holdsServiceClient;
         this.meterRegistry = meterRegistry;
         this.idempotencyHasher = idempotencyHasher;
+        this.jdbc = jdbc;
         this.holdsEnabled = holdsEnabled;
         this.outboxEnabled = outboxEnabled;
     }
@@ -154,12 +158,23 @@ public class TransactionPoster {
         UUID derivedReversalOf = requestedOptions.reversalOfTransactionId() == null
                 ? derivedReversalTarget(idempotencyKey, request) : null;
         final PostingOptions options = derivedReversalOf == null ? requestedOptions
-                : new PostingOptions(requestedOptions.captureHoldId(), derivedReversalOf);
+                : new PostingOptions(requestedOptions.captureHoldId(), derivedReversalOf,
+                        requestedOptions.refundOf(), requestedOptions.reference(),
+                        requestedOptions.metadataJson(), requestedOptions.charge());
 
         Map<String, Account> byRef = accountRepository
                 .lockAccountsByRefForUpdate(List.of(request.debitAccountRef(), request.creditAccountRef()))
                 .stream()
                 .collect(java.util.stream.Collectors.toMap(Account::getAccountRef, a -> a));
+        if (options.refundOf() != null) {
+            // A concurrent retry with the same key may have committed while this one waited for the
+            // locks. Replay it here: the cap check below would otherwise count the winner against
+            // its own retry and report a posted refund as refused.
+            var committed = transactionRepository.findByIdempotencyKey(idempotencyKey);
+            if (committed.isPresent()) {
+                return replayOrConflict(committed.get(), requestHash, request);
+            }
+        }
         Account debitAccount = byRef.get(request.debitAccountRef());
         if (debitAccount == null) {
             throw new AccountNotFoundException(request.debitAccountRef());
@@ -182,6 +197,20 @@ public class TransactionPoster {
         if (!request.currency().equals(creditAccount.getCurrency())) {
             throw new CurrencyMismatchException(request.currency(), creditAccount.getAccountRef(),
                     creditAccount.getCurrency());
+        }
+        // Refund cap and reversal rule. Lock order is always accounts (id order), then the original
+        // charge row. Checked BEFORE the funds check: the revenue account is funds-checked, and an
+        // over-cap refund or a blocked reversal must not surface as InsufficientFundsException.
+        if (options.refundOf() != null) {
+            ChargeRow charge = lockCharge(options.refundOf());
+            if (charge == null || !"CHARGE".equals(charge.type()) || !"POSTED".equals(charge.status())
+                    || charge.chargedMinor() == null
+                    || request.amountMinor() > charge.chargedMinor() - charge.refundedMinor()) {
+                throw new RefundCapExceededException(options.refundOf());
+            }
+        }
+        if (options.reversalOfTransactionId() != null) {
+            requireReversible(options.reversalOfTransactionId());
         }
         // Clearing accounts are the platform's internal netting/suspense mechanism, not real
         // funded accounts: e.g. leg 2 of a cross-currency transfer debits the destination-
@@ -217,6 +246,20 @@ public class TransactionPoster {
         }
 
         transactionRepository.saveAndFlush(transaction);
+
+        // JdbcTemplate shares this transaction's connection; these columns are not JPA-mapped.
+        jdbc.update("UPDATE transactions SET reference = ?, metadata = ?::jsonb, charged_minor = ?, "
+                        + "refund_of_transaction_id = ? WHERE id = ?",
+                options.reference(), options.metadataJson(),
+                options.charge() ? request.amountMinor() : null, options.refundOf(), transactionId);
+        if (options.refundOf() != null) {
+            int updated = jdbc.update("UPDATE transactions SET refunded_minor = refunded_minor + ? "
+                            + "WHERE id = ? AND refunded_minor + ? <= charged_minor",
+                    request.amountMinor(), options.refundOf(), request.amountMinor());
+            if (updated != 1) {
+                throw new RefundCapExceededException(options.refundOf());
+            }
+        }
 
         if (options.reversalOfTransactionId() != null) {
             Transaction original = transactionRepository.findById(options.reversalOfTransactionId())
@@ -254,12 +297,40 @@ public class TransactionPoster {
         if (reversal.getReversalOfTransactionId() != null) {
             return;
         }
+        // No account locks are taken on this path, so locking only the charge row cannot deadlock.
+        requireReversible(originalTransactionId);
         Transaction original = transactionRepository.findById(originalTransactionId)
                 .orElseThrow(() -> new TransactionNotFoundException(originalTransactionId));
         reversal.setReversalOfTransactionId(originalTransactionId);
         transactionRepository.saveAndFlush(reversal);
         original.markReversed();
         transactionRepository.save(original);
+    }
+
+    private record ChargeRow(String status, String type, Long chargedMinor, long refundedMinor,
+                             UUID refundOfTransactionId) {
+    }
+
+    /** Row-locks a transaction until commit and returns its committed refund state, or null. */
+    private ChargeRow lockCharge(UUID transactionId) {
+        return jdbc.query("SELECT status, transaction_type, charged_minor, refunded_minor, "
+                        + "refund_of_transaction_id FROM transactions WHERE id = ? FOR UPDATE",
+                rs -> rs.next()
+                        ? new ChargeRow(rs.getString("status"), rs.getString("transaction_type"),
+                                rs.getObject("charged_minor", Long.class), rs.getLong("refunded_minor"),
+                                rs.getObject("refund_of_transaction_id", UUID.class))
+                        : null,
+                transactionId);
+    }
+
+    private void requireReversible(UUID originalTransactionId) {
+        ChargeRow original = lockCharge(originalTransactionId);
+        if (original == null) {
+            throw new TransactionNotFoundException(originalTransactionId);
+        }
+        if (original.refundedMinor() != 0 || original.refundOfTransactionId() != null) {
+            throw new ReversalBlockedException(originalTransactionId);
+        }
     }
 
     /**
