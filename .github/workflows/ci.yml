@@ -24,6 +24,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: did the Ledger change? (always yes on main)
         id: ledger
         env:
@@ -52,12 +53,15 @@ jobs:
 
   go:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         module: [libs/events, libs/platform, services/seat, services/waiting-room, loadtest, tools/reconcile]
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           # latest 1.26.x patch (go.mod says 1.25.0; the stdlib must carry current fixes)
@@ -81,6 +85,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -112,6 +118,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: no literal credentials (pattern layer only)
         run: |
           echo "::notice::CI has no list of literal secrets, so only layer 1 (patterns) runs here. Layer 2 runs only where the ignored literal file exists."
@@ -137,10 +145,12 @@ jobs:
   schema-compat:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26"
@@ -156,6 +166,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26"
@@ -205,6 +217,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26"
@@ -222,10 +236,11 @@ jobs:
               -DincludeScope=runtime -DoutputFile=target/runtime-deps.txt
           done
       - name: list the packages Trivy sees offline
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         env:
           TRIVY_OFFLINE_SCAN: "true"
         with:
+          version: v0.77.0
           scan-type: fs
           scanners: vuln
           list-all-pkgs: "true"
@@ -234,10 +249,11 @@ jobs:
       - name: the offline listing must cover every Maven dependency
         run: go run tools/ci/trivycoverage/main.go "$RUNNER_TEMP/trivy-packages.json"
       - name: Trivy filesystem scan (vulnerabilities and secrets)
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         env:
           TRIVY_OFFLINE_SCAN: "true"
         with:
+          version: v0.77.0
           scan-type: fs
           scanners: vuln,secret
           severity: HIGH,CRITICAL
@@ -261,11 +277,14 @@ jobs:
           - { image: gateway-simulator, dockerfile: services/ledger/gateway-simulator/Dockerfile, context: services/ledger }
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: build the ${{ matrix.image }} image
         run: docker build -f ${{ matrix.dockerfile }} -t seatflow/${{ matrix.image }}:ci ${{ matrix.context }}
       - name: Trivy image scan (vulnerabilities and secrets)
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          version: v0.77.0
           image-ref: seatflow/${{ matrix.image }}:ci
           scan-type: image
           timeout: 15m # the default 5 min was too short for a Java image on first use
@@ -282,10 +301,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90 # the first run downloads the whole NVD database
     env:
-      NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
       DC_PLUGIN: org.owasp:dependency-check-maven:13.0.0
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -301,6 +321,8 @@ jobs:
           key: nvd-${{ github.run_id }}
           restore-keys: nvd-
       - name: update the NVD database
+        env:
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
         run: |
           mvn -B "$DC_PLUGIN:update-only" -N -DdataDirectory="$HOME/dependency-check-data" \
             -DnvdApiKeyEnvironmentVariable=NVD_API_KEY
@@ -315,7 +337,12 @@ jobs:
         run: |
           status=0
           for pom in pom.xml services/ledger/pom.xml; do
-            mvn -B -f "$pom" -DskipTests package "$DC_PLUGIN:aggregate"               -DdataDirectory="$HOME/dependency-check-data"               -DautoUpdate=false               -DfailBuildOnCVSS=7               -DossIndexAnalyzerEnabled=false               -Dformats=HTML,JSON || status=1
+            mvn -B -f "$pom" -DskipTests package "$DC_PLUGIN:aggregate" \
+              -DdataDirectory="$HOME/dependency-check-data" \
+              -DautoUpdate=false \
+              -DfailBuildOnCVSS=7 \
+              -DossIndexAnalyzerEnabled=false \
+              -Dformats=HTML,JSON || status=1
           done
           exit $status
       - name: upload the reports
