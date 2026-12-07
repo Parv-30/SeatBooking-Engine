@@ -47,6 +47,54 @@ case ",$(claim "$svc_token" realm_access.roles)," in *,service,*) ok "seatflow-s
 case ",$(claim "$svc_token" aud)," in *,seatflow-api,*) ok "seatflow-svc token audience includes seatflow-api" ;; *) bad "seatflow-svc audience seatflow-api missing" ;; esac
 case ",$(claim "$customer_token" realm_access.roles)," in *,service,*) bad "customer1 must not have role service" ;; *) ok "customer1 does not have role service" ;; esac
 
+# has_role <name> <token> <role> / lacks_role <name> <token> <role>
+has_role()   { case ",$(claim "$2" realm_access.roles)," in *",$3,"*) ok "$1 has role $3" ;; *) bad "$1 lacks role $3" ;; esac; }
+lacks_role() { case ",$(claim "$2" realm_access.roles)," in *",$3,"*) bad "$1 must not have role $3" ;; *) ok "$1 does not have role $3" ;; esac; }
+
+# customer tokens identify the buyer (Booking and Notification need these claims)
+assert_eq "customer1 token has email" "customer1@seatflow.local" "$(claim "$customer_token" email)"
+assert_eq "customer1 token has name" "Dev customer1" "$(claim "$customer_token" name)"
+case "$(claim "$customer_token" sub)" in ""|undefined) bad "customer1 token has no sub" ;; *) ok "customer1 token has sub" ;; esac
+lacks_role customer1 "$customer_token" support
+lacks_role support1 "$support_token" admin
+
+# one confidential client per calling service: service account only, role service, own azp
+kcadm() { compose exec -T keycloak /opt/keycloak/bin/kcadm.sh "$@"; }
+kcadm config credentials --server http://localhost:8080 --realm master \
+  --user "$KEYCLOAK_ADMIN" --password "$KEYCLOAK_ADMIN_PASSWORD" >/dev/null 2>&1
+
+for svc in booking payment notification; do
+  client="seatflow-$svc"
+  secret_var="$(echo "$svc" | tr '[:lower:]' '[:upper:]')_CLIENT_SECRET"
+  secret="${!secret_var:-}"
+
+  http POST "$TOKEN_URL" "" "" -d grant_type=client_credentials -d client_id="$client" \
+    --data-urlencode "client_secret=$secret"
+  assert_eq "$client gets a client-credentials token" "200" "$HTTP_CODE"
+  if [ "$HTTP_CODE" = "200" ]; then
+    token="$(printf '%s' "$HTTP_BODY" | jget access_token)"
+    has_role "$client" "$token" service
+    for role in customer admin support; do lacks_role "$client" "$token" "$role"; done
+    case ",$(claim "$token" aud)," in *,seatflow-api,*) ok "$client audience includes seatflow-api" ;; *) bad "$client audience seatflow-api missing" ;; esac
+    assert_eq "$client token azp is its own client id" "$client" "$(claim "$token" azp)"
+  fi
+
+  # valid client and user credentials, so only the disabled grant can refuse this
+  http POST "$TOKEN_URL" "" "" -d grant_type=password -d client_id="$client" \
+    --data-urlencode "client_secret=$secret" -d username=customer1 --data-urlencode "password=$DEV_USER_PASSWORD"
+  assert_eq "password grant on $client is refused" "400 Client not allowed for direct access grants" \
+    "$HTTP_CODE $(printf '%s' "$HTTP_BODY" | jget error_description)"
+
+  flows="$(kcadm get clients -r seatflow -q clientId="$client" \
+    --fields publicClient,standardFlowEnabled,implicitFlowEnabled,directAccessGrantsEnabled,serviceAccountsEnabled)"
+  got=""
+  for f in publicClient standardFlowEnabled implicitFlowEnabled directAccessGrantsEnabled serviceAccountsEnabled; do
+    got="$got $f=$(printf '%s' "$flows" | jget "0.$f")"
+  done
+  assert_eq "$client is confidential and allows the service account only" \
+    " publicClient=false standardFlowEnabled=false implicitFlowEnabled=false directAccessGrantsEnabled=false serviceAccountsEnabled=true" "$got"
+done
+
 AUTH_URL="$REALM_URL/protocol/openid-connect/auth"
 base="client_id=seatflow-site&response_type=code&scope=openid&redirect_uri=http%3A%2F%2Flocalhost%3A5173%2Fcallback"
 no_pkce="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$AUTH_URL?$base")"

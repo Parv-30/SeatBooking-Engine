@@ -122,7 +122,7 @@ sql_as() {
 
 # check_java_service <service> <base-url> <another-service>
 check_java_service() {
-  local svc="$1" url="$2" other="$3" c1 svc_token cid echoed table
+  local svc="$1" url="$2" other="$3" c1 svc_token cid echoed table own
 
   http GET "$url/actuator/health/readiness"
   assert_eq "readiness is 200" "200" "$HTTP_CODE"
@@ -155,6 +155,17 @@ check_java_service() {
   echoed="$(curl -sS -m 15 -o /dev/null -D - -H "X-Correlation-Id: $cid" "$url/v1/probe" 2>/dev/null \
     | tr -d '\r' | sed -n 's/^[Xx]-[Cc]orrelation-[Ii][Dd]: *//p')" || echoed=""
   assert_eq "response echoes X-Correlation-Id" "$cid" "$echoed"
+
+  # The client credentials the container was started with work from inside it. The $VARS expand in
+  # the container, so the secret never reaches this shell.
+  # shellcheck disable=SC2016
+  own="$(compose exec -T "$svc" sh -c 'wget -qO- -T 10 --post-data "grant_type=client_credentials&client_id=$SEATFLOW_SECURITY_CLIENT_CLIENTID&client_secret=$SEATFLOW_SECURITY_CLIENT_CLIENTSECRET" "$SEATFLOW_SECURITY_CLIENT_TOKENURL"' 2>/dev/null | jget access_token)" || own=""
+  if [ -n "$own" ]; then
+    assert_eq "$svc container gets a token as seatflow-$svc" "seatflow-$svc" "$(jwt_claim "$own" azp)"
+    assert_eq "that token has the pinned issuer" "$KC_BASE/realms/seatflow" "$(jwt_claim "$own" iss)"
+  else
+    bad "$svc container cannot get a service token with its configured credentials"
+  fi
 
   for table in flyway_schema_history outbox processed_event; do
     assert_eq "$svc.$table exists" "1" "$(sql_as "$POSTGRES_USER" "$POSTGRES_PASSWORD" \
