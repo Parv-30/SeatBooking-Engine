@@ -28,6 +28,11 @@ local function pexpireAll(ms)
   redis.call('PEXPIRE', KEYS[3], ms)
   redis.call('PEXPIRE', KEYS[2], ms)
 end
+-- A client re-send of this very command (the attempt id is new per call): the first
+-- send did the work. Write nothing, or the reserving TTL would pass for the original.
+if state == 'RESERVING' and redis.call('HGET', KEYS[3], 'attempt') == ARGV[6] and ownsAll() then
+  return cjson.encode({ok = true})
+end
 if state ~= 'HELD' then return fail('BAD_STATE') end
 if not ownsAll() then return fail('HOLD_LOST') end
 local pttl = redis.call('PTTL', KEYS[3])

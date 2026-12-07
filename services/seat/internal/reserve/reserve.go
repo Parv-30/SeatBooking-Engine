@@ -331,6 +331,9 @@ func (s *Service) Reserve(ctx context.Context, req Request) (Result, error) {
 	if err != nil {
 		switch {
 		case unknownCommit:
+			// The commit may have succeeded: neither abort nor restore (this case
+			// must stay first, the error is a 503). The retry finds the rows
+			// (idempotent) and repairs Redis, else the TTL frees the keys.
 		case transient(err):
 			s.restore(ctx, req, gen, r1.Attempt) // the seats stay held: nothing to resync
 		default:
@@ -339,8 +342,6 @@ func (s *Service) Reserve(ctx context.Context, req Request) (Result, error) {
 			// Postgres says another booking owns: let clients re-read.
 			s.d.Feed.Resync(req.ShowID)
 		}
-		// unknownCommit: the commit may have succeeded. Do NOT abort: the retry
-		// finds the rows (idempotent) and repairs Redis, else the TTL frees the keys.
 		return Result{}, err
 	}
 	if h := s.Hooks.AfterCommit; h != nil {
@@ -406,8 +407,13 @@ func (s *Service) restore(ctx context.Context, req Request, gen int64, attempt s
 		logx.FromContext(ctx).Warn("restoring the hold failed (TTL is the backstop)", "bookingId", req.BookingID, "error", err.Error())
 		return
 	}
-	if r.Err == "EXPIRED" {
-		s.d.Feed.Resync(req.ShowID) // the hold ran out during the attempt: its seats are free
+	if r.OK {
+		return
+	}
+	logx.FromContext(ctx).Warn("hold not restored", "bookingId", req.BookingID, "holdId", req.HoldID, "result", r.Err)
+	switch r.Err {
+	case "EXPIRED", "HOLD_NOT_FOUND", "HOLD_LOST":
+		s.d.Feed.Resync(req.ShowID) // the hold is gone (or soon will be): clients re-read
 	}
 }
 
