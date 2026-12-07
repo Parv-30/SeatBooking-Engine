@@ -1,6 +1,6 @@
 # RFC 0002: Booking and Payment Saga
 
-- Status: Draft (revision 3), 2026-12-07: revision 2 with its review findings applied and owner decisions D9 to D18. Gate for sub-project 3 (Booking, Payment, Notification, Ledger integration). Not accepted until re-reviewed; no owner question is open (section 17). Text marked **provisional** is a design choice of this revision that the owner may still change.
+- Status: Draft (revision 3), 2026-12-07: revision 2 with its review findings applied and owner decisions D9 to D18; the findings of the revision 3 re-review are applied too. Gate for sub-project 3 (Booking, Payment, Notification, Ledger integration). Not accepted until re-reviewed; no owner question is open (section 17). Text marked **provisional** is a design choice of this revision that the owner may still change.
 - Authority: owner decisions of 2026-12-07 (section 2), then design spec rev 4 (`docs/superpowers/specs/2026-12-06-booking-engine-design.md`), CLAUDE.md, RFC 0001 (with errata 1-5 and amendment 1) and the Seat Service as built (`services/seat`).
 - Scope: checkout, cancellation, refund and show-cancel sagas; booking, payment, refund and wallet state machines; tickets; contracts of Booking, Payment, Notification; the provider changes to `services/ledger` (ledger-service, gateway-simulator and the provider's admin view). Out of scope: Catalog internals, Audit internals, website, admin console, Kubernetes, chaos.
 - Companion: RFC 0003 gets one row per row of section 12 when this RFC is accepted. Every test named here is **pending**: nothing in this RFC has been built or run.
@@ -19,7 +19,7 @@ A customer who holds seats must pay and receive a ticket, with these properties 
 
 | # | Decision |
 |---|---|
-| P | The Ledger is a **payment provider** ("Razorpay + bank"). SeatFlow uses it only through a public API with a secret API key; it reports results by **signed webhook**. No shared database, queue or topic. It is SeatFlow's own fork at `services/ledger` (baseline commit `26ac55f`), separate from the owner's main Ledger. |
+| P | The Ledger is a **payment provider** ("Razorpay + bank"). SeatFlow uses it only through a public API with a secret API key; it reports results by **signed webhook**. No shared database, queue or topic. It is SeatFlow's own fork at `services/ledger` (import commit `26ac55f`, renumbered by the history rewrite of 9.8 step 5), separate from the owner's main Ledger. |
 | P2 | The Ledger gets a merchant payments API (create, status, refund) reusing its posting logic. Customers pay by **card or wallet**; refunds return to the source. SeatFlow Payment republishes provider results onto its own Kafka. There is no `ledger.events` topic and no Kafka bridge. |
 | D1 | Cancellation at exactly 48 h or 12 h before the show gives 75%; at exactly 4 h gives 50%. |
 | D2 | An admin may cancel a single booking with a 100% refund: reason required, audited with the admin's identity, only if no ticket was scanned. |
@@ -90,8 +90,8 @@ Each service keeps its own schema and owner/app roles (already created by `deplo
 
 | Table | Key columns |
 |---|---|
-| `payment` | `payment_id` PK; `booking_id` unique; `user_id`; `method` (`CARD`, `WALLET`); `card_token`, `contact_name`, `contact_email` (all nulled on terminal state); `amount_paise`; `pay_by`; `status`; `failure_code`; `provider_payment_id`; `ledger_txn_id`; `settled_via` (`WEBHOOK`, `STATUS_QUERY`); `refunded_paise`, `refund_reserved_paise` (check: sum <= `coalesce(posted_paise, amount_paise)`); `refund_on_settle`; `posted_paise`, `posted_currency` (only for a mismatched posting, D15); `verify_due_at`; `escalated_at`, `escalation_reason`; retry and lease columns; `version`. |
-| `refund` | `refund_id` PK; `payment_id`, `booking_id`; `kind` (`PRIMARY`, `TOPUP`), unique `(booking_id, kind)`; `reference` unique (`refund:{bookingId}` or `...:topup`); `amount_paise`, `reserved_paise` (the part counted in `payment.refund_reserved_paise`), `fee_paise`, `slab_percent`, `trigger`; `status`, `escalation_reason`; `provider_refund_id`, `ledger_txn_id`; retry and lease columns; `escalated_at`; `version`. |
+| `payment` | `payment_id` PK; `booking_id` unique; `user_id`; `method` (`CARD`, `WALLET`); `card_token`, `contact_name`, `contact_email` (all nulled on a terminal state, and by P10); `amount_paise`; `pay_by`; `status`; `failure_code`; `provider_payment_id`; `ledger_txn_id`; `settled_via` (`WEBHOOK`, `STATUS_QUERY`); `refunded_paise`, `refund_reserved_paise` (check: sum <= `coalesce(posted_paise, amount_paise)`); `refund_on_settle`; `posted_paise`, `posted_currency` (only for a mismatched posting, D15); `verify_due_at`; `escalated_at`, `escalation_reason`; retry and lease columns; `version`. |
+| `refund` | `refund_id` PK; `payment_id`, `booking_id`; `kind` (`PRIMARY`, `TOPUP`), unique `(booking_id, kind)`; `reference` unique (`refund:{bookingId}` or `...:topup`); `amount_paise` (always computed by Payment), `requested_paise` (as asked, for audit only), `reserved_paise` (the part counted in `payment.refund_reserved_paise`), `fee_paise`, `slab_percent`, `trigger`; `status`, `escalation_reason`; `provider_refund_id`, `ledger_txn_id`; retry and lease columns; `escalated_at`; `version`. |
 | `booking_flag` | tombstone: `booking_id` PK; `reason`; `payment_id` (aggregate for the answer when no payment exists). Written on `BookingCompensating`, `BookingExpired`, `BookingFailed`. |
 | `topup_request` | parked D6 top-up: `booking_id` PK; event, actor and correlation ids. Consumed when the `PRIMARY` refund is created. |
 | `admin_request` | `(admin_id, idempotency_key)` PK; `request_hash`; stored response (admin refund retry, void retry, policy publish). |
@@ -175,9 +175,11 @@ Terminal for the checkout: FS, FP, EX, CA, RD. FS, FP and EX are left only when 
 | admin cancel (API) | 409 | 409 | 409 | 409 | 409 | B18 | 409 | 409 | replay | replay | replay | 409 | 409 | 409 |
 | show invalidated (cancelled / rescheduled) | D | D | B10 or B11 | B11 | D | B18 | - | - | - | - | - | B23 | B23 | - |
 | release 200 / `SeatsReleased` | - | - | - | - | - | - | - | - | - | - | - | B19 | - | - |
-| `RefundCreated` | ! | ! | ! | ! | ! | ! | B20 | B20 | B20 | - | - | m | m | B20 |
-| `RefundSettled` | ! | ! | ! | ! | ! | ! | B22 | B22 | B22 | B22 | - | m | m | B22 |
-| `RefundUnknown` / `RefundFailedEscalated` / `RefundRetried` / `RefundRejected` | ! | ! | ! | ! | ! | ! | m | m | m | m | - | m | m | m |
+| `RefundCreated` | ! | ! | - | - | ! | ! | B20 | B20 | B20 | - | - | m | m | B20 |
+| `RefundSettled` | ! | ! | - | - | ! | ! | B22 | B22 | B22 | B22 | - | m | m | B22 |
+| `RefundUnknown` / `RefundFailedEscalated` / `RefundRetried` / `RefundRejected` | ! | ! | - | - | ! | ! | m | m | m | m | - | m | m | m |
+
+A refund event can overtake `PaymentMismatched`, so in AP and PU it is `-`; the refund obligation sweep (6.7) applies it after B16. In CM, RP and RD, a `PaymentSettled` or `PaymentMismatched` whose cell is `-` still sets `payment_settled_at` if it is null, so a late `PaymentFailed` cannot take B21.
 
 `replay` returns the recorded decision when the idempotency key matches, else `409`. A release answer in any other state only completes the saga step. Refund events for a `TOPUP` refund always take `m`. `REFUND_PENDING` with an escalated refund stays there and is alerted. `RefundRejected` and `RefundFailedEscalated` also alert; a `COMPENSATING` or `CANCELLED` booking with a rejected refund stays as it is until the escalated refund row (5.3) is resolved.
 
@@ -196,7 +198,7 @@ States: `INITIATED`, `CAPTURE_PENDING` (sent to the provider), `UNKNOWN` (outcom
 | P7 | CAPTURED -> SETTLED | same proof | `LedgerTransactionPosted`, `PaymentSettled` |
 | P8 | INITIATED -> FAILED | booking closed, or `now >= pay_by` | `PaymentFailed` |
 | P9 | FAILED -> SETTLED | a matched posted record arrives anyway: set `refund_on_settle`, create the 100% refund in the same transaction, alert | `LedgerTransactionPosted`, `PaymentSettled` (`refundForced: true`), `RefundCreated` |
-| P10 | CAPTURE_PENDING, UNKNOWN, CAPTURED, FAILED -> CAPTURED (`escalation_reason=MISMATCH`) | the authenticated status query shows a posted record for this payment whose amount or currency differs (D15): store `posted_paise`, `posted_currency`, create the refund of exactly that amount in the same transaction, alert | `PaymentMismatched`, `RefundCreated` |
+| P10 | CAPTURE_PENDING, UNKNOWN, CAPTURED, FAILED -> CAPTURED (`escalation_reason=MISMATCH`) | the authenticated status query shows a posted record for this payment whose amount or currency differs (D15): store `posted_paise`, `posted_currency`, create the refund of exactly that amount in the same transaction, null `card_token`, `contact_name`, `contact_email` (a mismatched payment never reaches a terminal state), alert | `PaymentMismatched`, `RefundCreated` |
 
 **Match** = the provider payment's `reference` equals `booking_id`; its id equals `provider_payment_id` (stored now if none yet); same `amountMinor`, currency `INR`; `status=succeeded`; `ledgerTransactionId` present and equal to any `ledger_txn_id` already stored.
 
@@ -232,7 +234,7 @@ Creation runs under the payment row lock, in this order:
 2. A top-up with no `PRIMARY` refund yet: store `topup_request` (the consumer succeeds). Creating the `PRIMARY` refund creates the parked top-up in the same transaction.
 3. Amounts are recomputed by Payment, not trusted. Primary policy refund: `floor(amount * slabPercent / 100)` must equal the requested value. Compensation: the whole unrefunded amount (zero: nothing to do). Mismatched posting (P10, kind `PRIMARY`): exactly `posted_paise`. Top-up: `amount - primary.amount`, the fee (zero: nothing to do).
 4. The amount must fit: `coalesce(posted_paise, amount) - refunded_paise - refund_reserved_paise >= requested`. Then R1.
-5. If step 3 or 4 fails, the obligation is still recorded (R8): a row in `FAILED_ESCALATED` with `escalation_reason` `REJECTED_AMOUNT` or `REJECTED_CAP`, `amount_paise` as requested, `reserved_paise` = what fits under the cap.
+5. If step 3 or 4 fails, the obligation is still recorded (R8): a row in `FAILED_ESCALATED` with `escalation_reason` `REJECTED_AMOUNT` or `REJECTED_CAP`, `amount_paise` = **Payment's own recomputed amount from step 3** (`fee_paise` follows from it), `requested_paise` = the value asked for (audit only, never paid), `reserved_paise` = the smaller of `amount_paise` and what fits under the cap. A later top-up is therefore computed from the correct primary amount. Test: `RefundRejectedAmountIT`.
 
 | Id | Transition | When | Events |
 |---|---|---|---|
@@ -242,7 +244,7 @@ Creation runs under the payment row lock, in this order:
 | R4 | PENDING -> UNKNOWN | timeout, 5xx, `401`, `403`, `408`, `429`, crash found by lease expiry | `RefundUnknown` |
 | R5 | PENDING, UNKNOWN, FAILED_ESCALATED -> SETTLED | webhook or query shows it posted, matched (payment, reference, amount); move reserved to refunded | `LedgerTransactionPosted`, `RefundSettled` |
 | R6 | REQUESTED, PENDING, UNKNOWN -> FAILED_ESCALATED | provider `failed` or `attention`, a permanent answer (`400`, `404`, `409`, `422`), or 20 attempts; cap stays reserved | `RefundFailedEscalated` |
-| R7 | FAILED_ESCALATED -> PENDING | admin retry (reason, `Idempotency-Key`): first reserve the full amount under the cap (else `409 REFUND_EXCEEDS_PAYMENT`, state unchanged); then provider `retry`, or a create with the same reference if there is no `provider_refund_id` | `RefundRetried` |
+| R7 | FAILED_ESCALATED -> PENDING | admin retry (reason, `Idempotency-Key`): pays `amount_paise` only, never `requested_paise`. First reserve the missing part, `amount_paise - reserved_paise` (zero if already fully reserved, so nothing is counted twice), under the cap, adding it to both `reserved_paise` and `payment.refund_reserved_paise` (does not fit: `409 REFUND_EXCEEDS_PAYMENT`; `amount_paise = 0`: `409 NOTHING_TO_REFUND`; state unchanged); then provider `retry`, or a create with the same reference if there is no `provider_refund_id` | `RefundRetried` |
 | R8 | create -> FAILED_ESCALATED | rejected at creation (step 5), alert | `RefundRejected` |
 
 Only requests that the provider answered count toward the 20 attempts. Timeouts, connection failures and an open breaker do not, so an outage escalates nothing by itself; a refund unsettled for over 1 h is alerted.
@@ -292,7 +294,7 @@ States: `PROCESSING` (outcome unknown or not yet captured), `CAPTURED` (card cap
 | `retry-void` (merchant) | 409 | 409 | 409 | 409 | 409 | -> VOID_PENDING |
 | `resolve` (merchant) | wallet: -> FAILED. card: resolve the capture key at the gateway: tombstoned -> FAILED; captured -> CAPTURED; no answer -> VOID_PENDING | report | report | report | report | report |
 
-A card payment is `FAILED` only after a confirmed void or a confirmed "never captured" (tombstoned gateway key); otherwise it is `VOID_PENDING`, which first settles the capture key and then voids. `retry-void {mode: "VOID"|"REFUND"}`: if the card network definitively refuses the void, the operator chooses `REFUND`, a full card refund of the unposted capture, tracked and escalated like a void, with no ledger posting.
+A card payment is `FAILED` only after a confirmed void or a confirmed "never captured" (tombstoned gateway key); otherwise it is `VOID_PENDING`, which first settles the capture key and then voids. A tombstoned capture key is terminal for **every** attempt number of that capture; if an authorization was left behind on that path it is still voided, tracked like any void. `retry-void {mode: "VOID"|"REFUND"}`: if the card network definitively refuses the void, the operator chooses `REFUND`, a full card refund of the unposted capture, tracked and escalated like a void, with no ledger posting.
 
 Webhooks: `payment.succeeded` on `SUCCEEDED`, `payment.failed` on `FAILED`, `payment.attention` on `VOID_ESCALATED`. Top-ups use the same table (card only, wallet credited), with `topup.*` webhooks.
 
@@ -361,7 +363,7 @@ All sweeps claim work with `FOR UPDATE SKIP LOCKED`, lease 30 s, tick 1 s for pa
 
 | Service | Sweeps |
 |---|---|
-| Booking | due saga steps; flag-lead (B8 and CS flag); unknown deadline (B13); unpaid expiry (B9); reserve deadline (B4); confirm (older than 10 s); **show invalidation**, a standing predicate (7.4), batches of 200; **missing event**: `AP`/`PU` with a payment requested over 60 s ago reads `GET /internal/v1/payments/by-booking/{id}` and applies the same trigger as the event; **refund obligation**: `CM`, `RP`, and `CP`/`CA` with an unsettled primary or top-up refund, older than 60 s, read the same endpoint, apply what it shows, and if Payment has no record of an expected refund write the request again (`BookingCompensating`, `RefundRequested` or `RefundTopUpRequested`, new `eventId`, `reissue: true`; back-off to 5 min) |
+| Booking | due saga steps; flag-lead (B8 and CS flag); unknown deadline (B13); unpaid expiry (B9); reserve deadline (B4); confirm (older than 10 s); **show invalidation**, a standing predicate (7.4), batches of 200; **missing event**: `AP`/`PU` with a payment requested over 60 s ago reads `GET /internal/v1/payments/by-booking/{id}` and applies the same trigger as the event (`CAPTURED` with `escalation_reason=MISMATCH` is `PaymentMismatched`); **refund obligation**: `CM`, `RP`, and `CP`/`CA` with an unsettled primary or top-up refund, older than 60 s, read the same endpoint, apply what it shows, and if Payment has no record of an expected refund write the request again (`BookingCompensating`, `RefundRequested` or `RefundTopUpRequested`, new `eventId`, `reissue: true`; back-off to 5 min) |
 | Payment | due payments, refunds, top-ups (5.2 to 5.4); slow query of escalated refunds; verification of quarantined amount mismatches (`verify_due_at`) |
 | ledger-service | unfinished provider payments, refunds, voids; webhook delivery |
 
@@ -424,7 +426,7 @@ The provider refund mirrors the original posting: card money goes back through t
 
 ## 9. Provider specification (`services/ledger`)
 
-All changes are in this repository's fork, as diffs on `26ac55f`.
+All changes are in this repository's fork, as diffs on the Ledger import commit (`26ac55f` today). The rewrite of 9.8 step 5 gives that commit a new id and a pruned, parameterised tree; the untouched baseline then exists only in the local bundle made by that step.
 
 ### 9.0 Verified starting point
 
@@ -495,7 +497,7 @@ The existing reversal path takes the same original-row `FOR UPDATE` after the ac
 
 `SchemaMigrationIntegrationTest` lists table names exactly; each migration adds its names there. New database roles get default privileges for later tables. Init scripts run only on a fresh volume: after pulling these changes run `make reset`.
 
-Other flags: `holds.enabled=false` (the poster skips the held-balance call; holds-service is removed, D10), reconciliation's processor-backed stuck-outbox check disabled by property (no processor is deployed). `fx-service` is removed (D10): its startup call, the cross-currency endpoints and the still-scheduled `FxTransferRecoverySweep` are disabled by property. With no processor, the Ledger `outbox` would grow for ever: `ledger.outbox.enabled=false` makes the poster skip the insert.
+Other flags (all default to the upstream behaviour, so existing tests run unchanged; the SeatFlow Compose file sets them): `holds.enabled=false` (the poster skips the held-balance call; the balance check stays; holds-service is removed, D10). `fx-service` is removed (D10): `fx.enabled=false` removes the cross-currency endpoints and `fx.transfer-sweep.enabled=false` stops `FxTransferRecoverySweep`. No processor is deployed, so the Ledger `outbox` would grow for ever: `ledger.outbox.enabled=false` makes the poster skip the insert **and**, by the same property, reconciliation skips the `OUTBOX_MISSING` check and the stale-row scan with its processor-backed stuck check (otherwise every posting would become a finding and K9 could never be met). Tested by a reconciliation run with the outbox off over postings older than the grace window: `COMPLETED`, no findings.
 
 **Scaling (items 5 and 8).** The single-instance Debezium processor is not deployed: webhooks are delivered by a `SKIP LOCKED` poller that runs in any number of ledger-service replicas. Every posting locks the revenue account; start with one account and measure (`loadtest/ledger-payments.js`). Only if the measurement fails, shard revenue and clearing by hash of `reference` (a refund mirrors its original, so no other state changes). A hot show holds about 500 confirmable bookings, so no sharding is seeded now.
 
@@ -513,7 +515,7 @@ Tokenization: `Authorization: Bearer pk_test_...`; CORS explicit origin list (`S
 | `POST /v1/charges/{id}/refunds` | partial; sum never exceeds the charge |
 | `GET /v1/operations/by-key/{key}`, `POST .../resolve` | outcome of any keyed operation, or tombstone the key |
 
-All are idempotent by key (`{objectId}:{operation}:{attemptNo}`, 6.8), and the key is looked up before token, deadline or state checks. The sum of successful refunds never exceeds the charge, across all keys and attempt numbers. INR is added to `SupportedCurrencies`. Failure scenarios, chosen by test card, by `X-Sim-Scenario` (only when enabled) or by global config per operation (authorize, capture, void, refund): `SUCCESS`, `DECLINE`, `INSUFFICIENT_FUNDS`, `TIMEOUT_APPLIED`, `TIMEOUT_NOT_APPLIED`, `ERROR_500_APPLIED`, `ERROR_500_NOT_APPLIED`, `SLOW:<ms>`, `UNKNOWN_THEN_SUCCESS`. Test numbers are documented in the simulator README. Tests: `NoPanInLogsTest`, `TokenizeCorsAndRateLimitIT`, `PublicConnectorExposesOnlyTokenizeIT`, `ChargeIdempotencyIT`, `ResolveTombstoneRaceIT`, `FailureScenarioMatrixIT`.
+All are idempotent by key (`{objectId}:{operation}:{attemptNo}`, 6.8), and the key is looked up before token, deadline or state checks. The sum of successful refunds never exceeds the charge, across all keys and attempt numbers. Tombstoning a capture key blocks capture of that charge under every attempt number; an authorization left `AUTHORIZED` by it is voided by the provider. INR is added to `SupportedCurrencies`. Failure scenarios, chosen by test card, by `X-Sim-Scenario` (only when enabled) or by global config per operation (authorize, capture, void, refund): `SUCCESS`, `DECLINE`, `INSUFFICIENT_FUNDS`, `TIMEOUT_APPLIED`, `TIMEOUT_NOT_APPLIED`, `ERROR_500_APPLIED`, `ERROR_500_NOT_APPLIED`, `SLOW:<ms>`, `UNKNOWN_THEN_SUCCESS`. Test numbers are documented in the simulator README. Tests: `NoPanInLogsTest`, `TokenizeCorsAndRateLimitIT`, `PublicConnectorExposesOnlyTokenizeIT`, `ChargeIdempotencyIT`, `ResolveTombstoneRaceIT`, `FailureScenarioMatrixIT`.
 
 ### 9.7 Webhooks
 
@@ -529,11 +531,11 @@ All are idempotent by key (`{objectId}:{operation}:{attemptNo}`, 6.8), and the k
 
 `26ac55f` is not on `origin` yet and contains upstream demo credentials (compose passwords, a Keycloak realm with client secrets and user passwords, logins in the README, secrets in `scripts/` and `chaos/lib`, a replication role password) and an end-of-life Spring Boot. After the baseline gate:
 
-1. Keep `ledger-service`, `gateway-simulator` and the admin part of `web` (9.9). Delete the customer web pages, `fx-service` and `holds-service` (D10), the old `chaos` scripts (D11), `transaction-processor`, `api-gateway` and monitoring (owner informed, D11), and then what only served those: `scripts` and the upstream Keycloak realm. Adjust the parent POM, Compose and Dockerfiles.
+1. Keep `ledger-service`, `gateway-simulator` and the admin part of `web` (9.9). Delete the customer web pages, `fx-service` and `holds-service` (D10), the old `chaos` scripts (D11), `transaction-processor`, `api-gateway` and monitoring (owner informed, D11), and then what only served those: `scripts`, the upstream Keycloak realm, Toxiproxy, the replication-role init script, and the upstream plans and specs in `services/ledger/docs`. Adjust the parent POM, Compose, Dockerfiles, Makefile and web routes, and switch the removed callees off by property (9.5). RabbitMQ stays until the simulator no longer needs it (9.6).
 2. Remove credential defaults (`${DB_PASSWORD}` with no fallback) and demo logins in docs; values come from `.env`.
 3. Move both modules to Spring Boot 4.1 (D13, 15), time-boxed; if the box is exceeded, a dated written scan exception.
 4. Pass a Trivy secret and vulnerability scan on `services/ledger`.
-5. **Before the first push of `main`** (D12): rewrite the unpushed commits so the literals are in no commit, then update the `26ac55f` references. Nothing on `origin` changes; no force-push. This is done separately, not as part of a document change.
+5. **Before the first push of `main`** (D12): rewrite the unpushed commits so the literals are in no commit, then update the `26ac55f` references. The exact literals are listed only in an ignored local file, never in a tracked document or script; ordinary-word defaults are found by assignment patterns, and throwaway Testcontainers passwords in test code are allowed. Nothing on `origin` changes; no force-push. This is done separately, not as part of a document change.
 
 ### 9.9 Admin view and customer data (D10)
 
@@ -577,7 +579,7 @@ Errors `{code, message, ...}`. Services validate JWTs and ownership themselves; 
 | Booking `POST /admin/v1/bookings/{id}/cancel` | admin |
 | Booking `GET /internal/v1/bookings/{id}/notification-context` | service, `azp=seatflow-notification` |
 | Payment `GET /v1/wallet`, `POST /v1/wallet/topups`, `GET /v1/wallet/topups/{id}` (`customerRef` from the JWT only) | customer |
-| Payment `POST /internal/v1/payments`, `GET /internal/v1/payments/by-booking/{id}` (payment and its refunds), `GET /internal/v1/refund-policies/active` | service, `azp=seatflow-booking` |
+| Payment `POST /internal/v1/payments`, `GET /internal/v1/payments/by-booking/{id}` (payment with `escalation_reason`, `posted_paise`, `posted_currency`, and its refunds), `GET /internal/v1/refund-policies/active` | service, `azp=seatflow-booking` |
 | Payment `POST /admin/v1/refund-policies`, `POST /admin/v1/refunds/{id}/retry`, `POST /admin/v1/payments/{id}/retry-void {mode, reasonCode}` | admin, `Idempotency-Key` |
 | Payment `POST /v1/provider/webhooks` | HMAC signature (no JWT) |
 
@@ -746,7 +748,7 @@ Each task ends with its tests and `make lint test` green.
 | # | Task | Needs | Done when |
 |---|---|---|---|
 | T0 | Ledger baseline gate (chaos 01-09, once) | - | results recorded |
-| T1 | Prune and scrub the fork (9.8 steps 1, 2); history rewrite before the first push (step 5, D12) | T0 | remaining tests green, secret scan clean |
+| T1 | Prune and scrub the fork, holds, FX and outbox off by property (9.8 steps 1, 2; 9.5); history rewrite before the first push (step 5, D12) | T0 | remaining tests green, secret scan clean |
 | T2 | Ledger modules to Boot 4.1 (D13, time-boxed) | T1 | existing tests green, or a dated written scan exception |
 | T3 | Seat: keep hold on transient reserve failure (RFC 0001 amendment 1) | - | `TestTransientFailureKeepsHold` and Lua tests |
 | T4 | Contracts: payload schemas, fixtures, DLQ topics | - | `make schema-compat`, Seat consumer tests with extra fields |
