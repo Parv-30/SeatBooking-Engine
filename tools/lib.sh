@@ -139,6 +139,18 @@ check_java_service() {
   http GET "$url/internal/v1/probe" "$svc_token"
   assert_eq "service token on /internal/v1/probe is 404" "404" "$HTTP_CODE"
 
+  http GET "$url/admin/v1/probe"
+  assert_eq "no token on /admin/v1/probe is 401" "401" "$HTTP_CODE"
+  http GET "$url/admin/v1/probe" "$c1"
+  assert_eq "customer1 on /admin/v1/probe is 403" "403" "$HTTP_CODE"
+  http GET "$url/admin/v1/probe" "$(kc_user_token support1)"
+  assert_eq "support1 on /admin/v1/probe is 403" "403" "$HTTP_CODE"
+  http GET "$url/admin/v1/probe" "$svc_token"
+  assert_eq "service token on /admin/v1/probe is 403" "403" "$HTTP_CODE"
+  # positive control: the 403s above come from the role rule, not from the path
+  http GET "$url/admin/v1/probe" "$(kc_user_token admin1)"
+  assert_eq "admin1 on /admin/v1/probe is 404" "404" "$HTTP_CODE"
+
   cid="smoke-$(uuid)"
   echoed="$(curl -sS -m 15 -o /dev/null -D - -H "X-Correlation-Id: $cid" "$url/v1/probe" 2>/dev/null \
     | tr -d '\r' | sed -n 's/^[Xx]-[Cc]orrelation-[Ii][Dd]: *//p')" || echoed=""
