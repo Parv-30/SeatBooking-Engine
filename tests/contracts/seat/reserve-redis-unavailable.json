@@ -1,0 +1,34 @@
+{
+  "name": "reserve-redis-unavailable",
+  "request": {
+    "method": "POST",
+    "path": "/internal/v1/reservations",
+    "headers": {
+      "Authorization": "<any>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "bookingId": "b0000000-0000-4000-8000-000000000001",
+      "showId": "show-contract-1",
+      "holdId": "<any>",
+      "userId": "<any>",
+      "showVersion": 1,
+      "fencing": {
+        "generation": "<any>",
+        "counter": "<any>"
+      },
+      "deadline": "<any>"
+    }
+  },
+  "response": {
+    "status": 503,
+    "headers": {
+      "Content-Type": "application/json",
+      "Retry-After": "1"
+    },
+    "body": {
+      "code": "REDIS_UNAVAILABLE",
+      "message": "seat holds are unavailable, retry shortly"
+    }
+  }
+}

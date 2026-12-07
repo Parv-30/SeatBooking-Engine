@@ -141,7 +141,7 @@ Dependencies: 1 before 2, 7, 22, 29. 3 -> 4 -> 5. 6 needs 3 (failsafe plugin). 6
 **Interfaces:**
 - Topics added (1 partition): `booking-service-payment.dlq`, `booking-service-seat.dlq`, `payment-service-booking.dlq`, `notification-service.dlq`. No `ledger.events`.
 - Fixture format: `{"name":…, "request":{"method","path","headers","body"}, "response":{"status","headers","body"}}`; string `"<any>"` matches any value. Stubs load them; Task 41 replays the same files against the real services.
-- Seat fixtures: `reserve-ok`, `reserve-seat-conflict` (409, `seatIds:["A1"]`), `reserve-hold-invalid`, `reserve-version-mismatch`, `reserve-not-bookable`, `reserve-expired`, `reserve-show-not-found` (404), `reserve-booking-conflict`, `reserve-in-progress`, `reserve-db-unavailable` (503), `confirm-ok`, `confirm-already`, `confirm-lost` (409 `RESERVATION_LOST`), `release-ok`, `release-already`, `release-stale` (409 `STALE_OWNERSHIP`), `release-confirmed` (409 `SEAT_CONFIRMED`).
+- Seat fixtures: `reserve-ok`, `reserve-seat-conflict` (409, `seatIds:["A1"]`), `reserve-hold-invalid`, `reserve-version-mismatch`, `reserve-not-bookable`, `reserve-expired`, `reserve-show-not-found` (404), `reserve-booking-conflict`, `reserve-in-progress`, `reserve-db-unavailable` (503), `reserve-generation-recovering` (503), `reserve-redis-unavailable` (503), `reserve-internal` (500), `confirm-ok`, `confirm-already`, `confirm-lost` (409 `RESERVATION_LOST`), `release-ok`, `release-already`, `release-stale` (409 `STALE_OWNERSHIP`), `release-confirmed` (409 `SEAT_CONFIRMED`).
 - Provider fixtures: one per row of RFC 9.2 (create succeeded, failed, processing, replay with `X-Idempotent-Replay: true`, each error code, status, by-reference 404, resolve tombstoned, refund create/exceeds/not-succeeded, retry-void), error body `{"code":"…","message":"…"}`.
 - Webhook signature vector `tests/contracts/provider/webhook-signature.json`:
 
@@ -467,7 +467,7 @@ Bootstrap (one transaction, on start): upsert merchant `seatflow`; for each list
 
 **Interfaces:**
 - Consumes: `merchant.webhook_url`, `LEDGER_WEBHOOK_SECRETS`, `tests/contracts/provider/webhook-signature.json`.
-- Produces: `UUID WebhookOutbox.enqueue(String merchantId, String type, WebhookData data)` with `Propagation.MANDATORY`; `record WebhookData(UUID objectId, UUID paymentId, String reference, String status, boolean attention, long amountMinor, String currency, String method, UUID ledgerTransactionId, String failureCode, Map<String,String> metadata)` (no customer fields exist on the record). `POST /v1/webhook-events/{id}/redeliver` -> 202. `String WebhookSigner.header(List<byte[]> secrets, long t, byte[] rawBody)`.
+- Produces: `UUID WebhookOutbox.enqueue(String merchantId, String type, WebhookData data)` with `Propagation.MANDATORY`; `record WebhookData(UUID objectId, UUID paymentId, String reference, String status, boolean attention, long amountMinor, String currency, String method, UUID ledgerTransactionId, String failureCode, Map<String,String> metadata)` (no customer fields exist on the record). `POST /v1/webhook-events/{id}/redeliver` -> 202; it requires a non-blank `Idempotency-Key` (else `400 IDEMPOTENCY_KEY_REQUIRED`; no new table, a repeat just sends again). `String WebhookSigner.header(List<byte[]> secrets, long t, byte[] rawBody)`.
 
 ```sql
 CREATE TABLE webhook_event (
@@ -513,10 +513,13 @@ Send outside any transaction, the claimed rows concurrently (virtual threads) so
 **Files:**
 - Create: `ledger:provider/{ProviderPaymentMachine,PaymentController,PaymentService,PaymentStore,PaymentPostingService,RequestHash,PaymentView,CreatePaymentRequest}.java`
 - Modify: `application.yml`
-- Test: `ledger-test:provider/{RequestHashTest,ProviderPaymentTransitionTableTest,ProviderReplayBeforeValidationIT,ProviderCreateVsResolveIT,ProviderResolveVsPostingIT,ProviderPostingIT}`
+- Test: `ledger-test:provider/{RequestHashTest,ProviderPaymentTransitionTableTest,ProviderReplayBeforeValidationIT,ProviderCreateVsResolveIT,ProviderResolveVsPostingIT,ProviderPostingIT,ProviderContractIT}`
 
 **Interfaces:**
-- Consumes: `TransactionPoster.postInTransaction(CreateTransactionRequest, String key, String hash, PostingOptions)`, `WebhookOutbox.enqueue`, `ProviderError`, `MerchantContext`.
+- Consumes: `TransactionPoster.postInTransaction(CreateTransactionRequest, String key, String hash, PostingOptions)`, `WebhookOutbox.enqueue`, `ProviderError`, `MerchantContext`, `tests/contracts/provider/*.json`.
+- Fixture rules (all provider endpoints, Tasks 9 to 14): an unknown id or reference, or another merchant's, is `ProviderError(404, "NOT_FOUND")`, never Spring's default 404 body; the views carry `@JsonInclude(NON_NULL)`, so an absent `ledgerTransactionId` or `failureCode` is omitted; `method` in a view is the object `{"type":"CARD"}` (the webhook body keeps the plain string).
+- `Idempotency-Key`: create and `resolve` require a non-blank header (else `400 IDEMPOTENCY_KEY_REQUIRED`). `resolve` stores no key: it converges by state.
+- `ProviderContractIT` (started here, extended by Tasks 11, 12 and 14) loads every HTTP fixture in `tests/contracts/provider` (not the signature vector), arranges its state as `tests/contracts/README.md` describes, sends its request and asserts status, `code`, the listed response headers and the exact set of field names. It holds an explicit list of the fixtures whose endpoint is not built yet; a fixture in neither set fails the test, and Task 14 leaves the list empty.
 - Produces:
   - `POST /v1/payments` (header `Idempotency-Key`), `GET /v1/payments/{paymentId}`, `GET /v1/payments/by-reference/{reference}`, `POST /v1/payments/by-reference/{reference}/resolve`, shapes of RFC 9.2. `PaymentView(UUID paymentId, String reference, String status /*processing|succeeded|failed*/, long amountMinor, String currency, MethodView method, UUID ledgerTransactionId, String failureCode, long amountRefundedMinor, boolean attention)`.
   - `ProviderPayment PaymentStore.lock(UUID paymentId)` (`SELECT ... FOR UPDATE`), `boolean PaymentStore.move(UUID id, Status from, Status to, String failureCode, UUID ledgerTxnId)`.
@@ -620,6 +623,8 @@ void CardPaymentDriver.advance(UUID paymentId);
 
 `resolve` for a card in `PROCESSING`: call `gateway.resolve("{id}:capture:{n}")` outside the lock, then conditionally: tombstoned -> `FAILED`, and `auth_void_status='PENDING'` if an authorization exists (or may exist: an authorize outcome that is unknown is first read with `operation("{id}:authorize:{n}")`); captured -> `CAPTURED`; no answer -> `VOID_PENDING`. A tombstoned capture key is terminal for every attempt number. The left-over authorization is voided by the tracked void of Task 11.
 
+Every `failed` payment carries a `failureCode`, whichever path failed it (including `resolve`).
+
 The create endpoint calls `advance` repeatedly within a 5 s budget and returns the current object.
 
 - [ ] **Step 1: Failing tests.** `CardPaymentIT`: success -> `succeeded`, one `CHARGE` clearing->revenue; decline -> `failed DECLINED`, no posting; capture timeout applied -> `processing`, then sweep -> `succeeded` with exactly one capture in the stub log; timeout not applied then resolve -> `failed`, stub shows tombstone, no capture ever, `auth_void_status='PENDING'`; resolve with gateway down -> `VOID_PENDING`. `ProviderRecoveryIT`: `crashDuringAuthorize` (hook after row commit) -> sweep completes with one authorization; `crashAfterCapture` (hook before posting) -> sweep posts once; two sweeps in parallel over 50 payments give 50 postings.
@@ -633,12 +638,13 @@ The create endpoint calls `advance` repeatedly within a 5 s budget and returns t
 - Test: `ledger-test:provider/{ProviderVoidIT,ProviderRetryAfterRefusalIT}`
 
 **Interfaces:**
-- Produces: `void VoidDriver.advance(UUID paymentId)`; `POST /v1/payments/{paymentId}/retry-void {"mode":"VOID"|"REFUND"}` -> 202 view; 409 `NOT_ESCALATED` outside `VOID_ESCALATED`.
+- Produces: `void VoidDriver.advance(UUID paymentId)`; `POST /v1/payments/{paymentId}/retry-void {"mode":"VOID"|"REFUND"}` -> 202 view; 409 `NOT_ESCALATED` outside `VOID_ESCALATED`. It requires a non-blank `Idempotency-Key` (else `400 IDEMPOTENCY_KEY_REQUIRED`) and stores none: a repeated call finds the payment no longer escalated and answers `409 NOT_ESCALATED`, not a replay.
+- Consumes: `tests/contracts/provider/*.json`; extend `ProviderContractIT` with the retry-void and attention fixtures.
 - `VOID_PENDING` steps: (1) settle the capture key (`gateway.operation`, else `resolve`): tombstoned -> `FAILED` (`LEDGER_UNRECOVERABLE`) with `auth_void_status='PENDING'` if authorized; captured -> (2) by `void_mode`, `voidCharge("{id}:void:{n}")` or `refund("{id}:void-refund:{n}", full)`; `Ok` -> `FAILED`, webhook `payment.failed`; `Refused` -> `attempts+1`, next `n`; `Unknown` -> `attempts+1`, same `n`. At 20 attempts -> `VOID_ESCALATED`, webhook `payment.attention`, alert. `retry-void` sets `void_mode`, resets `attempts`, raises `void_attempt` only if the last call was `Refused`, moves to `VOID_PENDING`. No ledger posting on any void path.
 - Left-over authorization (`status='FAILED' AND auth_void_status='PENDING'`): same driver and keys (`{id}:void:{n}`), same retry rules; `Ok` -> `DONE`; 20 attempts -> `ESCALATED`, `attention=true`, webhook `payment.attention`, alert. The status stays `FAILED`: no money moved.
 
 - [ ] **Step 1: Failing tests.** `voidsAndFails` (revenue account set `FROZEN` before posting: capture, then void, `failed`, zero postings); `crashDuringVoid` (hook after the gateway call: one void in the log); `escalates` (void always refused: after 20 -> `VOID_ESCALATED`, `attention=true`, one `payment.attention`); `refundInsteadOfVoid` (retry-void `REFUND`: one card refund of 45000, `failed`); `leftOverAuthorizationVoided` (capture tombstoned: one void, `auth_void_status='DONE'`, status unchanged). `ProviderRetryAfterRefusalIT` (refused then allowed: keys `:void:1` then `:void:2`; unknown then allowed: same key twice; never two successful operations).
-- [ ] **Step 2:** `... -Dit.test='ProviderVoidIT,ProviderRetryAfterRefusalIT' NF` -> FAIL. **Step 3:** Implement. **Step 4:** PASS, module PASS.
+- [ ] **Step 2:** `... -Dit.test='ProviderVoidIT,ProviderRetryAfterRefusalIT,ProviderContractIT' NF` -> FAIL. **Step 3:** Implement. **Step 4:** PASS, module PASS.
 - [ ] **Step 5: Commit** `git add services/ledger && git commit -m "feat(ledger): tracked voids with escalation" -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"`
 
 ### Task 12: Provider refunds
@@ -649,6 +655,9 @@ The create endpoint calls `advance` repeatedly within a 5 s budget and returns t
 
 **Interfaces:**
 - Produces: `POST /v1/payments/{paymentId}/refunds {reference, amountMinor, metadata}`, `GET /v1/refunds/{id}`, `GET /v1/refunds/by-reference/{reference}`, `POST /v1/refunds/{id}/retry`. `RefundView(UUID refundId, UUID paymentId, String reference, String status /*processing|succeeded|failed*/, long amountMinor, String currency, UUID ledgerTransactionId, String failureCode, boolean attention)`. Webhooks `refund.succeeded|failed|attention` (`data.paymentId` set). `422 REFUND_EXCEEDS_PAYMENT {remainingMinor}`, `422 PAYMENT_NOT_SUCCEEDED`.
+- Statuses: create 201 (replay 200 with `X-Idempotent-Replay: true`), retry 202. The Task 9 fixture rules apply to `RefundView`.
+- `Idempotency-Key`: create and retry require a non-blank header (else `400 IDEMPOTENCY_KEY_REQUIRED`). Retry stores no key and converges by state: on a `PROCESSING` or `SUCCEEDED` refund it changes nothing and answers 202 with the current view (never a 409, which Payment would read as a permanent refusal).
+- Consumes: `tests/contracts/provider/*.json`; extend `ProviderContractIT` with the refund fixtures.
 - Hash: `sha256("refund\n" + reference + "\n" + amountMinor + "\n" + paymentId)`.
 
 Create, one transaction (replay first, then reserve the cap atomically):
@@ -668,21 +677,21 @@ store.insert(...);
 Driver: if not `card_refunded` -> if `card_attempt_refused` raise `card_attempt` and clear the flag; `gateway.refund("{refundId}:refund:{card_attempt}", chargeId, amt)`; `Refused` -> `FAILED`, set `card_attempt_refused`, release the reservation, webhook `refund.failed`; `Ok` -> `card_refunded=true`; `Unknown` -> keep. Then posting in one transaction: lock the refund row, require `PROCESSING`; debit revenue, credit `external-clearing-INR`; `poster.postInTransaction(req, "rfnd:" + refundId, hash, PostingOptions.refunding(chargeTxnId, reference, metadata))`; move reserved to refunded on `provider_payment`; `SUCCEEDED`; webhook. Lock order: refund row, accounts, charge row, then `provider_payment` row. Posting impossible after a card refund, or 20 attempts -> `ESCALATED`, cap stays reserved, webhook `refund.attention`. `retry`: `FAILED` re-reserves the cap (else 422), `ESCALATED` just reopens; both -> `PROCESSING`.
 
 - [ ] **Step 1: Failing tests.** `RefundMirrorsSourceIT`: a refund debits revenue, credits clearing, after exactly one card refund. `ProviderRefundCapConcurrencyIT`: payment 45000, 10 concurrent creates of 9000: 5 accepted, 5 `422` with `remainingMinor=0`; ledger `refunded_minor=45000`. `ProviderRefundIT`: replay returns the current object; `crashBeforePosting` -> one card refund, one posting; card refusal -> `failed`, cap released, retry succeeds with key `:refund:2`; frozen revenue account -> `ESCALATED`, unfreeze, retry -> `succeeded` with no second card call.
-- [ ] **Step 2:** `... -Dit.test='ProviderRefund*,RefundMirrors*' NF` -> FAIL. **Step 3:** Implement. **Step 4:** module PASS.
+- [ ] **Step 2:** `... -Dit.test='ProviderRefund*,RefundMirrors*,ProviderContractIT' NF` -> FAIL. **Step 3:** Implement. **Step 4:** module PASS.
 - [ ] **Step 5: Commit** `git add services/ledger && git commit -m "feat(ledger): partial refunds with cumulative cap" -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"`
 
 ### Task 14: Merchant report API
 
 **Files:**
 - Create: `ledger:provider/ReportController.java`
-- Test: `ledger-test:provider/ReportApiIT`
+- Test: `ledger-test:provider/ReportApiIT`, extend `ProviderContractIT` with the report fixtures (its not-built list is now empty)
 
 **Interfaces:**
-- `GET /v1/reports/transactions?after=<cursor>&limit=<1..500, default 200>` -> `{items:[{ledgerTransactionId, type, reference, amountMinor, currency, createdAt, objectId, paymentId}], next}`; order `(created_at, id)`, cursor = base64url of `"<createdAt>|<id>"`; only rows whose `reference` belongs to this merchant's objects; rows younger than 5 s are withheld so a late commit cannot be skipped.
+- `GET /v1/reports/transactions?after=<cursor>&limit=<1..500, default 200>` -> `{items:[{ledgerTransactionId, type, reference, amountMinor, currency, createdAt, objectId, paymentId}], next}`; order `(created_at, id)`, cursor = base64url of `"<createdAt>|<id>"`; only rows whose `reference` belongs to this merchant's objects; rows younger than 5 s are withheld so a late commit cannot be skipped. `next` is present only when more rows follow; the last page omits it.
 - `GET /v1/reports/integrity?fresh=true|false` -> `{runId, finishedAt, status, entriesImbalanceCount, accountBalanceMismatchCount, currencyMismatchCount, deadWebhookCount, overdueObjectCount}`; `fresh=true` runs reconciliation first. `overdueObjectCount` = non-terminal provider objects older than 30 min.
 
 - [ ] **Step 1: Failing tests.** `ReportApiIT`: 5 postings paged by 2 return each once; integrity of a healthy ledger is all zeros with `ledger.outbox.enabled=false`; the revenue balance changed by SQL gives `accountBalanceMismatchCount=1`.
-- [ ] **Step 2:** `... -Dit.test=ReportApiIT NF` -> FAIL. **Step 3:** Implement. **Step 4:** module PASS.
+- [ ] **Step 2:** `... -Dit.test='ReportApiIT,ProviderContractIT' NF` -> FAIL. **Step 3:** Implement. **Step 4:** module PASS.
 - [ ] **Step 5: Commit** `git add services/ledger && git commit -m "feat(ledger): merchant report API" -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"`
 
 ### Task 15: Ledger Compose profile, networks, secrets
@@ -970,6 +979,8 @@ static ProviderAnswer classify(int status, String code, ProviderPayment body) {
 }
 ```
 
+`resolve(reference)` sends `Idempotency-Key: resolve:{reference}` (the provider requires the header on every mutating call; without it the payment would stay `UNKNOWN`).
+
 I/O errors, timeouts and an open breaker are `Uncertain(…, false)`. A 404 is `NotFound` only from `byReference`.
 
 Worker (1 s tick, `LeaseClaims` on `payment`):
@@ -1048,7 +1059,8 @@ static Match match(PaymentRow p, ProviderPayment r) {        // only for r.statu
 - Test: `payment-test:{RefundWorkerIT,RefundCrashIT,RefundEscalationIT,AdminAuditIT,AdminIdempotencyIT}`
 
 **Interfaces:**
-- `ProviderClient.createRefund(String reference, UUID providerPaymentId, long amountMinor, Map<String,String> metadata)`, `refundByReference(String)`, `retryRefund(UUID providerRefundId)`, `retryVoid(UUID providerPaymentId, String mode)`.
+- `ProviderClient.createRefund(String reference, UUID providerPaymentId, long amountMinor, Map<String,String> metadata)`, `refundByReference(String)`, `retryRefund(UUID providerRefundId, String idempotencyKey)`, `retryVoid(UUID providerPaymentId, String mode, String idempotencyKey)`. `createRefund` sends `Idempotency-Key: {reference}`; both retries send `admin-retry:{admin Idempotency-Key}`, which is stored with the `admin_request` row so a resend repeats it.
+- `409 NOT_ESCALATED` from `retry-void` is what a repeat after a lost response gets: query the payment and apply what it shows; it is never a failure.
 - Refund answers: 2xx `processing|succeeded` -> accepted (R3 from `UNKNOWN`, never `SETTLED` from a create); 2xx `failed` or `attention`, `400|404|409|422` -> R6; timeout, I/O, 5xx, `401|403|408|429` -> R4. Only answered requests increment `answered_attempts`; at 20 -> R6.
 - Worker per the RFC 5.3 grid: `REQUESTED` -> R2; `PENDING` older than 5 s -> query; `UNKNOWN` -> query, 404 -> R2 resend with key = `reference`; `FAILED_ESCALATED` -> query every 15 min. Alert once when unsettled over 1 h.
 - R5 (webhook or query, matched on provider payment id, reference, amount), one transaction:
@@ -1074,7 +1086,7 @@ if (r.amountPaise() == 0) throw new ApiException(409, "NOTHING_TO_REFUND");
 long need = r.amountPaise() - r.reservedPaise();       // amount_paise is Payment's recomputed value (R2)
 if (need > 0 && payments.reserve(p.paymentId(), need) == 0) throw new ApiException(409, "REFUND_EXCEEDS_PAYMENT");
 refunds.move(r, PENDING, r.amountPaise() /* new reserved_paise */);    // + RefundRetried with the admin actor
-// after commit: providerRefundId != null ? retryRefund(id) : createRefund(r.reference(), ... r.amountPaise() ...)
+// after commit: providerRefundId != null ? retryRefund(id, providerKey) : createRefund(r.reference(), ... r.amountPaise() ...)
 ```
 
 - [ ] **Step 1: Failing tests.** `RefundWorkerIT`: the success path settles only by webhook or query; `refunded_paise` correct; stub down for 100 ticks leaves `UNKNOWN`, `answered_attempts=0`; 20 answered 429 -> `FAILED_ESCALATED`. `RefundCrashIT.duringProviderCall`: query, same reference, one provider refund. `RefundEscalationIT`: provider `failed` -> escalated, reservation kept; admin retry -> `RefundRetried` -> settled, nothing reserved twice. R2 case: retry of the 40000-requested row of Task 24 sends `amountMinor=33750`. `AdminIdempotencyIT`: same key twice -> one retry, same response. `AdminAuditIT`: support token -> 403 + `AdminActionDenied`; retry of a `SETTLED` refund -> 409 + `AdminActionFailed`.
@@ -1187,7 +1199,7 @@ CreateBooking order: validate 1..6 distinct seat ids (`^[A-Za-z0-9_.:-]{1,32}$`)
 ### Task 31: Seat client, saga runner, reserve and release steps
 
 **Files:**
-- Create: `booking:{seat/SeatClient,seat/ReserveResult,seat/ReleaseResult,seat/ConfirmResult,saga/SagaRunner,saga/SagaStepHandler,saga/StepOutcome,saga/ReserveStep,saga/ReleaseStep,saga/SagaSweep}.java`, `booking-test:testsupport/StubSeat.java` (serves `tests/contracts/seat`)
+- Create: `booking:{seat/SeatClient,seat/ReserveResult,seat/ReleaseResult,seat/ConfirmResult,saga/SagaRunner,saga/SagaStepHandler,saga/StepOutcome,saga/ReserveStep,saga/ReleaseStep,saga/SagaSweep}.java`, `booking-test:testsupport/StubSeat.java` (serves `tests/contracts/seat`; it replaces `reservedUntil` with a future time and echoes the caller's `bookingId` and seat ids)
 - Modify: `application.yml` (`seat.base-url`, connect 500 ms, read 3 s, breaker and bulkhead `seat`), `CreateBooking`, `deploy/compose/docker-compose.yml` (`SEAT_BASE_URL=http://seat:8080`), `tools/checks/booking.sh`
 - Test: `booking-test:{ReserveTransientIT,ReserveDefinitiveIT,CheckoutCrashIT,SagaLeaseIT,ReleaseStaleIT,ReleaseCrashIT}`
 
@@ -1416,7 +1428,7 @@ Rules (RFC section 13), each a pure function over the snapshot: K1 `CONFIRMED` -
 - `Stack`: `String customerToken(String user)`, `String serviceToken()`, `String seedShow(String showId, int seats)` (via `docker compose exec seat /seat-cli seed-show`), `Hold hold(String token, String showId, List<String> seats)`, `String tokenize(String testCard)`, `BookingView await(String id, String status, Duration max)`.
 - `make test-e2e` = `up-ledger` with the override, `mvn -B -Pe2e -pl tests/e2e-checkout -am verify`, then `make reconcile` and `make reconcile MONEY=1`.
 
-Cases: card success (`CONFIRMED`, tickets, mail); `PaymentScenarioIT.decline`, `.insufficientFunds`; `.timeoutApplied` ends `CONFIRMED`; `.timeoutNotApplied` ends `FAILED_PAYMENT`; cancel at 72 h gives 90% back to the card and frees the seat for another user; `FreshReserveAfterDbBlipIT`; `FlagLeadIT.sweeperDoesNotExpireInFlight` against real Seat; `ConfirmLostIT`; `RedisDownCheckoutIT`; `CheckoutCrashIT.seatCommittedNoReply`, `ConfirmCrashIT.afterSeatCommit`, `CancelCrashIT.afterRelease` with `docker compose kill booking`; `ContractParityIT` replays every `tests/contracts/{seat,provider}` fixture against the real service and compares status, `code` and field names.
+Cases: card success (`CONFIRMED`, tickets, mail); `PaymentScenarioIT.decline`, `.insufficientFunds`; `.timeoutApplied` ends `CONFIRMED`; `.timeoutNotApplied` ends `FAILED_PAYMENT`; cancel at 72 h gives 90% back to the card and frees the seat for another user; `FreshReserveAfterDbBlipIT`; `FlagLeadIT.sweeperDoesNotExpireInFlight` against real Seat; `ConfirmLostIT`; `RedisDownCheckoutIT`; `CheckoutCrashIT.seatCommittedNoReply`, `ConfirmCrashIT.afterSeatCommit`, `CancelCrashIT.afterRelease` with `docker compose kill booking`; `ContractParityIT` replays every `tests/contracts/{seat,provider}` fixture against the real service and compares status, `code` and field names. It may arrange state with SQL as `tests/contracts/README.md` describes. The fixtures that README lists as stub-only are named in an explicit list in the test; any other fixture that is not replayed fails it.
 
 - [ ] **Step 1:** Write `Stack` and `CheckoutE2EIT.card`; `make test-e2e` fails at the first missing wiring. **Step 2:** Add the rest; fix failures in the owning service with a unit test or IT there first. **Step 3:** `make test-e2e` PASS twice in a row, zero discrepancies.
 - [ ] **Step 4: Commit** `git add tests pom.xml Makefile deploy && git commit -m "test(e2e): checkout, cancel and contract parity" -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"`

@@ -24,7 +24,8 @@
         "type": "CARD"
       },
       "amountRefundedMinor": 0,
-      "attention": false
+      "attention": false,
+      "failureCode": "<any>"
     }
   }
 }
