@@ -17,6 +17,14 @@ assert_eq "all six service schemas exist" "6" "$schemas"
 kc_db="$(sql_as "$POSTGRES_USER" "$POSTGRES_PASSWORD" "SELECT count(*) FROM pg_database WHERE datname = 'keycloak'")"
 assert_eq "keycloak database exists" "1" "$kc_db"
 
+# The container gets only what the server and the init script need, never the whole .env.
+# printenv prints nothing here: only the exit code is used, so no value can reach the output.
+for var in ADMISSION_PRIVATE_KEY_B64 ADMISSION_PUBLIC_KEY_B64 SVC_CLIENT_SECRET BOOKING_CLIENT_SECRET \
+  PAYMENT_CLIENT_SECRET NOTIFICATION_CLIENT_SECRET REDIS_PASSWORD KEYCLOAK_ADMIN_PASSWORD DEV_USER_PASSWORD; do
+  assert_eq "postgres container has no $var" "absent" \
+    "$(compose exec -T postgres sh -c "printenv $var >/dev/null && echo present || echo absent" | tr -d '\r')"
+done
+
 sql_as audit_owner "$(pw audit OWNER)" "CREATE TABLE audit.smoke_t (id int)" >/dev/null
 sql_as booking_owner "$(pw booking OWNER)" "CREATE TABLE booking.smoke_t (id int)" >/dev/null
 
