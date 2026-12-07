@@ -8,7 +8,7 @@ payment provider.
 | Part | Contents |
 |---|---|
 | `ledger-service` | double-entry accounts, transactions, reversals, reconciliation |
-| `gateway-simulator` | simulated bank rail (deposits and withdrawals); card operations are not built yet |
+| `gateway-simulator` | card tokenization ([its README](gateway-simulator/README.md)) and the upstream bank rail (deposits, withdrawals); charges are not built yet |
 
 The Compose stack is these two services, their Postgres databases and RabbitMQ. The Holds, FX and
 Transaction Processor integrations stay in the code, switched off by `HOLDS_ENABLED`,
@@ -25,7 +25,8 @@ make down          # also deletes the data volumes
 
 `make env` copies the placeholders in `.env.example` to `.env`; credentials are read from there
 only. Host ports (all on 127.0.0.1) can be overridden with `LEDGER_HOST_PORT` (8090),
-`GATEWAY_SIM_HOST_PORT` (8084), `LEDGER_DB_HOST_PORT` (5433), `RABBITMQ_HOST_PORT` (5672) and
+`GATEWAY_SIM_HOST_PORT` (8084), `SIM_PUBLIC_HOST_PORT` (8085, card tokenization),
+`LEDGER_DB_HOST_PORT` (5433), `RABBITMQ_HOST_PORT` (5672) and
 `RABBITMQ_UI_HOST_PORT` (15672). SeatFlow's Seat service also defaults to 8090.
 
 Tests: `mvn -B verify` (needs Docker).

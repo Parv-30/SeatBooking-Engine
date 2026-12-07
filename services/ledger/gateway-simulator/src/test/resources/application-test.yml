@@ -3,3 +3,11 @@ spring:
     hibernate:
       ddl-auto: validate
     open-in-view: false
+# Card gateway. No public connector by default, so cached test contexts never fight over a fixed
+# port; tests that call it set sim.public-port=0 (random). Test values only.
+sim:
+  public-port: -1
+  service-key: test-service-key
+  publishable-keys: pk_test_unit_only
+  cors:
+    allowed-origins: http://localhost:5173
