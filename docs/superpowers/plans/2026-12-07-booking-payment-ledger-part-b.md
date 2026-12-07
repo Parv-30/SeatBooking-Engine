@@ -598,7 +598,7 @@ The caller (not transactional) catches poster exceptions after rollback and appl
 **Files:**
 - Create: `ledger:gateway/{CardGatewayClient,GatewayResult}.java`, `ledger:provider/{CardPaymentDriver,ProviderRecoverySweep}.java` (the sweep runs every 1 s and claims unfinished payments with the Task 8 claim pattern on `next_attempt_at`)
 - Modify: `PaymentService`, `application.yml` (`ledger.gateway.url: ${LEDGER_GATEWAY_URL:http://localhost:8084}`, `ledger.gateway.service-key: ${LEDGER_GATEWAY_SERVICE_KEY}`, connect 500 ms, read 3 s)
-- Test: `ledger-test:provider/{ProviderRecoveryIT,CardPaymentIT}`, stub `ledger-test:testsupport/StubCardGateway.java` (implements the Task 4 table in memory with settable scenarios and an operation log)
+- Test: `ledger-test:provider/{ProviderRecoveryIT,CardPaymentIT}`, stub `ledger-test:testsupport/StubCardGateway.java` (implements the Task 4 table in memory with settable scenarios and an operation log, with the simulator's rules: at most one success per `{objectId}:{operation}`, a later attempt number replays it; 409 `IDEMPOTENCY_CONFLICT`, 422 `KEY_MISMATCH`, 409 `NOT_CAPTURED`; `GET` of an unrecorded key is 404; `resolve` reports a success of the scope before the key's own refusal)
 
 **Interfaces:**
 - Consumes: Task 4 HTTP contract.
@@ -607,21 +607,23 @@ The caller (not transactional) catches poster exceptions after rollback and appl
 ```java
 sealed interface GatewayResult {
   record Ok(UUID chargeId, String status) implements GatewayResult {}
-  record Refused(String code) implements GatewayResult {}   // definitive: DECLINED, INSUFFICIENT_FUNDS, 409 codes
-  record Unknown(String cause) implements GatewayResult {}  // timeout, 5xx, I/O, unexpected status
+  record Refused(String code) implements GatewayResult {}   // definitive for that attempt: DECLINED, INSUFFICIENT_FUNDS, INVALID_TOKEN, business 409 codes, KEY_TOMBSTONED
+  record Unknown(String cause) implements GatewayResult {}  // timeout, 5xx, I/O, unexpected status, IDEMPOTENCY_CONFLICT, KEY_MISMATCH
 }
 GatewayResult authorize(String key, String token, long amountMinor, String currency, Instant captureBy);
 GatewayResult capture(String key, UUID chargeId);
 GatewayResult voidCharge(String key, UUID chargeId);
 GatewayResult refund(String key, UUID chargeId, long amountMinor);
-GatewayResult operation(String key);   // 404 -> Refused("NOT_FOUND")
+GatewayResult operation(String key);   // 404 -> Unknown (the request may still be on its way)
 GatewayResult resolve(String key);     // tombstoned -> Refused("TOMBSTONED")
 void CardPaymentDriver.advance(UUID paymentId);
 ```
 
-`advance`, one step per call, never holding a row lock across HTTP: `PROCESSING` without `gateway_charge_id` -> `authorize("{id}:authorize:{n}")` (a replay returns the earlier answer); `Refused` -> `FAILED`; `Ok` -> store charge id -> `capture("{id}:capture:{n}")`; `Ok` -> conditional `PROCESSING -> CAPTURED`; if that update finds `FAILED` -> `VOID_PENDING` and alert; `CAPTURED` -> `PaymentPostingService.post`. `Unknown` leaves the state and schedules back-off. Attempt numbers rise only after a `Refused` of that same operation. Capture refused with `CAPTURE_DEADLINE_PASSED` -> `FAILED` and `auth_void_status='PENDING'`. 20 failed posting attempts with no `pay:{id}` row -> `VOID_PENDING` (`PaymentService.postingExhausted`, Task 9).
+Mapping rules: `IDEMPOTENCY_CONFLICT`, `KEY_MISMATCH`, `INVALID_REQUEST` and a route 404 are `Unknown` plus alert (money may have moved, or the caller is wrong). `KEY_TOMBSTONED` is never applied but terminal: do not raise the attempt number. Any other `Refused` covers that attempt only, so hold the latest `n`. `GET` by-key and `resolve` answer HTTP 200 with the outcome in `status`.
 
-`resolve` for a card in `PROCESSING`: call `gateway.resolve("{id}:capture:{n}")` outside the lock, then conditionally: tombstoned -> `FAILED`, and `auth_void_status='PENDING'` if an authorization exists (or may exist: an authorize outcome that is unknown is first read with `operation("{id}:authorize:{n}")`); captured -> `CAPTURED`; no answer -> `VOID_PENDING`. A tombstoned capture key is terminal for every attempt number. The left-over authorization is voided by the tracked void of Task 11.
+`advance`, one step per call, never holding a row lock across HTTP: `PROCESSING` without `gateway_charge_id` -> `authorize("{id}:authorize:{n}")` (a replay returns the earlier answer); `Refused` -> `FAILED`; `Ok` -> store charge id -> `capture("{id}:capture:{n}")`; `Ok` -> conditional `PROCESSING -> CAPTURED`; if that update finds `FAILED` -> `VOID_PENDING` and alert; `CAPTURED` -> `PaymentPostingService.post`. `Unknown` leaves the state and schedules back-off. Attempt numbers rise only after a `Refused` of that same operation (never after `KEY_TOMBSTONED`). Capture refused with `CAPTURE_DEADLINE_PASSED` -> `FAILED` and `auth_void_status='PENDING'`. 20 failed posting attempts with no `pay:{id}` row -> `VOID_PENDING` (`PaymentService.postingExhausted`, Task 9).
+
+`resolve` for a card in `PROCESSING`: call `gateway.resolve("{id}:capture:{n}")` outside the lock, then conditionally: tombstoned -> `FAILED`, and `auth_void_status='PENDING'` if an authorization exists (or may exist: an authorize outcome that is unknown is first settled with `resolve("{id}:authorize:{n}")`, not `GET`: it returns the charge to void or kills the authorize); captured -> `CAPTURED`; no answer -> `VOID_PENDING`. A tombstoned capture key is terminal for every attempt number. The left-over authorization is voided by the tracked void of Task 11.
 
 Every `failed` payment carries a `failureCode`, whichever path failed it (including `resolve`).
 
@@ -640,7 +642,7 @@ The create endpoint calls `advance` repeatedly within a 5 s budget and returns t
 **Interfaces:**
 - Produces: `void VoidDriver.advance(UUID paymentId)`; `POST /v1/payments/{paymentId}/retry-void {"mode":"VOID"|"REFUND"}` -> 202 view; 409 `NOT_ESCALATED` outside `VOID_ESCALATED`. It requires a non-blank `Idempotency-Key` (else `400 IDEMPOTENCY_KEY_REQUIRED`) and stores none: a repeated call finds the payment no longer escalated and answers `409 NOT_ESCALATED`, not a replay.
 - Consumes: `tests/contracts/provider/*.json`; extend `ProviderContractIT` with the retry-void and attention fixtures.
-- `VOID_PENDING` steps: (1) settle the capture key (`gateway.operation`, else `resolve`): tombstoned -> `FAILED` (`LEDGER_UNRECOVERABLE`) with `auth_void_status='PENDING'` if authorized; captured -> (2) by `void_mode`, `voidCharge("{id}:void:{n}")` or `refund("{id}:void-refund:{n}", full)`; `Ok` -> `FAILED`, webhook `payment.failed`; `Refused` -> `attempts+1`, next `n`; `Unknown` -> `attempts+1`, same `n`. At 20 attempts -> `VOID_ESCALATED`, webhook `payment.attention`, alert. `retry-void` sets `void_mode`, resets `attempts`, raises `void_attempt` only if the last call was `Refused`, moves to `VOID_PENDING`. No ledger posting on any void path.
+- `VOID_PENDING` steps: (1) settle the capture key (`gateway.operation`, else `resolve`): tombstoned -> `FAILED` (`LEDGER_UNRECOVERABLE`) with `auth_void_status='PENDING'` if authorized; captured -> (2) by `void_mode`, `voidCharge("{id}:void:{n}")` or `refund("{id}:void-refund:{n}", full)`; `Ok` -> `FAILED`, webhook `payment.failed`; `Refused` -> `attempts+1`, next `n` (same `n` for `KEY_TOMBSTONED`); `Unknown` -> `attempts+1`, same `n`. At 20 attempts -> `VOID_ESCALATED`, webhook `payment.attention`, alert. `retry-void` sets `void_mode`, resets `attempts`, raises `void_attempt` only if the last call was `Refused`, moves to `VOID_PENDING`. Before switching mode it reads the old mode's key (`operation`): a success there means the money already went back (-> `FAILED`), because the other mode would be refused for ever; do not `resolve` a void key. No ledger posting on any void path.
 - Left-over authorization (`status='FAILED' AND auth_void_status='PENDING'`): same driver and keys (`{id}:void:{n}`), same retry rules; `Ok` -> `DONE`; 20 attempts -> `ESCALATED`, `attention=true`, webhook `payment.attention`, alert. The status stays `FAILED`: no money moved.
 
 - [ ] **Step 1: Failing tests.** `voidsAndFails` (revenue account set `FROZEN` before posting: capture, then void, `failed`, zero postings); `crashDuringVoid` (hook after the gateway call: one void in the log); `escalates` (void always refused: after 20 -> `VOID_ESCALATED`, `attention=true`, one `payment.attention`); `refundInsteadOfVoid` (retry-void `REFUND`: one card refund of 45000, `failed`); `leftOverAuthorizationVoided` (capture tombstoned: one void, `auth_void_status='DONE'`, status unchanged). `ProviderRetryAfterRefusalIT` (refused then allowed: keys `:void:1` then `:void:2`; unknown then allowed: same key twice; never two successful operations).

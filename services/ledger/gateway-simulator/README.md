@@ -62,10 +62,12 @@ All calls need `X-Sim-Service-Key`. Every mutating call needs
 - The same key (or operation) with another charge or amount is 409 `IDEMPOTENCY_CONFLICT`.
 - `capture`, `void` and `void-refund` keys must carry the object id the charge was authorized under
   (422 `KEY_MISMATCH`). A `refund` key carries the refund's own id.
+- `resolve` reports the success of any attempt of the operation first, then this key's own
+  refusal, which covers that attempt only.
 - `resolve` of an operation that never succeeded and has no row for this key tombstones
   `{objectId}:{operation}`: every attempt of it is then 409 `KEY_TOMBSTONED`.
 - A timeout or 5xx says nothing about the outcome. A 404 from the `GET` is not final either (the
-  request may still be on its way); only `resolve` is.
+  request may still be on its way); `resolve` settles it.
 - Requests refused as malformed (400, 404, 422 `KEY_MISMATCH` or `INVALID_REQUEST`, 409
   `IDEMPOTENCY_CONFLICT`) are not recorded under the key.
 

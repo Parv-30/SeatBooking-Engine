@@ -116,6 +116,28 @@ class ResolveTombstoneRaceIT extends ChargeApiSupport {
         assertThat(tombstones(p + ":capture")).isZero();
     }
 
+    /** A caller holding a stale attempt number must not read "refused" as "never captured". */
+    @Test
+    void resolveOfARefusedAttemptReportsALaterSuccess() {
+        String p = object("p");
+        String chargeId = authorized(p, 45000);
+        jdbc.update("UPDATE sim_charge SET capture_by = now() - interval '1 second' WHERE charge_id = ?::uuid",
+                chargeId);
+        assertRefused(capture(chargeId, p + ":capture:1"), 409, "CAPTURE_DEADLINE_PASSED");
+        jdbc.update("UPDATE sim_charge SET capture_by = now() + interval '1 minute' WHERE charge_id = ?::uuid",
+                chargeId);
+        assertThat(capture(chargeId, p + ":capture:2").statusCode()).isEqualTo(200);
+
+        HttpResponse<String> resolution = resolve(p + ":capture:1");
+
+        assertThat(json(resolution).path("status").asString()).isEqualTo("SUCCEEDED");
+        assertThat(json(resolution).path("key").asString()).isEqualTo(p + ":capture:2");
+        assertThat(tombstones(p + ":capture")).isZero();
+        // The attempt itself keeps its own answer.
+        assertThat(json(byKey(p + ":capture:1")).path("status").asString()).isEqualTo("REFUSED");
+        assertRefused(capture(chargeId, p + ":capture:1"), 409, "CAPTURE_DEADLINE_PASSED");
+    }
+
     @Test
     void resolveRefusesAKeyItCannotRead() {
         assertRefused(resolve("nonsense"), 400, "INVALID_IDEMPOTENCY_KEY");

@@ -89,13 +89,14 @@ class OperationStore {
     }
 
     /**
-     * The definitive answer for a key: its outcome, or the success of another attempt of the same
-     * operation, or else a tombstone that stops every attempt, including one still on its way.
+     * Settles a key: the success of any attempt of the same operation, else this key's own refusal,
+     * else a tombstone that stops every attempt, including one still on its way. A refusal covers
+     * that attempt only; it writes no tombstone.
      */
     @Transactional
     public Result resolve(OperationKey key) {
         lock(key.scope());
-        Optional<Stored> prior = find(key.value()).or(() -> succeeded(key.scope()));
+        Optional<Stored> prior = succeeded(key.scope()).or(() -> find(key.value()));
         if (prior.isPresent()) {
             return prior.get().result();
         }
