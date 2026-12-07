@@ -1,0 +1,1 @@
+{"ledgerTransactionId":"7e000000-0000-4000-8000-000000000001","reference":"b0000000-0000-4000-8000-000000000001","transactionType":"CHARGE","amountPaise":45000,"currency":"INR","via":"WEBHOOK","paymentId":"9a000000-0000-4000-8000-000000000001","bookingId":"b0000000-0000-4000-8000-000000000001","email":"a@b.test"}

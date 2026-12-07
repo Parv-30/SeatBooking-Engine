@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://seatflow.dev/schemas/payloads/booking.refund-requested.v1.json",
+  "title": "RefundRequested payload v1 (booking.events; open to added fields, card data and PII forbidden by name)",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["bookingId", "amountPaise", "slabPercent", "feePaise", "policyId", "trigger"],
+  "properties": {
+    "bookingId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$" },
+    "amountPaise": { "type": "integer", "minimum": 0 },
+    "slabPercent": { "type": "integer", "minimum": 0, "maximum": 100 },
+    "feePaise": { "type": "integer", "minimum": 0 },
+    "policyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$" },
+    "trigger": { "enum": ["CUSTOMER"] },
+    "reissue": { "type": "boolean" },
+    "cardNumber": false,
+    "pan": false,
+    "cvv": false,
+    "cvc": false,
+    "cardToken": false,
+    "email": false,
+    "name": false,
+    "contactEmail": false,
+    "contactName": false,
+    "token": false
+  }
+}

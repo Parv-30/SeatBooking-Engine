@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://seatflow.dev/schemas/payloads/booking.cancellation-decided.v1.json",
+  "title": "CancellationDecided payload v1 (booking.events; open to added fields, card data and PII forbidden by name)",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["bookingId", "slabPercent", "refundPaise", "feePaise", "trigger", "policyId"],
+  "properties": {
+    "bookingId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$" },
+    "slabPercent": { "type": "integer", "minimum": 0, "maximum": 100 },
+    "refundPaise": { "type": "integer", "minimum": 0 },
+    "feePaise": { "type": "integer", "minimum": 0 },
+    "trigger": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$" },
+    "policyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$" },
+    "cardNumber": false,
+    "pan": false,
+    "cvv": false,
+    "cvc": false,
+    "cardToken": false,
+    "email": false,
+    "name": false,
+    "contactEmail": false,
+    "contactName": false,
+    "token": false
+  }
+}

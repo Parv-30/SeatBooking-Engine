@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://seatflow.dev/schemas/payloads/payment.ledger-transaction-posted.v1.json",
+  "title": "LedgerTransactionPosted payload v1 (payment.events; open to added fields, card data and PII forbidden by name)",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["ledgerTransactionId", "reference", "transactionType", "amountPaise", "currency", "via"],
+  "properties": {
+    "ledgerTransactionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$" },
+    "reference": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$" },
+    "transactionType": { "enum": ["CHARGE", "REFUND"] },
+    "amountPaise": { "type": "integer", "minimum": 0 },
+    "currency": { "enum": ["INR"] },
+    "via": { "enum": ["WEBHOOK", "STATUS_QUERY"] },
+    "paymentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$" },
+    "bookingId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$" },
+    "cardNumber": false,
+    "pan": false,
+    "cvv": false,
+    "cvc": false,
+    "cardToken": false,
+    "email": false,
+    "name": false,
+    "contactEmail": false,
+    "contactName": false,
+    "token": false
+  }
+}
