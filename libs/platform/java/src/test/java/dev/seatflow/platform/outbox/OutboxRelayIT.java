@@ -25,6 +25,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -32,6 +35,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
+@ExtendWith(OutputCaptureExtension.class)
 class OutboxRelayIT {
 
     private static final PostgreSQLContainer POSTGRES = MessagingSupport.postgres();
@@ -181,6 +185,89 @@ class OutboxRelayIT {
         assertThatThrownBy(relay::runOnce).isInstanceOf(OutboxRelay.PublishException.class);
         assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(20));
         assertThat(unpublished()).isEqualTo(50);
+    }
+
+    private void writeMany(String target, int count) {
+        var tx = new TransactionTemplate(transactions);
+        var writer = app.getBean(OutboxWriter.class);
+        tx.executeWithoutResult(status -> {
+            for (int i = 0; i < count; i++) {
+                String key = "bk-" + UUID.randomUUID();
+                writer.add(new EventDraft("BookingConfirmed", key, new Actor("system", "system"), null,
+                        "{\"bookingId\":\"" + key + "\"}"), target, key);
+            }
+        });
+    }
+
+    private static long unpublished(String target) {
+        return jdbc.queryForObject(
+                "SELECT count(*) FROM outbox WHERE published_at IS NULL AND topic = ?", Long.class, target);
+    }
+
+    @Test
+    void oneUnpublishableRowDoesNotThrottleTheRest(CapturedOutput output) {
+        writeMany("not a topic!", 1);
+        writeMany(topic, 3000);
+        OutboxRelay relay = relay();
+        relay.start();
+        try {
+            MessagingSupport.await("the good rows", Duration.ofSeconds(10), () -> unpublished(topic) == 0);
+        } finally {
+            relay.stop();
+        }
+        assertThat(unpublished("not a topic!")).isEqualTo(1);
+        // The bad row can be found from the log.
+        var row = jdbc.queryForMap("SELECT id, event_id::text AS event_id FROM outbox WHERE published_at IS NULL");
+        assertThat(output.getAll()).contains("not a topic!", (String) row.get("event_id"));
+    }
+
+    /** More broken rows than a batch holds, all older than the good ones. */
+    @Test
+    void aFullBatchOfABrokenTopicDoesNotBlockOtherTopics() {
+        writeMany("not a topic!", 450);
+        writeMany(topic, 20);
+        OutboxRelay relay = relay();
+        relay.start();
+        try {
+            MessagingSupport.await("the good rows", Duration.ofSeconds(20), () -> unpublished(topic) == 0);
+        } finally {
+            relay.stop();
+        }
+        assertThat(unpublished("not a topic!")).isEqualTo(450);
+    }
+
+    @Test
+    void oneOversizedRowDoesNotHoldBackItsTopic() {
+        writeMany(topic, 1);
+        jdbc.update("UPDATE outbox SET body = jsonb_set(body, '{payload,blob}', to_jsonb(repeat('x', 2000000)))");
+        writeMany(topic, 1000);
+        OutboxRelay relay = relay();
+        relay.start();
+        try {
+            MessagingSupport.await("the rows behind it", Duration.ofSeconds(10), () -> unpublished() == 1);
+        } finally {
+            relay.stop();
+        }
+    }
+
+    @Test
+    void theRelayThreadSurvivesAnError() {
+        write(app, "bk-error");
+        OutboxRelay relay = relay();
+        var thrown = new CountDownLatch(1);
+        relay.afterProduce(() -> {
+            if (thrown.getCount() > 0) {
+                thrown.countDown();
+                throw new AssertionError("an Error, not an exception");
+            }
+        });
+        relay.start();
+        try {
+            MessagingSupport.await("publishing after the error", Duration.ofSeconds(20),
+                    () -> thrown.getCount() == 0 && unpublished() == 0);
+        } finally {
+            relay.stop();
+        }
     }
 
     @Test

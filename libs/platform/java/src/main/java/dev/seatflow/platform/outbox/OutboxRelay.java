@@ -7,8 +7,11 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
@@ -18,7 +21,11 @@ import java.util.concurrent.TimeoutException;
 import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
+import org.apache.kafka.common.InvalidRecordException;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.errors.RecordTooLargeException;
 import org.apache.kafka.common.errors.RetriableException;
+import org.apache.kafka.common.errors.SerializationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
@@ -32,13 +39,24 @@ import org.springframework.transaction.support.TransactionTemplate;
  * so any number of replicas take disjoint batches; a row is marked only after the broker acked it,
  * in the same transaction. A crash in between delivers it again with the same eventId, which
  * consumers deduplicate. Kafka order is never business order: consumers order by aggregateSeq.
+ *
+ * <p>A topic (or a single oversized row) that fails is left out of the next batches for a while,
+ * doubling from 1 s to 30 s, so that it can neither fill every batch nor slow the others down.
  */
 public class OutboxRelay implements SmartLifecycle, DisposableBean {
 
     /** Some rows of a batch were not acked; they stay unpublished and are tried again. */
     public static class PublishException extends RuntimeException {
-        PublishException(Throwable cause) {
+        private final int published;
+
+        PublishException(int published, Throwable cause) {
             super("outbox publish failed: " + cause.getClass().getName(), cause);
+            this.published = published;
+        }
+
+        /** Rows of the same batch that were published and marked. */
+        public int published() {
+            return published;
         }
     }
 
@@ -49,14 +67,20 @@ public class OutboxRelay implements SmartLifecycle, DisposableBean {
     private static final Duration BACKOFF_BASE = Duration.ofMillis(250);
     private static final Duration BACKOFF_MAX = Duration.ofSeconds(5);
     private static final Duration STOP_TIMEOUT = Duration.ofSeconds(20);
+    private static final Duration COOLDOWN_MAX = Duration.ofSeconds(30);
 
     private record Row(long id, String eventId, String topic, String key, String body) {}
 
     private record Outcome(int published, Throwable failure) {}
 
+    /** Until when (System.nanoTime) a topic or row is skipped, and how often it failed in a row. */
+    private record Cooldown(long until, int failures) {}
+
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
     private final Producer<String, byte[]> producer;
+    private final Map<String, Cooldown> failingTopics = new ConcurrentHashMap<>();
+    private final Map<Long, Cooldown> failingRows = new ConcurrentHashMap<>();
     private Runnable afterProduce = () -> {};
     private volatile Thread worker;
     private volatile CountDownLatch stopping = new CountDownLatch(0);
@@ -82,16 +106,13 @@ public class OutboxRelay implements SmartLifecycle, DisposableBean {
     public int runOnce() {
         Outcome outcome = Objects.requireNonNull(transaction.execute(status -> publishBatch()));
         if (outcome.failure() != null) {
-            throw new PublishException(outcome.failure());
+            throw new PublishException(outcome.published(), outcome.failure());
         }
         return outcome.published();
     }
 
     private Outcome publishBatch() {
-        List<Row> rows = jdbc.query(
-                "SELECT id, event_id::text, topic, key, body::text FROM outbox WHERE published_at IS NULL "
-                        + "ORDER BY id LIMIT " + BATCH_SIZE + " FOR UPDATE SKIP LOCKED",
-                (rs, n) -> new Row(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5)));
+        List<Row> rows = selectBatch();
         if (rows.isEmpty()) {
             return new Outcome(0, null);
         }
@@ -111,7 +132,12 @@ public class OutboxRelay implements SmartLifecycle, DisposableBean {
             }
             var record = new ProducerRecord<>(row.topic(), row.key(), row.body().getBytes(StandardCharsets.UTF_8));
             record.headers().add("eventId", row.eventId().getBytes(StandardCharsets.UTF_8));
-            Future<RecordMetadata> result = producer.send(record);
+            Future<RecordMetadata> result;
+            try {
+                result = producer.send(record);
+            } catch (KafkaException e) {
+                result = CompletableFuture.failedFuture(e);
+            }
             if (result.isDone()) {
                 Throwable immediate = errorOf(result, deadline);
                 if (immediate instanceof RetriableException) {
@@ -122,12 +148,25 @@ public class OutboxRelay implements SmartLifecycle, DisposableBean {
             results.add(result);
         }
         List<Long> acked = new ArrayList<>();
+        Set<String> failed = new HashSet<>();
         for (int i = 0; i < results.size(); i++) {
+            Row row = sent.get(i);
             Throwable error = errorOf(results.get(i), deadline);
             if (error == null) {
-                acked.add(sent.get(i).id());
-            } else if (failure == null) {
-                failure = error;
+                acked.add(row.id());
+                failingRows.remove(row.id());
+                if (!failed.contains(row.topic())) {
+                    failingTopics.remove(row.topic());
+                }
+                continue;
+            }
+            failure = failure == null ? error : failure;
+            if (isRowSpecific(error)) {
+                coolDown(failingRows, row.id());
+                warn(row, error);
+            } else if (failed.add(row.topic())) {
+                coolDown(failingTopics, row.topic());
+                warn(row, error);
             }
         }
         afterProduce.run();
@@ -141,6 +180,52 @@ public class OutboxRelay implements SmartLifecycle, DisposableBean {
             });
         }
         return new Outcome(acked.size(), failure);
+    }
+
+    private List<Row> selectBatch() {
+        long now = System.nanoTime();
+        Object[] topics = cooling(failingTopics, now);
+        Object[] ids = cooling(failingRows, now);
+        return jdbc.query(connection -> {
+            PreparedStatement select = connection.prepareStatement(
+                    "SELECT id, event_id::text, topic, key, body::text FROM outbox WHERE published_at IS NULL "
+                            + "AND topic <> ALL(?) AND id <> ALL(?) "
+                            + "ORDER BY id LIMIT " + BATCH_SIZE + " FOR UPDATE SKIP LOCKED");
+            select.setArray(1, connection.createArrayOf("text", topics));
+            select.setArray(2, connection.createArrayOf("bigint", ids));
+            return select;
+        }, (rs, n) -> new Row(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5)));
+    }
+
+    private static <K> Object[] cooling(Map<K, Cooldown> failing, long now) {
+        return failing.entrySet().stream()
+                .filter(e -> e.getValue().until() - now > 0)
+                .map(Map.Entry::getKey)
+                .toArray();
+    }
+
+    private static <K> void coolDown(Map<K, Cooldown> failing, K key) {
+        failing.compute(key, (k, previous) -> {
+            int failures = previous == null ? 1 : previous.failures() + 1;
+            long millis = Math.min(COOLDOWN_MAX.toMillis(), 1000L << Math.min(failures - 1, 10));
+            return new Cooldown(System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis), failures);
+        });
+    }
+
+    /** Errors caused by this one record; everything else is treated as a problem of its topic. */
+    private static boolean isRowSpecific(Throwable error) {
+        return error instanceof RecordTooLargeException
+                || error instanceof SerializationException
+                || error instanceof InvalidRecordException;
+    }
+
+    private static void warn(Row row, Throwable error) {
+        LOG.atWarn()
+                .addKeyValue("outboxId", row.id())
+                .addKeyValue("topic", row.topic())
+                .addKeyValue("eventId", row.eventId())
+                .addKeyValue("exceptionType", error.getClass().getName())
+                .log("outbox row not published: id={} topic={} eventId={}", row.id(), row.topic(), row.eventId());
     }
 
     /** Null when the record was acked. */
@@ -177,12 +262,16 @@ public class OutboxRelay implements SmartLifecycle, DisposableBean {
                 try {
                     wait = runOnce() == 0 ? IDLE : Duration.ZERO;
                     failures = 0;
-                } catch (RuntimeException e) {
+                } catch (PublishException e) {
+                    // Back off only when nothing moved; the failed rows are cooling down.
+                    failures = e.published() > 0 ? 0 : failures + 1;
+                    wait = failures == 0 ? Duration.ZERO : backoff(failures);
+                } catch (RuntimeException | Error e) {
+                    // The thread must survive an Error too: a dead relay would look running.
                     failures++;
                     wait = backoff(failures);
-                    Throwable cause = e.getCause() == null ? e : e.getCause();
-                    LOG.atWarn()
-                            .addKeyValue("exceptionType", cause.getClass().getName())
+                    LOG.atError()
+                            .addKeyValue("exceptionType", e.getClass().getName())
                             .addKeyValue("failures", failures)
                             .addKeyValue("retryInMs", wait.toMillis())
                             .log("outbox relay failed");

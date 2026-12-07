@@ -2,7 +2,10 @@ package dev.seatflow.platform.inbox;
 
 import dev.seatflow.platform.outbox.ReliableProducers;
 import java.time.Duration;
+import java.util.HashMap;
+import java.util.Map;
 import javax.sql.DataSource;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -25,7 +28,7 @@ import org.springframework.kafka.support.ProducerListener;
 import org.springframework.transaction.PlatformTransactionManager;
 
 /**
- * Inbox and listener defaults. Listeners receive {@code ConsumerRecord<String, byte[]>}, so a
+ * Inbox and listener defaults ({@code auto.offset.reset=earliest} unless the service sets it). Listeners receive {@code ConsumerRecord<String, byte[]>}, so a
  * dead-lettered record keeps its original bytes. Retry timing:
  * {@code seatflow.inbox.retry.{initial-interval, max-interval, impossible-interval}}.
  */
@@ -52,8 +55,18 @@ public class InboxAutoConfiguration {
     static class Listeners {
 
         @Bean
-        DefaultKafkaConsumerFactoryCustomizer byteArrayValues() {
-            return factory -> bytes(factory);
+        DefaultKafkaConsumerFactoryCustomizer platformConsumerDefaults() {
+            return factory -> {
+                bytes(factory);
+                Map<String, Object> defaults = new HashMap<>();
+                // Offsets are committed by the container only, after the record was handled.
+                defaults.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
+                // Kafka's "latest" would silently skip what was published before a group's first commit.
+                if (!factory.getConfigurationProperties().containsKey(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG)) {
+                    defaults.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+                }
+                factory.updateConfigs(defaults);
+            };
         }
 
         @SuppressWarnings("unchecked")
