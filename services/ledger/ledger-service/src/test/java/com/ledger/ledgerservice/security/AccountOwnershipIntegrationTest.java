@@ -4,6 +4,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import com.ledger.ledgerservice.domain.Account;
 import com.ledger.ledgerservice.domain.AccountStatus;
+import com.ledger.ledgerservice.holds.HoldsServiceClient;
 import com.ledger.ledgerservice.repository.AccountRepository;
 import com.ledger.ledgerservice.testsupport.StubHoldsService;
 import com.ledger.ledgerservice.testsupport.TestJwtIssuer;
@@ -17,6 +18,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -35,6 +37,8 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 /**
  * End-to-end ownership rules (CallerContext / AccountAccessGuard) over real HTTP, with tokens
@@ -96,6 +100,9 @@ class AccountOwnershipIntegrationTest {
 
     @Autowired
     ObjectMapper objectMapper;
+
+    @MockitoSpyBean
+    HoldsServiceClient holdsServiceClient;
 
     final HttpClient http = HttpClient.newHttpClient();
 
@@ -350,11 +357,40 @@ class AccountOwnershipIntegrationTest {
     void internalCallsKeepTheirExistingBehaviour() throws Exception {
         // No Authorization header at all: trusted internal caller, no ownership check.
         assertThat(postTransaction(null, strangerUsd, ownerUsd, Map.of()).status).isEqualTo(201);
-        // X-Internal-Caller or X-Capture-Hold-Id: existing rules only, even with a user token.
+        // X-Internal-Caller: existing rules only, even with a user token.
         assertThat(postTransaction(issuer.userToken(owner), strangerUsd, ownerUsd,
                 Map.of("X-Internal-Caller", "holds-service")).status).isEqualTo(201);
-        assertThat(postTransaction(issuer.userToken(owner), strangerUsd, ownerUsd,
+        // Holds Service sends no token with its captures.
+        assertThat(postTransaction(null, strangerUsd, ownerUsd,
                 Map.of("X-Capture-Hold-Id", UUID.randomUUID().toString())).status).isEqualTo(201);
+    }
+
+    @Test
+    void aCaptureHoldIdDoesNotLetAUserDebitSomeoneElse() throws Exception {
+        String token = issuer.userToken(owner);
+        for (String debit : List.of(strangerUsd, unownedUsd)) {
+            Resp r = postTransaction(token, debit, ownerUsd,
+                    Map.of("X-Capture-Hold-Id", UUID.randomUUID().toString()));
+            assertThat(r.status).as(debit).isEqualTo(403);
+        }
+        assertThat(accountRepository.findByAccountRef(strangerUsd).orElseThrow().getBalanceMinor()).isEqualTo(100_000L);
+    }
+
+    @Test
+    void aUsersCaptureHoldIdIsIgnored() throws Exception {
+        UUID holdId = UUID.randomUUID();
+
+        // Neither the reserved capture key nor the held-balance exclusion is a user's to claim.
+        assertThat(post("/transactions", issuer.userToken(owner),
+                Map.of("debitAccountRef", ownerUsd, "creditAccountRef", strangerUsd,
+                        "amountMinor", 100, "currency", "USD"),
+                Map.of("X-Capture-Hold-Id", holdId.toString(), "Idempotency-Key", "hold-capture-" + holdId))
+                .status).isEqualTo(403);
+        assertThat(postTransaction(issuer.userToken(owner), ownerUsd, strangerUsd,
+                Map.of("X-Capture-Hold-Id", holdId.toString())).status).isEqualTo(201);
+
+        verify(holdsServiceClient).getHeldBalance(ownerUsd, null);
+        verify(holdsServiceClient, never()).getHeldBalance(ownerUsd, holdId);
     }
 
     // ---- GET /transactions, GET /transactions/{id} ------------------------------------------

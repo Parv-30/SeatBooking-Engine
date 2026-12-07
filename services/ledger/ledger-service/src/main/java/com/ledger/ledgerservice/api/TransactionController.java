@@ -39,14 +39,13 @@ import java.util.UUID;
  *       Service identifies its captures.</li>
  * </ul>
  *
- * <p><b>Account ownership.</b> When neither {@value #INTERNAL_CALLER_HEADER} nor
- * {@value #CAPTURE_HOLD_ID_HEADER} is present (both are stripped by the gateway from external
- * requests) and the caller is an ordinary USER (verified bearer token without the {@code admin}
- * role, see {@link CallerContext}), the caller must own {@code debitAccountRef} (its
- * {@code owner_username} equals the token's {@code preferred_username}) or the request is
- * rejected with 403 -- so alice cannot debit bob. ADMIN may debit any non-clearing account; a
- * request with no Authorization header at all is a trusted internal call and keeps the rules
- * above only.
+ * <p><b>Account ownership.</b> Without {@value #INTERNAL_CALLER_HEADER}, an ordinary USER
+ * (verified bearer token without the {@code admin} role, see {@link CallerContext}) must own
+ * {@code debitAccountRef} (its {@code owner_username} equals the token's
+ * {@code preferred_username}) or the request is rejected with 403 -- so alice cannot debit bob.
+ * A USER's {@value #CAPTURE_HOLD_ID_HEADER} is ignored: it opens neither another account, nor the
+ * reserved capture keys, nor the held funds. ADMIN may debit any non-clearing account; a request
+ * with no Authorization header at all is a trusted internal call and keeps the rules above only.
  */
 @RestController
 @RequestMapping("/transactions")
@@ -99,6 +98,7 @@ public class TransactionController {
         }
 
         boolean isInternalCaller = internalCaller != null && !internalCaller.isBlank();
+        UUID holdBeingCaptured = !isInternalCaller && caller.isRestrictedUser() ? null : captureHoldId;
         if (!isInternalCaller) {
             // Debiting a clearing account mints money (it skips the funds check), so that is
             // internal-only. Crediting external-clearing-* is the customer-initiated withdrawal
@@ -112,18 +112,17 @@ public class TransactionController {
                 throw new InternalCallerRequiredException(
                         "Clearing accounts can only be used by internal platform callers");
             }
-            boolean holdCaptureKey = idempotencyKey.startsWith(HOLD_CAPTURE_KEY_PREFIX) && captureHoldId != null;
+            boolean holdCaptureKey = idempotencyKey.startsWith(HOLD_CAPTURE_KEY_PREFIX) && holdBeingCaptured != null;
             if (!holdCaptureKey && RESERVED_IDEMPOTENCY_KEY_PREFIXES.stream().anyMatch(idempotencyKey::startsWith)) {
                 throw new InternalCallerRequiredException(
                         "Idempotency-Key uses a prefix reserved for internal platform callers");
             }
-            if (captureHoldId == null && caller.isRestrictedUser()
-                    && !accessGuard.canAccessAccount(caller, request.debitAccountRef())) {
+            if (caller.isRestrictedUser() && !accessGuard.canAccessAccount(caller, request.debitAccountRef())) {
                 throw new AccessForbiddenException(NOT_YOUR_ACCOUNT_MESSAGE);
             }
         }
 
-        TransactionResponse response = transactionService.postTransaction(request, idempotencyKey, captureHoldId);
+        TransactionResponse response = transactionService.postTransaction(request, idempotencyKey, holdBeingCaptured);
 
         HttpStatus status = response.replay() ? HttpStatus.OK : HttpStatus.CREATED;
         ResponseEntity.BodyBuilder builder = ResponseEntity.status(status);
