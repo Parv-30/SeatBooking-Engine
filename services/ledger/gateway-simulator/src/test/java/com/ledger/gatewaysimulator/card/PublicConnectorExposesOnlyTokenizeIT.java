@@ -55,6 +55,56 @@ class PublicConnectorExposesOnlyTokenizeIT extends CardTestSupport {
     }
 
     @Test
+    void onlyTheExactRawPathIsTokenizationOnThePublicPort() {
+        String[] targets = {
+                "/actuator/health/../../v1/card-tokens", "/actuator/health/%2e%2e/%2e%2e/v1/card-tokens",
+                "/x/../v1/card-tokens", "/x/..;/v1/card-tokens", "/./v1/card-tokens", "//v1/card-tokens",
+                "/v1//card-tokens", "/v1/card-tokens;a=b", "/v1;a=b/card-tokens", "/v1/%63ard-tokens",
+        };
+        for (String target : targets) {
+            for (String method : new String[]{"POST", "OPTIONS"}) {
+                assertThat(rawStatus(connectors.publicPort(), method, target,
+                        card("4111111111111111", 12, 2030, "123"),
+                        "Content-Type: application/json", "Authorization: Bearer " + KEY))
+                        .as("%s %s", method, target).isEqualTo(404);
+            }
+        }
+        assertThat(rawStatus(connectors.publicPort(), "POST", "/v1/card-tokens",
+                card("4111111111111111", 12, 2030, "123"),
+                "Content-Type: application/json", "Authorization: Bearer " + KEY)).isEqualTo(201);
+    }
+
+    /** Tomcat refuses TRACE before the filters run; its error dispatch must not reach {@code /error}. */
+    @Test
+    void traceIsNotAnsweredByTheErrorPageOnThePublicPort() {
+        for (String target : new String[]{"/v1/card-tokens", "/actuator/health", "/anything"}) {
+            assertThat(rawStatus(connectors.publicPort(), "TRACE", target, "")).as(target).isEqualTo(404);
+        }
+        // The internal port keeps Tomcat's answer.
+        assertThat(rawStatus(internal, "TRACE", "/actuator/health", "")).isEqualTo(405);
+    }
+
+    @Test
+    void theInternalKeyRuleReadsBothTheRawAndTheNormalisedPath() {
+        for (String target : new String[]{"/actuator/../v1/card-tokens", "/x/..;/v1/card-tokens",
+                "/v1/../actuator/health", "/v1/%2e%2e/actuator/health"}) {
+            assertThat(rawStatus(internal, "POST", target, "")).as(target).isEqualTo(401);
+        }
+    }
+
+    /** The router ignores matrix parameters, so the body guard must too. */
+    @Test
+    void aVariantOfTheTokenizePathOnTheInternalPortStillRefusesAFormBodyOrQuery() {
+        String key = "X-Sim-Service-Key: " + SERVICE_KEY;
+        for (String target : new String[]{"/v1/card-tokens;a=b", "/v1/%63ard-tokens"}) {
+            assertThat(rawStatus(internal, "POST", target, "number=1", key,
+                    "Content-Type: application/x-www-form-urlencoded")).as(target).isEqualTo(422);
+            assertThat(rawStatus(internal, "POST", target + "?number=1", "{}", key,
+                    "Content-Type: application/json")).as(target).isEqualTo(422);
+        }
+    }
+
+    @Test
     void theInternalPortNeedsTheServiceKeyForCardRoutesOnly() {
         for (String path : new String[]{"/v1/charges", "/v1/card-tokens", "/v1;x/charges", "/%76%31/charges",
                 "/v1/operations/by-key/a/resolve"}) {

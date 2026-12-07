@@ -5,10 +5,13 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.PostgreSQLContainer;
 
+import java.io.IOException;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 
 /** One database for all card tests (stopped by Ryuk) and a plain HTTP client. */
 @ActiveProfiles("test")
@@ -51,6 +54,24 @@ abstract class CardTestSupport {
             return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
         } catch (Exception e) {
             throw new IllegalStateException("request failed: " + method + " port " + port, e);
+        }
+    }
+
+    /** Sends the request line exactly as written, which an HTTP client would not, and returns the status. */
+    int rawStatus(int port, String method, String target, String body, String... headerLines) {
+        StringBuilder request = new StringBuilder(method + " " + target + " HTTP/1.1\r\n"
+                + "Host: x\r\nConnection: close\r\nContent-Length: " + body.length() + "\r\n");
+        for (String line : headerLines) {
+            request.append(line).append("\r\n");
+        }
+        request.append("\r\n").append(body);
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(5000);
+            socket.getOutputStream().write(request.toString().getBytes(StandardCharsets.ISO_8859_1));
+            String response = new String(socket.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+            return Integer.parseInt(response.split(" ", 3)[1]);
+        } catch (IOException e) {
+            throw new IllegalStateException("request failed: " + method + " " + target, e);
         }
     }
 

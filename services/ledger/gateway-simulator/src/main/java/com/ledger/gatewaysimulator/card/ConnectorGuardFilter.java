@@ -1,6 +1,8 @@
 package com.ledger.gatewaysimulator.card;
 
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.FilterChain;
+import jakarta.servlet.RequestDispatcher;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -19,7 +21,8 @@ import java.security.MessageDigest;
 /**
  * Runs before anything else can read a request:
  * <ul>
- *   <li>on the public connector everything but tokenization is 404;</li>
+ *   <li>on the public connector everything but tokenization, written exactly as its path, is 404,
+ *       including the error dispatch of a request the container refused itself;</li>
  *   <li>on the internal connector the card routes need the service key;</li>
  *   <li>tokenization takes a JSON body and no query string. Anything else is refused here, before the
  *       servlet container or the framework parses card data into parameters or writes it to a
@@ -45,23 +48,42 @@ class ConnectorGuardFilter extends OncePerRequestFilter {
         this.serviceKey = bytes(serviceKey);
     }
 
+    /** The container refuses some requests itself (TRACE), and only the error dispatch reaches a filter. */
+    @Override
+    protected boolean shouldNotFilterErrorDispatch() {
+        return false;
+    }
+
     @Override
     protected void doFilterInternal(HttpServletRequest req, HttpServletResponse res, FilterChain chain)
             throws IOException, ServletException {
-        String path = req.getServletPath(); // decoded and normalised, unlike getRequestURI()
-        boolean tokenize = TokenController.PATH.equals(path)
-                && ("POST".equals(req.getMethod()) || "OPTIONS".equals(req.getMethod()));
-        if (connectors.isPublic(req.getLocalPort())) {
-            if (!tokenize) {
+        boolean publicPort = connectors.isPublic(req.getLocalPort());
+        if (req.getDispatcherType() == DispatcherType.ERROR) {
+            // A failed tokenization keeps its error body; nothing else gets the error page in public.
+            if (publicPort && !isTokenization((String) req.getAttribute(RequestDispatcher.ERROR_METHOD),
+                    (String) req.getAttribute(RequestDispatcher.ERROR_REQUEST_URI))) {
                 res.setStatus(HttpServletResponse.SC_NOT_FOUND);
                 return;
             }
-        } else if (path.startsWith("/v1/")
+            chain.doFilter(req, res);
+            return;
+        }
+        // The router matches the raw URI, the container the decoded and normalised path. Opening a
+        // route takes the exact raw form; protecting one takes either form.
+        String raw = req.getRequestURI();
+        String normalised = req.getServletPath();
+        if (publicPort) {
+            if (!isTokenization(req.getMethod(), raw)) {
+                res.setStatus(HttpServletResponse.SC_NOT_FOUND);
+                return;
+            }
+        } else if ((raw.startsWith("/v1/") || normalised.startsWith("/v1/"))
                 && !MessageDigest.isEqual(serviceKey, bytes(req.getHeader(SERVICE_KEY_HEADER)))) {
             res.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
             return;
         }
-        if (tokenize && "POST".equals(req.getMethod())
+        if ("POST".equals(req.getMethod())
+                && (TokenController.PATH.equals(raw) || TokenController.PATH.equals(normalised))
                 && (req.getQueryString() != null || !isJson(req.getContentType()))) {
             res.setStatus(422);
             res.setContentType(MediaType.APPLICATION_JSON_VALUE);
@@ -70,6 +92,10 @@ class ConnectorGuardFilter extends OncePerRequestFilter {
             return;
         }
         chain.doFilter(req, res);
+    }
+
+    private static boolean isTokenization(String method, String rawUri) {
+        return TokenController.PATH.equals(rawUri) && ("POST".equals(method) || "OPTIONS".equals(method));
     }
 
     private static boolean isJson(String contentType) {

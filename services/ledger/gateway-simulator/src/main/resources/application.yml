@@ -1,5 +1,8 @@
 server:
   port: 8084
+  # The tokenize rate limit is per client address. Spring Boot would trust X-Forwarded-For by
+  # itself on Kubernetes; no proxy is configured, so it must not.
+  forward-headers-strategy: none
 
 spring:
   application:
