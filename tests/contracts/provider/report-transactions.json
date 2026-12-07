@@ -1,0 +1,32 @@
+{
+  "name": "report-transactions",
+  "request": {
+    "method": "GET",
+    "path": "/v1/reports/transactions",
+    "headers": {
+      "Authorization": "<any>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "items": [
+        {
+          "ledgerTransactionId": "7e000000-0000-4000-8000-000000000001",
+          "type": "CHARGE",
+          "reference": "b0000000-0000-4000-8000-000000000001",
+          "amountMinor": 45000,
+          "currency": "INR",
+          "createdAt": "2026-12-07T10:00:00Z",
+          "objectId": "9a000000-0000-4000-8000-000000000001",
+          "paymentId": "9a000000-0000-4000-8000-000000000001"
+        }
+      ],
+      "next": "MjAyNi0xMi0wN1QxMDowMDowMFp8N2UwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAx"
+    }
+  }
+}

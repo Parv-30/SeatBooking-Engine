@@ -138,6 +138,8 @@ Proposed layout; follow what actually exists in the repo if it differs and updat
 /web
   /site             (React customer site)
   /admin            (React admin console, separate bundle)
+/tests
+  /contracts        shared HTTP fixtures for the Seat and provider APIs (stubs load them, e2e replays them); README.md
 pom.xml             Maven parent and reactor (Spring Boot 4.1.3, Java 21) for libs/events/java and libs/platform/java; services/ledger is not part of it
 /libs
   /events           JSON Schema envelope, fixtures, Go module (seatflow/libs/events), Java module (libs/events/java, Maven), schema compat checker

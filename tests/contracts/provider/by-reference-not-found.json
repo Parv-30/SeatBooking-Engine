@@ -1,0 +1,21 @@
+{
+  "name": "by-reference-not-found",
+  "request": {
+    "method": "GET",
+    "path": "/v1/payments/by-reference/b0000000-0000-4000-8000-000000000001",
+    "headers": {
+      "Authorization": "<any>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "code": "NOT_FOUND",
+      "message": "<any>"
+    }
+  }
+}

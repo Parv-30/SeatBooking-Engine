@@ -1,0 +1,27 @@
+{
+  "name": "report-integrity",
+  "request": {
+    "method": "GET",
+    "path": "/v1/reports/integrity?fresh=true",
+    "headers": {
+      "Authorization": "<any>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "runId": "1d000000-0000-4000-8000-000000000001",
+      "finishedAt": "2026-12-07T10:05:00Z",
+      "status": "COMPLETED",
+      "entriesImbalanceCount": 0,
+      "accountBalanceMismatchCount": 0,
+      "currencyMismatchCount": 0,
+      "deadWebhookCount": 0,
+      "overdueObjectCount": 0
+    }
+  }
+}

@@ -18,4 +18,8 @@ create admin.actions 3
 # dead-letter topics, one per consumer group (<group>.dlq)
 create seat-service-catalog.dlq 1
 create seat-service-booking.dlq 1
+create booking-service-payment.dlq 1
+create booking-service-seat.dlq 1
+create payment-service-booking.dlq 1
+create notification-service.dlq 1
 echo "topics ready"

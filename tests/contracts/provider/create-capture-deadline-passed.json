@@ -1,0 +1,38 @@
+{
+  "name": "create-capture-deadline-passed",
+  "request": {
+    "method": "POST",
+    "path": "/v1/payments",
+    "headers": {
+      "Authorization": "<any>",
+      "Idempotency-Key": "booking:b0000000-0000-4000-8000-000000000001:charge",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "reference": "b0000000-0000-4000-8000-000000000001",
+      "amountMinor": 45000,
+      "currency": "INR",
+      "method": {
+        "type": "CARD",
+        "cardToken": "tok_0123456789abcdef"
+      },
+      "captureBy": "2020-01-01T00:00:00Z",
+      "metadata": {
+        "bookingId": "b0000000-0000-4000-8000-000000000001",
+        "correlationId": "<any>",
+        "causationId": "<any>",
+        "traceId": "<any>"
+      }
+    }
+  },
+  "response": {
+    "status": 422,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "code": "CAPTURE_DEADLINE_PASSED",
+      "message": "<any>"
+    }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "name": "confirm-lost",
+  "request": {
+    "method": "POST",
+    "path": "/internal/v1/reservations/b0000000-0000-4000-8000-000000000001/confirm",
+    "headers": {
+      "Authorization": "<any>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "ownershipVersions": {
+        "A1": 101,
+        "A2": 102
+      }
+    }
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "code": "RESERVATION_LOST",
+      "message": "the reservation is gone or owned by another version"
+    }
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "name": "resolve-failed",
+  "request": {
+    "method": "POST",
+    "path": "/v1/payments/by-reference/b0000000-0000-4000-8000-000000000001/resolve",
+    "headers": {
+      "Authorization": "<any>",
+      "Idempotency-Key": "<any>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "paymentId": "9a000000-0000-4000-8000-000000000001",
+      "reference": "b0000000-0000-4000-8000-000000000001",
+      "status": "failed",
+      "amountMinor": 45000,
+      "currency": "INR",
+      "method": {
+        "type": "CARD"
+      },
+      "amountRefundedMinor": 0,
+      "attention": false
+    }
+  }
+}

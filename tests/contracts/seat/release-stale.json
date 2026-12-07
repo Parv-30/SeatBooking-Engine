@@ -1,0 +1,32 @@
+{
+  "name": "release-stale",
+  "request": {
+    "method": "DELETE",
+    "path": "/internal/v1/reservations/b0000000-0000-4000-8000-000000000001",
+    "headers": {
+      "Authorization": "<any>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "ownershipVersions": {
+        "A1": 1,
+        "A2": 2
+      },
+      "reason": "CANCELLED"
+    }
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "code": "STALE_OWNERSHIP",
+      "message": "ownership version does not match for: seats are owned at another version or never were",
+      "seatIds": [
+        "A1",
+        "A2"
+      ]
+    }
+  }
+}

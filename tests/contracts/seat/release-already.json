@@ -1,0 +1,38 @@
+{
+  "name": "release-already",
+  "request": {
+    "method": "DELETE",
+    "path": "/internal/v1/reservations/b0000000-0000-4000-8000-000000000001",
+    "headers": {
+      "Authorization": "<any>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "ownershipVersions": {
+        "A1": 101,
+        "A2": 102
+      },
+      "reason": "CANCELLED"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "bookingId": "b0000000-0000-4000-8000-000000000001",
+      "released": [],
+      "alreadyReleased": [
+        {
+          "seatId": "A1",
+          "ownershipVersion": 101
+        },
+        {
+          "seatId": "A2",
+          "ownershipVersion": 102
+        }
+      ]
+    }
+  }
+}
