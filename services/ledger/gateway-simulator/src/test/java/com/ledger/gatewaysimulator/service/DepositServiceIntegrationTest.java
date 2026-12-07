@@ -16,6 +16,9 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.resttestclient.TestRestTemplate;
 import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
@@ -239,6 +242,31 @@ class DepositServiceIntegrationTest {
             assertThat(response.getStatusCode().value()).as("payload %s", body).isEqualTo(400);
         }
         assertThat(stubLedger.requestCount()).isZero();
+    }
+
+    @Test
+    void aFractionalAmountIsRejectedByBothDepositEndpointsAndNothingIsPosted() {
+        String externalReference = "ext-ref-" + UUID.randomUUID();
+        String accountRef = "acct-fraction-" + UUID.randomUUID();
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        Map<String, String> requests = Map.of(
+                "/webhooks/deposits", "{\"externalReference\":\"" + externalReference + "\",\"accountRef\":\""
+                        + accountRef + "\",\"amountMinor\":1.9,\"currency\":\"USD\"}",
+                "/simulator/deposits", "{\"accountRef\":\"" + accountRef
+                        + "\",\"amountMinor\":1.9,\"currency\":\"USD\"}");
+
+        requests.forEach((path, json) -> {
+            ResponseEntity<String> response =
+                    restTemplate.postForEntity(url(path), new HttpEntity<>(json, headers), String.class);
+            assertThat(response.getStatusCode().value()).as(path).isEqualTo(400);
+        });
+
+        assertThat(stubLedger.requestCount()).isZero();
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM external_deposits WHERE account_ref = ?",
+                Integer.class, accountRef)).isZero();
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM webhook_dedup WHERE external_reference = ?",
+                Integer.class, externalReference)).isZero();
     }
 
     @Test

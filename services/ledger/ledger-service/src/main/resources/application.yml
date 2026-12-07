@@ -8,6 +8,9 @@ spring:
     # Jackson 3 changes defaults (property order, null for a primitive, trailing tokens). The
     # HTTP API and stored JSON keep the Jackson 2 behaviour (see WireFormatIntegrationTest).
     use-jackson2-defaults: true
+    deserialization:
+      # Amounts are whole minor units: 1.9 is a bad request, not 1.
+      accept-float-as-int: false
   datasource:
     url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:ledger_db}
     username: ${DB_USER:ledger}
