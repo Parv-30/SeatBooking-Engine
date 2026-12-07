@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -48,6 +50,20 @@ class EnvelopeValidatorTest {
     void malformedJsonIsReportedNotThrown() {
         List<String> errors = EnvelopeValidator.validate("{not json");
         assertFalse(errors.isEmpty());
+    }
+
+    /** Go (RE2) rejects these; Java's {@code $} would accept a final line terminator. */
+    @Test
+    void aTrailingNewlineInAPatternedFieldIsRejected() throws Exception {
+        String valid = Files.readString(fixtures("valid").stream()
+                .filter(p -> p.getFileName().toString().equals("seat-held.json"))
+                .findFirst().orElseThrow());
+        ObjectMapper mapper = new ObjectMapper();
+        for (String field : List.of("eventId", "type", "occurredAt")) {
+            ObjectNode tree = (ObjectNode) mapper.readTree(valid);
+            tree.put(field, tree.get(field).asText() + "\n");
+            assertFalse(EnvelopeValidator.validate(tree.toString()).isEmpty(), field);
+        }
     }
 
     @Test

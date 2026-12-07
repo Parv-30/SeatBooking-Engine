@@ -80,6 +80,11 @@ jobs:
             services/waiting-room/go.sum
             libs/platform/go.sum
             libs/events/go.sum
+      - uses: actions/setup-java@v4 # make test-int also runs the Java integration tests
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
       - name: start the core stack (builds the seat and waiting-room images)
         run: make up
       - name: infrastructure and service smoke checks

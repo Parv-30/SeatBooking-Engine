@@ -51,15 +51,16 @@ test: test-go test-java ## run unit tests in every module
 test-go:
 > set -e; for m in $(GO_MODULES); do test -f $$m/go.mod || continue; echo "== $$m"; (cd $$m && go test $(RACE) ./...); done
 
-test-int: ## integration tests against the running stack (make up first); packages run serially (-p 1) as they share one schema; seat and waiting-room containers are stopped meanwhile and restarted after
+test-int: ## integration tests against the running stack (make up first), then the Java ones (Testcontainers); Go packages run serially (-p 1) as they share one schema; seat and waiting-room containers are stopped meanwhile and restarted after
 > set -e; \
 >  running="$$($(COMPOSE) --profile core ps --status running --services seat waiting-room | tr '\r\n' '  ')"; \
 >  if [ -n "$$(echo $$running)" ]; then echo "stopping $$running during the run (their sweeper, generation manager and relay would race the tests on the same Postgres/Redis)"; $(COMPOSE) --profile core stop $$running; fi; \
 >  trap 'if [ -n "$$(echo $$running)" ]; then $(COMPOSE) --profile core up -d --wait $$running; fi' EXIT; \
 >  for m in $(GO_MODULES); do test -f $$m/go.mod || continue; echo "== $$m"; (cd $$m && go test -tags integration -p 1 $(RACE) ./...); done
+> mvn -B verify
 
 test-java:
-> mvn -B -q -f libs/events/java/pom.xml test
+> mvn -B -q test
 
 lint: env ## gofmt, go vet, shell syntax and compose validation
 > set -e; for m in $(GO_MODULES); do test -f $$m/go.mod || continue; echo "== $$m"; (cd $$m && go vet ./... && test -z "$$(gofmt -l .)"); done

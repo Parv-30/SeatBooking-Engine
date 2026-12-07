@@ -6,12 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.networknt.schema.JsonSchema;
-import com.networknt.schema.JsonSchemaFactory;
-import com.networknt.schema.SpecVersion;
 import com.networknt.schema.ValidationMessage;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.UncheckedIOException;
 import java.util.List;
 
 /** Validates and parses event envelopes against schema/envelope.v1.json. Thread-safe. */
@@ -22,21 +17,9 @@ public final class EnvelopeValidator {
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, true)
             .configure(DeserializationFeature.ADJUST_DATES_TO_CONTEXT_TIME_ZONE, false);
 
-    private static final JsonSchema SCHEMA = loadSchema();
+    private static final JsonSchema SCHEMA = Schemas.load("/schema/envelope.v1.json");
 
     private EnvelopeValidator() {}
-
-    private static JsonSchema loadSchema() {
-        JsonSchemaFactory factory = JsonSchemaFactory.getInstance(SpecVersion.VersionFlag.V202012);
-        try (InputStream in = EnvelopeValidator.class.getResourceAsStream("/schema/envelope.v1.json")) {
-            if (in == null) {
-                throw new IllegalStateException("schema/envelope.v1.json is not on the classpath");
-            }
-            return factory.getSchema(in);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-    }
 
     /** Returns the validation errors; an empty list means the document is a valid envelope. */
     public static List<String> validate(String json) {
