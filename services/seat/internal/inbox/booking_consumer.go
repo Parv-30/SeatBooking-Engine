@@ -43,8 +43,19 @@ func NewBookingConsumer(pool *pgxpool.Pool, ext Extender) *BookingConsumer {
 	return &BookingConsumer{pool: pool, ext: ext}
 }
 
-type bookingPayload struct {
-	BookingID string `json:"bookingId"`
+// exactBookingID reads the key "bookingId" and nothing else. Decoding into a
+// struct would also match "BookingID" and the like, which the open schemas let
+// through unvalidated, and the last such key would win.
+func exactBookingID(payload []byte) (string, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		return "", err
+	}
+	var id string
+	if err := json.Unmarshal(fields["bookingId"], &id); err != nil {
+		return "", err
+	}
+	return id, nil
 }
 
 // Handle processes one raw booking event. Invalid envelopes/payloads return an
@@ -76,8 +87,8 @@ func (c *BookingConsumer) Handle(ctx context.Context, msg []byte) error {
 	if err != nil {
 		return fmt.Errorf("booking consumer: eventId: %w", err)
 	}
-	var p bookingPayload
-	if err := json.Unmarshal(env.Payload, &p); err != nil {
+	bookingID, err := exactBookingID(env.Payload)
+	if err != nil {
 		return fmt.Errorf("booking consumer: decode: %w", err)
 	}
 
@@ -85,12 +96,12 @@ func (c *BookingConsumer) Handle(ctx context.Context, msg []byte) error {
 		if !unknown {
 			// Resolved: delete the row (idempotent) instead of storing a false
 			// one, so the table only ever holds currently-unknown bookings.
-			_, e := tx.Exec(ctx, `DELETE FROM booking_hold_flag WHERE booking_id = $1`, p.BookingID)
+			_, e := tx.Exec(ctx, `DELETE FROM booking_hold_flag WHERE booking_id = $1`, bookingID)
 			return e
 		}
 		_, e := tx.Exec(ctx,
 			`INSERT INTO booking_hold_flag (booking_id, payment_unknown) VALUES ($1, true)
-			 ON CONFLICT (booking_id) DO UPDATE SET payment_unknown = true, updated_at = now()`, p.BookingID)
+			 ON CONFLICT (booking_id) DO UPDATE SET payment_unknown = true, updated_at = now()`, bookingID)
 		return e
 	}); err != nil {
 		return fmt.Errorf("booking consumer: %w", err)
@@ -100,7 +111,7 @@ func (c *BookingConsumer) Handle(ctx context.Context, msg []byte) error {
 		// PaymentResolved extends nothing.
 		c2, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		if err := c.ext.ExtendReservation(c2, p.BookingID); err != nil {
+		if err := c.ext.ExtendReservation(c2, bookingID); err != nil {
 			return fmt.Errorf("%w: %v", ErrPostCommit, err)
 		}
 	}

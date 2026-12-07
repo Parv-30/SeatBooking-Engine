@@ -4,6 +4,7 @@ package inbox_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -207,5 +208,29 @@ func TestBookingAndCatalogConsumersShareAnEventIDIndependently(t *testing.T) {
 	processed, err := inbox.Do(ctx, pool, inbox.CatalogConsumerName, id, func(pgx.Tx) error { ran = true; return nil })
 	if err != nil || !processed || !ran {
 		t.Fatalf("second consumer skipped: processed=%v ran=%v err=%v", processed, ran, err)
+	}
+}
+
+// encoding/json matches struct fields without regard to case and lets the last
+// key win; the open schemas let such a second key through. Only the exact
+// `bookingId`, the one the schema validated, may be used.
+func TestBookingConsumerReadsOnlyTheExactBookingIDKey(t *testing.T) {
+	pool := dbtest.Pool(t)
+	ext := &fakeExt{}
+	c := inbox.NewBookingConsumer(pool, ext)
+	ctx := context.Background()
+	payload := json.RawMessage(`{"bookingId":"bk-1","BookingID":"bk-2","bookingid":"a b"}`)
+	if err := c.Handle(ctx, envelope(t, uuid.New(), "PaymentUnknown", "bk-1", payload)); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := flag(t, pool, "bk-1"); !ok || !v {
+		t.Fatalf("flag for the validated bookingId: %v %v", v, ok)
+	}
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM booking_hold_flag`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("booking_hold_flag rows = %d (%v), want 1", n, err)
+	}
+	if len(ext.calls) != 1 || ext.calls[0] != "bk-1" {
+		t.Fatalf("redis extension calls %v", ext.calls)
 	}
 }
