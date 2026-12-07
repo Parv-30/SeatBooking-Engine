@@ -47,7 +47,7 @@ All calls need `X-Sim-Service-Key`. Every mutating call needs
 
 | Call | Operation in the key | Success (200) | Refusals |
 |---|---|---|---|
-| `POST /v1/charges` `{token, amountMinor, currency, captureBy}` | `authorize` | `{chargeId, status:"AUTHORIZED"}` | 422 `INVALID_TOKEN` |
+| `POST /v1/charges` `{token, amountMinor, currency, captureBy}` | `authorize` | `{chargeId, status:"AUTHORIZED"}`, or `{chargeId, status:"DECLINED", declineCode}` | 422 `INVALID_TOKEN` |
 | `POST /v1/charges/{id}/capture` | `capture` | `{chargeId, status:"CAPTURED"}` | 409 `CAPTURE_DEADLINE_PASSED`, `NOT_AUTHORIZED` |
 | `POST /v1/charges/{id}/void` | `void` | `{chargeId, status:"VOIDED"}` | 409 `NOT_VOIDABLE` |
 | `POST /v1/charges/{id}/refunds` `{amountMinor}` | `refund`, `void-refund` | `{chargeId, refundedMinor}` (total so far) | 409 `REFUND_EXCEEDS_CHARGE`, `NOT_CAPTURED` |
@@ -73,19 +73,41 @@ All calls need `X-Sim-Service-Key`. Every mutating call needs
 
 ## Test cards
 
-Any future expiry and any 3 or 4 digit CVC. The scenarios are not applied yet (Part B Task 5);
-tokens and charges already record them, so every charge currently succeeds.
+Any future expiry and any 3 or 4 digit CVC.
 
-| Number | Behaviour |
-|---|---|
-| `4111111111111111` | success |
-| `4000000000000002` | declined |
-| `4000000000009995` | insufficient funds |
-| `4000000000000119` | capture times out, but is applied |
-| `4000000000000127` | capture times out and is not applied |
-| `4000000000000259` | void answers 500 and is not applied |
-| `4000000000000267` | refund declined |
-| `4000000000000341` | capture outcome unknown, then success |
+| Number | Operation | Scenario |
+|---|---|---|
+| `4111111111111111` | all | success |
+| `4000000000000002` | authorize | `DECLINE` |
+| `4000000000009995` | authorize | `INSUFFICIENT_FUNDS` |
+| `4000000000000119` | capture | `TIMEOUT_APPLIED` |
+| `4000000000000127` | capture | `TIMEOUT_NOT_APPLIED` |
+| `4000000000000259` | void | `ERROR_500_NOT_APPLIED` |
+| `4000000000000267` | refund | `DECLINE` |
+| `4000000000000341` | capture | `UNKNOWN_THEN_SUCCESS` |
+
+## Failure scenarios
+
+A call takes the first of: the `X-Sim-Scenario` header (only with `SIM_SCENARIO_HEADER_ENABLED`),
+the test card's scenario for that operation, the operation's setting (`SIM_SCENARIO_AUTHORIZE`,
+`_CAPTURE`, `_VOID`, `_REFUND`), success. A `void-refund` counts as a refund.
+
+| Scenario | Effect | Answer |
+|---|---|---|
+| `SUCCESS` | applied | normal |
+| `DECLINE`, `INSUFFICIENT_FUNDS` | none; stored as `REFUSED` | authorize: 200 `{status:"DECLINED", declineCode}`; others: 409. The code is `DECLINED` or `INSUFFICIENT_FUNDS` |
+| `TIMEOUT_APPLIED` | applied and recorded | stalls `SIM_TIMEOUT_MS`, then 504 `SIM_TIMEOUT` |
+| `TIMEOUT_NOT_APPLIED` | none, nothing recorded | the same stall and 504 |
+| `ERROR_500_APPLIED`, `UNKNOWN_THEN_SUCCESS` | applied and recorded | 500 `SIM_ERROR` |
+| `ERROR_500_NOT_APPLIED` | none, nothing recorded | 500 `SIM_ERROR` |
+| `SLOW:<ms>` (up to 99999) | applied after the delay | normal |
+
+- A declined authorization answers 200: read `status`, not the HTTP code.
+- The `*_APPLIED` and `UNKNOWN_THEN_SUCCESS` faults hit only the call that performs the operation.
+  Sending the key again gets the recorded answer.
+- The `*_NOT_APPLIED` faults hit every call that gets them, so a test card with one never succeeds
+  at that operation; `resolve` tombstones it.
+- An unknown header value is 400 `INVALID_SCENARIO`; an unknown setting stops the start.
 
 ## Settings
 
@@ -96,6 +118,9 @@ tokens and charges already record them, so every charge currently succeeds.
 | `SIM_CORS_ALLOWED_ORIGINS` | empty (no origin) | comma list; wildcards are refused |
 | `SIM_TOKENIZE_PER_MINUTE`, `SIM_TOKENIZE_BURST` | 30, 10 | rate limit |
 | `SIM_CARD_ENABLED` | true | the whole card surface |
+| `SIM_SCENARIO_HEADER_ENABLED` | false | honour `X-Sim-Scenario`; test environments only |
+| `SIM_TIMEOUT_MS` | 10000 | how long a timeout scenario stalls |
+| `SIM_SCENARIO_AUTHORIZE`, `_CAPTURE`, `_VOID`, `_REFUND` | empty (success) | scenario for cards that have none |
 | `SIM_LEGACY_ENABLED` | true | deposits, withdrawals and their RabbitMQ parts; `false` needs no broker |
 
 ## Card data
