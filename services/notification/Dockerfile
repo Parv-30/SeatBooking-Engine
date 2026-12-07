@@ -23,6 +23,10 @@ COPY services/notification/src/ services/notification/src/
 RUN mvn -B -q -pl services/notification -am package -Dmaven.test.skip=true
 
 FROM ${RUN_IMAGE}
+# Alpine fixes that the base image does not carry yet (Trivy HIGH: CVE-2026-140044 busybox,
+# CVE-2026-107494 and CVE-2026-124709 openssl). Remove this line once the base image ships
+# busybox >= 1.37.0-r32 and openssl >= 3.5.10-r0.
+RUN apk upgrade --no-cache busybox busybox-binsh ssl_client libcrypto3 libssl3 openssl
 RUN addgroup -S -g 10001 app && adduser -S -D -H -u 10001 -G app app
 COPY --from=build /src/services/notification/target/app.jar /app/app.jar
 USER 10001:10001
