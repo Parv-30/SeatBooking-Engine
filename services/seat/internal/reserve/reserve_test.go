@@ -3,10 +3,12 @@
 package reserve_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
@@ -17,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"seatflow/libs/events"
+	"seatflow/libs/platform/logx"
 	"seatflow/services/seat/internal/feed"
 	"seatflow/services/seat/internal/outbox"
 	"seatflow/services/seat/internal/redisgate"
@@ -985,4 +988,101 @@ func TestReplayOverAHeldRecordRepairsAndDropsIt(t *testing.T) {
 		t.Fatal("holdrec/uhold left behind")
 	}
 	f.mustHold("u1", "A5")
+}
+
+// A restore that finds the hold gone tells the feed to re-read and logs why.
+func TestRefusedRestoreIsLoggedAndResynced(t *testing.T) {
+	for _, tc := range []struct {
+		code string
+		lose func(f *fx, h held) string // the key to delete during the attempt
+	}{
+		{"HOLD_NOT_FOUND", func(f *fx, h held) string { return f.recKey(h) }},
+		{"HOLD_LOST", func(f *fx, h held) string { return f.seatKey("A2") }},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			f := newFX(t, 30)
+			h := f.mustHold("u1", "A1", "A2")
+			fd := &recFeed{}
+			svc := f.svcWithFeed(fd)
+			svc.Hooks.BeforeCommit = func(ctx context.Context) error {
+				if err := f.rdb.Del(ctx, tc.lose(f, h)).Err(); err != nil {
+					return err
+				}
+				return &reserve.Error{Status: http.StatusServiceUnavailable, Code: "DB_UNAVAILABLE"}
+			}
+			var logs bytes.Buffer
+			ctx := logx.Bind(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)))
+			_, err := svc.Reserve(ctx, f.req(h, newBooking()))
+			f.wantCode(err, http.StatusServiceUnavailable, "DB_UNAVAILABLE")
+			if n := fd.resyncs.Load(); n != 1 {
+				t.Fatalf("feed resyncs = %d, want 1", n)
+			}
+			if !strings.Contains(logs.String(), "result="+tc.code) {
+				t.Fatalf("refusal %s not logged: %s", tc.code, logs.String())
+			}
+		})
+	}
+}
+
+// When COMMIT fails the booking may exist: the hold must stay RESERVING, neither
+// restored nor aborted.
+func TestUnknownCommitLeavesTheHoldReserving(t *testing.T) {
+	f := newFX(t, 30)
+	ctx := context.Background()
+	h := f.mustHold("u1", "A1", "A2")
+	fd := &recFeed{}
+	svc := f.svcWithFeed(fd)
+	svc.Hooks.BeforeCommit = func(ctx context.Context) error {
+		// Kill the reserve transaction's connection so that COMMIT itself fails.
+		var killed int
+		err := f.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE pg_terminate_backend(pid, 5000))
+			FROM pg_stat_activity WHERE datname = current_database() AND usename = current_user
+			 AND state = 'idle in transaction' AND pid <> pg_backend_pid()`).Scan(&killed)
+		if err != nil || killed != 1 {
+			t.Errorf("killed %d backends: %v", killed, err)
+		}
+		return nil
+	}
+	bk := newBooking()
+	_, err := svc.Reserve(ctx, f.req(h, bk))
+	e := f.wantCode(err, http.StatusServiceUnavailable, "DB_UNAVAILABLE")
+	if !strings.Contains(e.Message, "outcome unknown") {
+		t.Fatalf("not the unknown-commit branch: %v", e)
+	}
+	f.assertStillReserving(h)
+	if fd.resyncs.Load() != 0 {
+		t.Fatal("feed resynced for an unknown commit")
+	}
+}
+
+func (f *fx) assertStillReserving(h held) {
+	f.t.Helper()
+	ctx := context.Background()
+	if st := f.rdb.HGet(ctx, f.recKey(h), "state").Val(); st != "RESERVING" {
+		f.t.Fatalf("state %q, want RESERVING", st)
+	}
+	for _, s := range h.seats {
+		if ttl := f.rdb.PTTL(ctx, f.seatKey(s)).Val(); ttl <= 0 || ttl > f.cfg.ReservingTTL {
+			f.t.Fatalf("seat %s ttl %v, want at most RESERVING_TTL", s, ttl)
+		}
+	}
+}
+
+type restoreDownGate struct{ reserve.Gate }
+
+func (restoreDownGate) RestoreHeld(context.Context, string, string, string, int64, string) (redisgate.Result, error) {
+	return redisgate.Result{}, errors.New("redis down")
+}
+
+// A failing restore changes nothing for the caller; the RESERVING TTL is the backstop.
+func TestFailedRestoreLeavesTheReservingTTLAsBackstop(t *testing.T) {
+	f := newFX(t, 30)
+	h := f.mustHold("u1", "A1", "A2")
+	svc := f.newSvc(restoreDownGate{f.gate}, f.gen)
+	svc.Hooks.BeforeCommit = func(context.Context) error {
+		return &reserve.Error{Status: http.StatusServiceUnavailable, Code: "DB_UNAVAILABLE"}
+	}
+	_, err := svc.Reserve(context.Background(), f.req(h, newBooking()))
+	f.wantCode(err, http.StatusServiceUnavailable, "DB_UNAVAILABLE")
+	f.assertStillReserving(h)
 }

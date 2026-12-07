@@ -1107,3 +1107,76 @@ func TestRestoreHeldRemovesAnExpiredHold(t *testing.T) {
 		}
 	}
 }
+
+// A client retry re-sends to_reserving.lua with the same attempt id after the
+// first send ran: it must answer ok and write nothing. Only a raw script call can
+// repeat an attempt id (the Gate makes a new one per call).
+func TestToReservingReSendOfTheSameAttempt(t *testing.T) {
+	ctx := context.Background()
+	b, err := os.ReadFile("scripts/to_reserving.lua")
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(t *testing.T, e env, attempt string, ttl time.Duration) redisgate.Result {
+		t.Helper()
+		keys := []string{"sf:gen", e.k("uhold:{%s}:u1", e.show), e.k("holdrec:{%s}:h1", e.show), e.k("hold:{%s}:A1", e.show), e.k("hold:{%s}:A2", e.show)}
+		txt, err := redis.NewScript(string(b)).Run(ctx, e.rdb, keys, gen, "u1", "h1", ttl.Milliseconds(), time.Now().UnixMilli(), attempt, "A1", "A2").Text()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r redisgate.Result
+		if err := json.Unmarshal([]byte(txt), &r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	first := func(t *testing.T) env {
+		t.Helper()
+		e := setup(t)
+		e.mustHold(t, "u1", "h1", "A1", "A2")
+		if r := send(t, e, "att-1", 30*time.Second); !r.OK {
+			t.Fatalf("first send: %+v", r)
+		}
+		return e
+	}
+
+	t.Run("same attempt is ok and writes nothing", func(t *testing.T) {
+		e := first(t)
+		rec := e.k("holdrec:{%s}:h1", e.show)
+		fields, before := e.rdb.HGetAll(ctx, rec).Val(), e.keyTTLs()
+		time.Sleep(50 * time.Millisecond)
+		if r := send(t, e, "att-1", 2*time.Minute); !r.OK {
+			t.Fatalf("re-send: %+v", r)
+		}
+		if after := e.rdb.HGetAll(ctx, rec).Val(); !reflect.DeepEqual(after, fields) {
+			t.Fatalf("re-send wrote the record: %v -> %v", fields, after)
+		}
+		for k, ttl := range e.keyTTLs() {
+			if ttl > before[k] {
+				t.Fatalf("%s ttl extended %v -> %v", k, before[k], ttl)
+			}
+		}
+	})
+	t.Run("another attempt is refused", func(t *testing.T) {
+		e := first(t)
+		if r := send(t, e, "att-2", 30*time.Second); r.OK || r.Err != "BAD_STATE" {
+			t.Fatalf("got %+v", r)
+		}
+	})
+	t.Run("same attempt that lost a key is refused", func(t *testing.T) {
+		e := first(t)
+		e.rdb.Del(ctx, e.k("hold:{%s}:A2", e.show))
+		if r := send(t, e, "att-1", 30*time.Second); r.OK || r.Err != "BAD_STATE" {
+			t.Fatalf("got %+v", r)
+		}
+	})
+	t.Run("same attempt after RESERVED is refused", func(t *testing.T) {
+		e := first(t)
+		if r, err := e.g.ToReserved(ctx, e.show, "u1", "h1", gen, time.Now().Add(10*time.Minute)); err != nil || !r.OK {
+			t.Fatalf("%+v %v", r, err)
+		}
+		if r := send(t, e, "att-1", 30*time.Second); r.OK || r.Err != "BAD_STATE" {
+			t.Fatalf("got %+v", r)
+		}
+	})
+}
