@@ -1,6 +1,7 @@
 package compat
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -108,5 +109,88 @@ func TestCheckPairs(t *testing.T) {
 				t.Fatalf("expected a violation containing %q, got: %v", tc.wantSubstr, violations)
 			}
 		})
+	}
+}
+
+// On a schema that was open, any document could carry any extra name, so a new
+// `false` property rejects documents that used to pass.
+func TestCheckNewPropertyOnExistingSchema(t *testing.T) {
+	tests := []struct {
+		name          string
+		old, new      string
+		wantViolation string   // empty means compatible
+		wantAdded     []string // additions that need a fixture
+	}{
+		{"false on open", `{"additionalProperties":true,"properties":{}}`, `{"additionalProperties":true,"properties":{"note":false}}`,
+			"$.note: false property added", nil},
+		{"false where additionalProperties is absent", `{"type":"object"}`, `{"type":"object","properties":{"note":false}}`,
+			"$.note: false property added", nil},
+		{"false inside array items", `{"items":{"properties":{}}}`, `{"items":{"properties":{"note":false}}}`,
+			"$[].note: false property added", nil},
+		{"false on closed", `{"additionalProperties":false,"properties":{}}`, `{"additionalProperties":true,"properties":{"note":false}}`,
+			"", nil},
+		{"typed on open", `{"additionalProperties":true,"properties":{}}`, `{"additionalProperties":true,"properties":{"amount":{"type":"integer"}}}`,
+			"", []string{"$.amount"}},
+		{"typed inside nested object", `{"properties":{"n":{"type":"object"}}}`, `{"properties":{"n":{"type":"object","properties":{"x":{"type":"string"}}}}}`,
+			"", []string{"$.n.x"}},
+		{"typed on closed", `{"additionalProperties":false,"properties":{}}`, `{"additionalProperties":false,"properties":{"amount":{"type":"integer"}}}`,
+			"", nil},
+		{"true on open", `{"properties":{}}`, `{"properties":{"x":true}}`, "", nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			report, err := Compare([]byte(tc.old), []byte(tc.new))
+			if err != nil {
+				t.Fatal(err)
+			}
+			joined := strings.Join(report.Violations, "\n")
+			if tc.wantViolation == "" && joined != "" {
+				t.Fatalf("expected compatible, got %v", report.Violations)
+			}
+			if !strings.Contains(joined, tc.wantViolation) {
+				t.Fatalf("want violation %q, got %v", tc.wantViolation, report.Violations)
+			}
+			var added []string
+			for _, a := range report.Additions {
+				added = append(added, a.String())
+			}
+			if !reflect.DeepEqual(added, tc.wantAdded) {
+				t.Fatalf("additions = %v, want %v", added, tc.wantAdded)
+			}
+		})
+	}
+}
+
+func TestUnbackedAdditions(t *testing.T) {
+	report, err := Compare(
+		[]byte(`{"properties":{"seats":{"type":"array","items":{"type":"object"}}}}`),
+		[]byte(`{"properties":{"seats":{"type":"array","items":{"type":"object","properties":{"row":{"type":"string"}}}},"amount":{"type":"integer"},"gone":{"type":"string"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unbacked, err := Unbacked(report.Additions, [][]byte{[]byte(`{"amount":1}`), []byte(`{"seats":[{},{"row":"A"}]}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unbacked) != 1 || unbacked[0].String() != "$.gone" {
+		t.Fatalf("unbacked = %v, want [$.gone]", unbacked)
+	}
+	if unbacked, err = Unbacked(report.Additions, nil); err != nil || len(unbacked) != 3 {
+		t.Fatalf("without fixtures every addition is unbacked: %v %v", unbacked, err)
+	}
+	if _, err = Unbacked(report.Additions, [][]byte{[]byte(`{`)}); err == nil {
+		t.Fatal("expected an error for a malformed fixture")
+	}
+}
+
+func TestEventType(t *testing.T) {
+	for file, want := range map[string]string{
+		"booking.booking-confirmed.v1.json":       "BookingConfirmed",
+		"payments/payment.refund-created.v1.json": "RefundCreated",
+		"envelope.v1.json":                        "",
+	} {
+		if got := EventType(file); got != want {
+			t.Errorf("EventType(%q) = %q, want %q", file, got, want)
+		}
 	}
 }
