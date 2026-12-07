@@ -99,7 +99,7 @@ Treat these as hard constraints. Any change that weakens one needs explicit user
 | 4–12 h | 50% |
 | < 4 h or started | 0%, not cancellable |
 
-At exactly 48 h or 12 h the refund is 75%; at exactly 4 h it is 50%. 100% automatic refund for admin/venue show cancellation or reschedule, and for payment taken but seats not confirmable. An admin may also cancel a single booking with a 100% refund (reason required, audited with the admin's identity, only if no ticket was scanned). Cancel flow: at the cancel decision, in one transaction, booking `CANCELLATION_PENDING -> CANCELLED`, seat released (conditional delete on `booking_id` + `ownership_version`, history row written) and a refund request queued; the refund then runs as its own tracked state machine (ledger refund transaction platform revenue account -> user, retries, `UNKNOWN` reconciliation, escalation); the ledger settlement event moves it to `SETTLED` and notifies. A stuck refund never blocks inventory. Audit record stores slab, refund amount, fee, trigger.
+At exactly 48 h or 12 h the refund is 75%; at exactly 4 h it is 50%. 100% automatic refund for admin/venue show cancellation or reschedule, and for payment taken but seats not confirmable. An admin may also cancel a single booking with a 100% refund (reason required, audited with the admin's identity, only if no ticket was scanned). Cancel flow ("save, then free"): Booking commits the cancel decision in one transaction (booking `CANCELLATION_PENDING`, ticket voided, refund request queued through the outbox), then immediately releases the seat through Seat (idempotent conditional delete on `booking_id` + `ownership_version`, history row written; retried and alerted while `CANCELLATION_PENDING`), then marks the booking `CANCELLED`. The refund never gates the release. The refund then runs as its own tracked state machine (ledger refund transaction platform revenue account -> user, retries, `UNKNOWN` reconciliation, escalation); the ledger settlement event moves it to `SETTLED` and notifies. A stuck refund never blocks inventory. Audit record stores slab, refund amount, fee, trigger.
 
 ## 5. Events
 
@@ -252,8 +252,9 @@ SeatFlow's own fork of Ledger Platform V6 (separate from the owner's main Ledger
 4. Signed webhooks with retries, replacing the planned Kafka bridge. Payment republishes results onto SeatFlow's Kafka.
 5. No single-instance replication-slot processor on the path: webhooks are delivered by a `SKIP LOCKED` poller that scales horizontally.
 6. Dead-letter and escalation path for work stuck mid-compensation (void, refund, webhook).
-7. Resolve known money-flow issues from its `BUG_REPORT` and run its chaos suite on the baseline before changing it.
+7. Resolve known money-flow issues from its `BUG_REPORT`. Run its chaos suite once on the untouched baseline, then write new, smaller failure tests for the kept payment path; they must pass before SeatFlow integrates with it.
 8. Standalone ledger load test; tune row-lock behavior. If the hot revenue account becomes a contention point, shard it by booking reference.
+9. Keep an admin view in the Ledger (transactions, accounts, reconciliation) with its own admin login; remove its customer web pages, `fx-service` and `holds-service`. Payment sends the customer's name and email on create requests and who cancelled on each refund. Invariant 11 applies there: masked by default, unmask needs the admin role and is recorded; never in logs, events or webhooks.
 
 The `gateway-simulator` gets card tokenization (the only public route), authorize/capture/void/refund and failure modes. Upstream demo credentials are removed before the folder is pushed. Changes to the fork are commits in this repo; say so when a change touches it, and ask before changing its public API or webhook contract.
 

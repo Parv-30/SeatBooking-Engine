@@ -1,8 +1,8 @@
 # SeatFlow — High-Contention Movie/Event Booking Platform: Design Spec
 
 Date: 2026-12-06
-Status: Revision 3 (adds review 2: two-stage Redis-to-Postgres handoff, global Redis generation, audit chain keys and gap handling, admission lease, idempotent seat confirmation, seat release at cancel decision). Approved baseline for the Foundation sub-project.
-Revision 4 (2026-12-07, owner decisions for sub-project 3): the Ledger is a separate payment provider (API key, signed webhooks) instead of a shared-event dependency; card and wallet payments; direct browser tokenization; slab boundaries; admin single-booking cancel; top-up refund; hold kept on transient reserve failure; scanner uses `support`; shared fixtures instead of Pact. Detail: RFC 0002.
+Status: Revision 4. Revision 3 (adds review 2: two-stage Redis-to-Postgres handoff, global Redis generation, audit chain keys and gap handling, admission lease, idempotent seat confirmation, seat release at cancel decision) was the approved baseline for the Foundation sub-project.
+Revision 4 (2026-12-07, owner decisions for sub-project 3): the Ledger is a separate payment provider (API key, signed webhooks) instead of a shared-event dependency; card and wallet payments; direct browser tokenization; slab boundaries; admin single-booking cancel; top-up refund; hold kept on transient reserve failure; scanner uses `support`; shared fixtures instead of Pact; two-step cancel; Ledger admin view; scan window. Detail: RFC 0002.
 Working name: **SeatFlow**
 
 ## 1. Purpose and success criteria
@@ -110,7 +110,7 @@ Refund states (on the `refund` record, separate from the booking): `REQUESTED`, 
 
 ### 4.5 Failure handling
 - Payment fails definitively: conditional release of the reservation (matches `booking_id` and `ownership_version`), booking `FAILED_PAYMENT`.
-- Payment outcome unknown: reservation deadline extension is bounded; reconciliation queries gateway and Ledger by idempotency key, then confirms or compensates. The expiry sweeper skips reservations whose booking is `PAYMENT_UNKNOWN` until reconciled or the hard cap passes.
+- Payment outcome unknown: reservation deadline extension is bounded; reconciliation queries the Ledger by booking reference, then confirms or compensates. The expiry sweeper skips reservations whose booking is `PAYMENT_UNKNOWN` until reconciled or the hard cap passes.
 - Reservation expired and payment settles afterward (or seats unconfirmable for any reason): automatic 100% refund, user notified.
 - Ledger webhook never arrives: timeout sweep queries the Ledger by booking reference, then confirms or cancels.
 - Duplicate or reordered events: inbox dedupe, conditional updates, `ownership_version` checks. A delayed cancel can never free a seat that now belongs to another booking.
@@ -131,7 +131,7 @@ Default slabs (stored as versioned data, admin-editable):
 
 At exactly 48 hours or 12 hours before the show the refund is 75%; at exactly 4 hours it is 50%.
 
-Exceptions with 100% automatic refund: show cancelled/rescheduled by admin or venue (applies to every booking for that show); payment taken but seats could not be confirmed. An admin may also cancel a single booking with a 100% refund: reason required, audited with the admin's identity, only if no ticket was scanned.
+Exceptions with 100% automatic refund: show cancelled/rescheduled by admin or venue (applies to every booking for that show, whether or not its tickets were scanned); payment taken but seats could not be confirmed. An admin may also cancel a single booking with a 100% refund: reason required, audited with the admin's identity, only if no ticket was scanned.
 
 If the show is cancelled or rescheduled after a customer already cancelled, the remaining fee is refunded as one top-up (key `refund:{bookingId}:topup`); the total never exceeds the payment.
 
@@ -140,13 +140,13 @@ Rules:
 - The booking stores a full **policy snapshot** (policy id, thresholds, percentages, rounding rule, effective time), not just a version number, so old bookings stay reproducible after an admin edit.
 - Slab boundaries use the show's UTC start time; the venue IANA timezone is kept for display.
 - Whole-booking cancellation only; partial-seat cancellation is out of scope.
-- Amount computed server-side and shown before the user confirms. Refund returns to the payment source (card or wallet) as a ledger transaction from the platform revenue account, with idempotency key `refund:{bookingId}`; **the seat is released and the ticket voided at the cancel decision**: in one transaction the booking moves `CONFIRMED -> CANCELLATION_PENDING -> CANCELLED`, the refund amount and slab are recorded, the seat row is released by a conditional delete on `booking_id` and `ownership_version` (writing `seat_hold_history`), and a refund request is queued through the outbox. The refund then runs as its own tracked state machine (section 4.4) with retries, `UNKNOWN` reconciliation and escalation; the ledger settlement event moves it to `SETTLED` and triggers the notification. Releasing at the decision means a stuck refund never blocks inventory; the obligation is tracked and alerted on instead.
+- Amount computed server-side and shown before the user confirms. Refund returns to the payment source (card or wallet) as a ledger transaction from the platform revenue account, with idempotency key `refund:{bookingId}`; **the ticket is voided and the seat released at the cancel decision** ("save, then free"): in one transaction Booking moves the booking `CONFIRMED -> CANCELLATION_PENDING`, records the refund amount and slab, voids the ticket and queues the refund request through the outbox; it then immediately asks Seat to release the seat row by a conditional delete on `booking_id` and `ownership_version` (writing `seat_hold_history`), retrying and alerting while the booking is `CANCELLATION_PENDING`, and then marks it `CANCELLED`. The refund never gates the release. The refund then runs as its own tracked state machine (section 4.4) with retries, `UNKNOWN` reconciliation and escalation; the ledger settlement event moves it to `SETTLED` and triggers the notification. Releasing at the decision means a stuck refund never blocks inventory; the obligation is tracked and alerted on instead.
 - Total refunds never exceed the original payment, enforced both in Payment and atomically in the Ledger.
 - Admin-initiated refunds require the admin role and a reason code, and are audited.
 - Audit record stores slab, refund amount, fee and trigger.
 
 ### 5.1 Ticket redemption
-Customer receives a QR holding a signed, opaque ticket id. A scanner calls the redemption endpoint (role `support`); the backend verifies the signature, then runs `UPDATE ticket SET status='REDEEMED', redeemed_at=now() WHERE ticket_id=? AND status='UNUSED'`. Exactly one concurrent scan succeeds; later scans are rejected and audited. Lives in the Booking service.
+Customer receives a QR holding a signed, opaque ticket id. A scanner calls the redemption endpoint (role `support`); the backend verifies the signature, then runs `UPDATE ticket SET status='REDEEMED', redeemed_at=now() WHERE ticket_id=? AND status='UNUSED'`. Exactly one concurrent scan succeeds; later scans are rejected and audited. Scans are accepted from 2 hours before the show starts to 4 hours after (configurable). Lives in the Booking service.
 
 ## 6. Data model
 
@@ -281,8 +281,9 @@ The fork at `services/ledger` is used only through its public API (secret API ke
 4. Signed webhooks with retries and dead-lettering (replaces a Kafka bridge). SeatFlow Payment republishes results onto its own Kafka.
 5. Horizontally scalable delivery: a `SKIP LOCKED` webhook poller; the single-instance replication-slot processor is not deployed.
 6. Dead-letter and escalation path for work stuck mid-compensation (void, refund, webhook).
-7. Resolve known money-flow issues from the ledger's BUG_REPORT and run its chaos suite on the baseline before changing it.
+7. Resolve known money-flow issues from the ledger's BUG_REPORT. Run its chaos suite once on the untouched baseline, then write new, smaller failure tests for the kept payment path; they must pass before SeatFlow integrates with it.
 8. Standalone ledger load test; tune row-lock behavior if booking spikes expose contention.
+9. Keep an admin view (transactions, accounts, reconciliation) with its own admin login; remove the customer web pages, `fx-service` and `holds-service`. Create requests carry the customer's name and email and each refund says who cancelled; shown masked, unmask needs the admin role and is recorded; never in logs, events or webhooks.
 
 ## 15. Risks and open items
 

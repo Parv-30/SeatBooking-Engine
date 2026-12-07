@@ -89,16 +89,24 @@ Idempotency: `ReserveSeats` is keyed by `bookingId`. A retry for the same bookin
 
 Why this order: the Postgres rows exist **before** payment starts, so a customer never pays for a seat that someone else's insert can still win.
 
-> **Amendment 1 (2026-12-07, owner decision D7 of RFC 0002; approved, not yet implemented).** A transient failure before the Postgres commit must not destroy the customer's hold. This replaces "On Postgres failure, `abort_reserving.lua` releases the keys" in step 3.
+> **Amendment 1 (2026-12-07, owner decision D7 of RFC 0002; approved, not yet implemented; implemented by task A3 of the sub-project 3 plan).** A transient failure before the Postgres commit must not destroy the customer's hold. This replaces "On Postgres failure, `abort_reserving.lua` releases the keys" in step 3.
 >
-> - **Transient** (restore the hold): `503 DB_UNAVAILABLE` raised before `COMMIT`, `503 GENERATION_RECOVERING` raised inside the transaction, and a Redis error from `to_reserving.lua` itself (the script may have run).
-> - **Definitive** (abort and release as before): `SEAT_CONFLICT`, `HOLD_INVALID`, `SHOW_VERSION_MISMATCH`, `SHOW_NOT_BOOKABLE`, `SHOW_NOT_FOUND`, `BOOKING_ID_CONFLICT`, `INTERNAL`.
-> - **Unknown commit outcome:** unchanged, neither abort nor restore.
-> - A new script `revert_reserving.lua` moves `RESERVING -> HELD` with the same ownership checks and restores every key to the hold's **original** expiry, which `to_reserving.lua` must now save before overwriting it. The hold TTL is never extended and the renewal count is untouched; if the original expiry has passed, the keys are deleted. A hold that is still `HELD` is left alone.
-> - Best effort: if the restore fails (Redis down, or a generation change, which invalidates the hold anyway), the `RESERVING` TTL frees the keys as today and the caller's retry gets `HOLD_INVALID`.
-> - A process crash between stages is unchanged (the `RESERVING` TTL frees the keys).
+> | Outcome of an attempt | Hold afterwards |
+> |---|---|
+> | Pre-commit API error with status 503 (`DB_UNAVAILABLE`, `GENERATION_RECOVERING`) | back to `HELD`, original expiry |
+> | Redis error from `to_reserving.lua` itself (the script may have run) | back to `HELD` if this attempt had moved it, else untouched |
+> | Definitive (`SEAT_CONFLICT`, `HOLD_INVALID`, `SHOW_VERSION_MISMATCH`, `SHOW_NOT_BOOKABLE`, `SHOW_NOT_FOUND`, `BOOKING_ID_CONFLICT`, `RESERVATION_EXPIRED`, `INTERNAL`, any other error) | aborted and released, as before |
+> | Commit outcome unknown | untouched `RESERVING`, as before |
+> | Process crash between stages | the `RESERVING` TTL frees the keys, as before |
+> | Original hold expiry passed during the attempt | hold removed |
 >
-> Tests required with the change: Lua tests for `revert_reserving.lua` (state, ownership, original TTL, expired hold, stale generation) and reserve tests showing that a transient failure keeps the hold and the same `bookingId` retry succeeds, while each definitive failure still releases it.
+> - **Attempt guard.** Each call of `to_reserving.lua` carries a random attempt id, which the script stores in the hold record together with the hold's original expiry (`heldUntilMs`, `heldExpiresAt`). The Go gate returns the id even when the call returns an error.
+> - A new script `restore_held.lua` moves `RESERVING -> HELD` after the same generation, owner and seat-list checks as `abort_reserving.lua`, and **only if the stored attempt id is the caller's** (`NOT_ATTEMPT` otherwise). So a failed attempt can never revert the hold that a concurrent retry has moved and is committing. Every key goes back to the original expiry: the TTL is never extended and the renewal count is untouched.
+> - **`finishRedis` changes with it.** `BAD_STATE` from `to_reserved.lua` no longer means "already `RESERVED`", because a hold can be `HELD` again: it returns early only if the hold is confirmed to be `RESERVED`, otherwise it writes the owner markers.
+> - Best effort: if the restore fails (Redis down, or a generation change, which invalidates the hold anyway), the `RESERVING` TTL frees the keys and the caller's retry gets `HOLD_INVALID`.
+> - HTTP statuses, codes and `Retry-After` do not change.
+>
+> Tests required with the change: Lua tests for `restore_held.lua` (state, ownership, attempt id, original TTL, expired hold, stale generation) and reserve tests (`TestTransientFailureKeepsHold` and the cases of task A3) showing that a transient failure keeps the hold and the same `bookingId` retry succeeds, that another attempt's `RESERVING` hold is untouched, and that each definitive failure still releases it.
 
 ## 6. `ConfirmSeats` and release
 
