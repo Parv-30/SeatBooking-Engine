@@ -5,13 +5,21 @@ package reserve_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"seatflow/libs/events"
+	"seatflow/services/seat/internal/feed"
+	"seatflow/services/seat/internal/outbox"
+	"seatflow/services/seat/internal/redisgate"
 	"seatflow/services/seat/internal/reserve"
 )
 
@@ -747,4 +755,234 @@ func TestSameSeatReReservedByDifferentBookingAfterRelease(t *testing.T) {
 	if f.rowsOf(bkB) != 2 {
 		t.Fatal("A's stale release removed B's rows")
 	}
+}
+
+type recFeed struct{ resyncs atomic.Int64 }
+
+func (*recFeed) Publish(string, ...feed.Change) {}
+func (r *recFeed) Resync(string)                { r.resyncs.Add(1) }
+
+func (f *fx) svcWithFeed(fd reserve.Feed) *reserve.Service {
+	f.t.Helper()
+	s, err := reserve.NewService(f.cfg, reserve.Deps{Pool: f.pool, Gate: f.gate, Gen: f.gen, Outbox: outbox.New(), Feed: fd, Log: quiet()})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return s
+}
+
+func (f *fx) recKey(h held) string { return "holdrec:{" + f.show + "}:" + h.id }
+
+// assertKept checks that a failed attempt wrote nothing in Postgres and that the
+// hold is still HELD with (about) its original expiry, so others cannot take the
+// seats.
+func (f *fx) assertKept(h held, booking string) {
+	f.t.Helper()
+	ctx := context.Background()
+	if f.rowsOf(booking) != 0 || f.q1(`SELECT count(*) FROM outbox`) != 0 || f.q1(`SELECT count(*) FROM seat_hold_history`) != 0 {
+		f.t.Fatal("a failed attempt left rows behind")
+	}
+	if st := f.rdb.HGet(ctx, f.recKey(h), "state").Val(); st != "HELD" {
+		f.t.Fatalf("hold state %q, want HELD", st)
+	}
+	for _, s := range h.seats {
+		// The hold was made for 5 minutes; RESERVING_TTL is 10 s.
+		if ttl := f.rdb.PTTL(ctx, f.seatKey(s)).Val(); ttl <= 4*time.Minute || ttl > 5*time.Minute {
+			f.t.Fatalf("seat %s ttl %v, want the original hold expiry", s, ttl)
+		}
+	}
+	if _, res := f.hold("other-user", h.seats...); res.OK || res.Err != "SEAT_HELD" {
+		f.t.Fatalf("another user's hold on kept seats: %+v", res)
+	}
+}
+
+func (f *fx) assertRetryReserves(h held, booking string) {
+	f.t.Helper()
+	res, err := f.newSvc(f.gate, f.gen).Reserve(context.Background(), f.req(h, booking))
+	if err != nil || res.Replayed || len(res.Seats) != len(h.seats) {
+		f.t.Fatalf("retry with the same bookingId: %+v %v", res, err)
+	}
+	if f.rowsOf(booking) != int64(len(h.seats)) {
+		f.t.Fatal("retry wrote no rows")
+	}
+}
+
+// lostReplyGate runs the real ToReserving and then reports a transport error.
+// With foreign set, the script that ran counts as another attempt's: the caller
+// gets an attempt id that is not the stored one.
+type lostReplyGate struct {
+	reserve.Gate
+	foreign bool
+}
+
+func (g *lostReplyGate) ToReserving(ctx context.Context, show, user, hold string, gen int64, ttl time.Duration) (redisgate.Result, error) {
+	r, err := g.Gate.ToReserving(ctx, show, user, hold, gen, ttl)
+	if err != nil || !r.OK {
+		return r, fmt.Errorf("test setup: real ToReserving failed: %+v %v", r, err)
+	}
+	if g.foreign {
+		r.Attempt = uuid.NewString()
+	}
+	return redisgate.Result{Attempt: r.Attempt}, errors.New("i/o timeout (reply lost)")
+}
+
+func TestTransientFailureKeepsHold(t *testing.T) {
+	t.Run("lock timeout", func(t *testing.T) {
+		f := newFX(t, 30)
+		ctx := context.Background()
+		h := f.mustHold("u1", "A1", "A2")
+		lock, err := f.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Rollback(ctx)
+		if _, err := lock.Exec(ctx, `SELECT 1 FROM show_state WHERE show_id=$1 FOR UPDATE`, f.show); err != nil {
+			t.Fatal(err)
+		}
+		f.cfg.TxTimeout = 300 * time.Millisecond
+		fd := &recFeed{}
+		bk := newBooking()
+		_, err = f.svcWithFeed(fd).Reserve(ctx, f.req(h, bk))
+		f.wantCode(err, http.StatusServiceUnavailable, "DB_UNAVAILABLE")
+		if err := lock.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		f.cfg.TxTimeout = 0
+		f.assertKept(h, bk)
+		if n := fd.resyncs.Load(); n != 0 {
+			t.Fatalf("feed resynced %d times although the seats stay held", n)
+		}
+		f.assertRetryReserves(h, bk)
+	})
+	for _, code := range []string{"DB_UNAVAILABLE", "GENERATION_RECOVERING"} {
+		t.Run(code, func(t *testing.T) {
+			f := newFX(t, 30)
+			h := f.mustHold("u1", "A1", "A2")
+			f.svc.Hooks.BeforeCommit = func(context.Context) error {
+				return &reserve.Error{Status: http.StatusServiceUnavailable, Code: code}
+			}
+			bk := newBooking()
+			_, err := f.svc.Reserve(context.Background(), f.req(h, bk))
+			f.wantCode(err, http.StatusServiceUnavailable, code)
+			f.assertKept(h, bk)
+			f.assertRetryReserves(h, bk)
+		})
+	}
+	t.Run("ToReserving reply lost", func(t *testing.T) {
+		f := newFX(t, 30)
+		h := f.mustHold("u1", "A1", "A2")
+		bk := newBooking()
+		_, err := f.newSvc(&lostReplyGate{Gate: f.gate}, f.gen).Reserve(context.Background(), f.req(h, bk))
+		f.wantCode(err, http.StatusServiceUnavailable, "REDIS_UNAVAILABLE")
+		f.assertKept(h, bk)
+		f.assertRetryReserves(h, bk)
+	})
+}
+
+// A failed attempt must never revert the RESERVING hold of another attempt.
+func TestFailedAttemptLeavesAnotherAttemptsHoldReserving(t *testing.T) {
+	f := newFX(t, 30)
+	ctx := context.Background()
+	h := f.mustHold("u1", "A1", "A2")
+	bk := newBooking()
+	_, err := f.newSvc(&lostReplyGate{Gate: f.gate, foreign: true}, f.gen).Reserve(ctx, f.req(h, bk))
+	f.wantCode(err, http.StatusServiceUnavailable, "REDIS_UNAVAILABLE")
+	if st := f.rdb.HGet(ctx, f.recKey(h), "state").Val(); st != "RESERVING" {
+		t.Fatalf("state %q, want the other attempt's RESERVING", st)
+	}
+	for _, s := range h.seats {
+		if ttl := f.rdb.PTTL(ctx, f.seatKey(s)).Val(); ttl <= 0 || ttl > f.cfg.ReservingTTL {
+			t.Fatalf("seat %s ttl %v changed", s, ttl)
+		}
+	}
+}
+
+// Every definitive pre-commit failure still releases the hold.
+func TestDefinitiveFailureStillReleasesHold(t *testing.T) {
+	for _, tc := range []struct {
+		code   string
+		status int
+	}{
+		{"SEAT_CONFLICT", http.StatusConflict},
+		{"HOLD_INVALID", http.StatusConflict},
+		{"SHOW_VERSION_MISMATCH", http.StatusConflict},
+		{"SHOW_NOT_BOOKABLE", http.StatusConflict},
+		{"SHOW_NOT_FOUND", http.StatusNotFound},
+		{"BOOKING_ID_CONFLICT", http.StatusConflict},
+		{"RESERVATION_EXPIRED", http.StatusConflict},
+		{"INTERNAL", http.StatusInternalServerError},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			f := newFX(t, 30)
+			h := f.mustHold("u1", "A1", "A2")
+			f.svc.Hooks.BeforeCommit = func(context.Context) error { return &reserve.Error{Status: tc.status, Code: tc.code} }
+			_, err := f.svc.Reserve(context.Background(), f.req(h, newBooking()))
+			f.wantCode(err, tc.status, tc.code)
+			for s, st := range f.states("A1", "A2") {
+				if st != "FREE" {
+					t.Fatalf("seat %s not released after %s: %s", s, tc.code, st)
+				}
+			}
+			if f.rdb.Exists(context.Background(), f.recKey(h), "uhold:{"+f.show+"}:u1").Val() != 0 {
+				t.Fatal("hold records left behind")
+			}
+		})
+	}
+}
+
+// The original expiry passed during the attempt: the hold is removed, not revived.
+func TestTransientFailureAfterHoldExpiryRemovesHold(t *testing.T) {
+	f := newFX(t, 30)
+	ctx := context.Background()
+	h := f.mustHold("u1", "A1")
+	for _, k := range []string{f.seatKey("A1"), f.recKey(h), "uhold:{" + f.show + "}:u1"} {
+		if err := f.rdb.PExpire(ctx, k, 500*time.Millisecond).Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fd := &recFeed{}
+	svc := f.svcWithFeed(fd)
+	svc.Hooks.BeforeCommit = func(context.Context) error {
+		time.Sleep(700 * time.Millisecond)
+		return &reserve.Error{Status: http.StatusServiceUnavailable, Code: "DB_UNAVAILABLE"}
+	}
+	_, err := svc.Reserve(ctx, f.req(h, newBooking()))
+	f.wantCode(err, http.StatusServiceUnavailable, "DB_UNAVAILABLE")
+	if f.rdb.Exists(ctx, f.seatKey("A1"), f.recKey(h), "uhold:{"+f.show+"}:u1").Val() != 0 {
+		t.Fatal("expired hold still has keys")
+	}
+	if fd.resyncs.Load() != 1 {
+		t.Fatalf("feed resyncs = %d, want 1", fd.resyncs.Load())
+	}
+}
+
+// A committed booking whose hold record is HELD again: the replay writes owner
+// markers and drops the leftover records, so the user's next hold is not blocked.
+func TestReplayOverAHeldRecordRepairsAndDropsIt(t *testing.T) {
+	f := newFX(t, 30)
+	ctx := context.Background()
+	h := f.mustHold("u1", "A1", "A2")
+	bk := newBooking()
+	if _, err := f.svc.Reserve(ctx, f.req(h, bk)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.rdb.HSet(ctx, f.recKey(h), "state", "HELD").Err(); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := f.svc.Reserve(ctx, f.req(h, bk)); err != nil || !res.Replayed {
+		t.Fatalf("replay: %+v %v", res, err)
+	}
+	for _, s := range h.seats {
+		v := f.rdb.Get(ctx, f.seatKey(s)).Val()
+		if !strings.Contains(v, redisgate.OwnerMarkPrefix+bk) {
+			t.Fatalf("seat %s = %q, want the owner marker", s, v)
+		}
+		if ttl := f.rdb.PTTL(ctx, f.seatKey(s)).Val(); ttl < 9*time.Minute || ttl > 10*time.Minute+3*time.Second {
+			t.Fatalf("seat %s ttl %v, want the reservation deadline", s, ttl)
+		}
+	}
+	if f.rdb.Exists(ctx, f.recKey(h), "uhold:{"+f.show+"}:u1").Val() != 0 {
+		t.Fatal("holdrec/uhold left behind")
+	}
+	f.mustHold("u1", "A5")
 }
