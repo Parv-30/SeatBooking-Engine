@@ -1,5 +1,5 @@
-// Package redisgate is the Redis side of seat holds: six atomic Lua scripts
-// behind a typed wrapper.
+// Package redisgate is the Redis side of seat holds: atomic Lua scripts behind
+// a typed wrapper.
 //
 // Operational caveats (by design, see the Seat Ownership RFC section 4):
 //   - Seat keys written under an old generation block those seats until their TTL
@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -37,9 +38,13 @@ type Result struct {
 	FailedSeats []string `json:"seats,omitempty"`
 	Counter     int64    `json:"counter,omitempty"`
 	// HoldSeats is the hold's seat list as read from its record by Renew,
-	// Release, ToReserving, ToReserved and AbortReserving (Go side only; the
+	// Release, ToReserving, ToReserved, AbortReserving and RestoreHeld (Go side only; the
 	// script re-checks it atomically). The live seat feed uses it.
 	HoldSeats []string `json:"-"`
+	// Attempt is the random id ToReserving stored in the hold record, set even
+	// when ToReserving returns an error (the script may have run). RestoreHeld
+	// needs it.
+	Attempt string `json:"-"`
 }
 
 // HoldParams are the inputs of Hold.
@@ -57,8 +62,8 @@ type HoldParams struct {
 
 // Gate runs the hold scripts against one Redis.
 type Gate struct {
-	rdb                                                                                                  *redis.Client
-	hold, renew, release, toReserving, toReserved, abortReserv, invalidateHold, clearMarker, markOwnedIf *redis.Script
+	rdb                                                                                                               *redis.Client
+	hold, renew, release, toReserving, toReserved, abortReserv, restoreHeld, invalidateHold, clearMarker, markOwnedIf *redis.Script
 }
 
 // New loads and registers the embedded scripts.
@@ -71,7 +76,7 @@ func New(rdb *redis.Client) *Gate {
 		return redis.NewScript(string(b))
 	}
 	return &Gate{rdb: rdb, hold: load("hold"), renew: load("renew"), release: load("release"),
-		toReserving: load("to_reserving"), toReserved: load("to_reserved"), abortReserv: load("abort_reserving"), invalidateHold: load("invalidate_hold"), clearMarker: load("clear_marker"), markOwnedIf: load("mark_owned_if")}
+		toReserving: load("to_reserving"), toReserved: load("to_reserved"), abortReserv: load("abort_reserving"), restoreHeld: load("restore_held"), invalidateHold: load("invalidate_hold"), clearMarker: load("clear_marker"), markOwnedIf: load("mark_owned_if")}
 }
 
 func genKey() string                { return "sf:gen" }
@@ -197,7 +202,8 @@ func (g *Gate) ActiveHold(ctx context.Context, showID, userID string) (HoldInfo,
 
 // holdScript runs one of the follow-up scripts. The seat list is read from the
 // hold record only to declare the keys; the script re-checks it atomically.
-func (g *Gate) holdScript(ctx context.Context, sc *redis.Script, showID, userID, holdID string, gen int64, ms int64) (Result, error) {
+// extra arguments go before the seat ids (ARGV[6..]).
+func (g *Gate) holdScript(ctx context.Context, sc *redis.Script, showID, userID, holdID string, gen int64, ms int64, extra ...any) (Result, error) {
 	if err := checkHoldIDs(showID, userID, holdID); err != nil {
 		return Result{}, err
 	}
@@ -211,8 +217,9 @@ func (g *Gate) holdScript(ctx context.Context, sc *redis.Script, showID, userID,
 	seats := strings.Split(seatsCSV, ",")
 	keys := make([]string, 0, 3+len(seats))
 	keys = append(keys, genKey(), uholdKey(showID, userID), holdrecKey(showID, holdID))
-	args := make([]any, 0, 5+len(seats))
+	args := make([]any, 0, 5+len(extra)+len(seats))
 	args = append(args, gen, userID, holdID, ms, time.Now().UnixMilli())
+	args = append(args, extra...)
 	for _, s := range seats {
 		keys = append(keys, seatKey(showID, s))
 		args = append(args, s)
@@ -235,12 +242,16 @@ func (g *Gate) Release(ctx context.Context, showID, userID, holdID string, gen i
 	return g.holdScript(ctx, g.release, showID, userID, holdID, gen, 0)
 }
 
-// ToReserving moves HELD -> RESERVING and resets every key TTL to ttl.
+// ToReserving moves HELD -> RESERVING and resets every key TTL to ttl. The hold's
+// original expiry and a new attempt id are kept so RestoreHeld can undo it.
 func (g *Gate) ToReserving(ctx context.Context, showID, userID, holdID string, gen int64, ttl time.Duration) (Result, error) {
 	if ttl <= 0 {
 		return badArgs, nil
 	}
-	return g.holdScript(ctx, g.toReserving, showID, userID, holdID, gen, ttl.Milliseconds())
+	attempt := uuid.NewString()
+	r, err := g.holdScript(ctx, g.toReserving, showID, userID, holdID, gen, ttl.Milliseconds(), attempt)
+	r.Attempt = attempt
+	return r, err
 }
 
 // ToReserved moves RESERVING -> RESERVED, expiring every key at until.
@@ -254,6 +265,13 @@ func (g *Gate) ToReserved(ctx context.Context, showID, userID, holdID string, ge
 // AbortReserving cleans up a hold stuck in RESERVING (Postgres reserve failed).
 func (g *Gate) AbortReserving(ctx context.Context, showID, userID, holdID string, gen int64) (Result, error) {
 	return g.holdScript(ctx, g.abortReserv, showID, userID, holdID, gen, 0)
+}
+
+// RestoreHeld moves RESERVING -> HELD with the original expiry (never later),
+// only for the attempt that did ToReserving. A hold whose original expiry has
+// passed is removed instead (EXPIRED).
+func (g *Gate) RestoreHeld(ctx context.Context, showID, userID, holdID string, gen int64, attempt string) (Result, error) {
+	return g.holdScript(ctx, g.restoreHeld, showID, userID, holdID, gen, 0, attempt)
 }
 
 // LoadLayout replaces the show's seat-id set.

@@ -13,8 +13,10 @@
 //     last statement (it takes the per-show aggregate_seq row lock, so that lock
 //     is held only for the commit round trip).
 //  3. After commit: gate.ToReserved (RESERVED, TTL = reserved_until). Before
-//     commit any failure calls gate.AbortReserving (best effort; the RESERVING
-//     TTL is the backstop). After commit nothing is undone: Postgres is the
+//     commit a definitive failure calls gate.AbortReserving; a transient one (a
+//     503, or a transport error from ToReserving) calls gate.RestoreHeld, so the
+//     hold is HELD again with its original expiry (RFC 0001 amendment 1). Both
+//     are best effort; the RESERVING TTL is the backstop. After commit nothing is undone: Postgres is the
 //     authority, Redis is repaired (ToReserved, else owner markers) and a retry
 //     of the same bookingId returns the stored rows (idempotent).
 //
@@ -30,7 +32,8 @@
 //
 // Fault injection: Hooks are nil in production. AfterToReserving and
 // AfterCommit simulate a process crash (Reserve returns immediately with no
-// cleanup); BeforeCommit simulates a failure (rollback and AbortReserving).
+// cleanup); BeforeCommit simulates a failure (rollback, then RestoreHeld for a
+// 503 *Error and AbortReserving for anything else).
 package reserve
 
 import (
@@ -67,6 +70,7 @@ type Gate interface {
 	ToReserving(ctx context.Context, showID, userID, holdID string, gen int64, ttl time.Duration) (redisgate.Result, error)
 	ToReserved(ctx context.Context, showID, userID, holdID string, gen int64, until time.Time) (redisgate.Result, error)
 	AbortReserving(ctx context.Context, showID, userID, holdID string, gen int64) (redisgate.Result, error)
+	RestoreHeld(ctx context.Context, showID, userID, holdID string, gen int64, attempt string) (redisgate.Result, error)
 	MarkOwned(ctx context.Context, showID string, marks []redisgate.OwnerMark) error
 	// Used by confirm / release / sweeper (confirm.go, release.go, sweeper.go).
 	MarkOwnedIf(ctx context.Context, showID, holdID string, marks []redisgate.OwnerMark) (int, error)
@@ -307,6 +311,7 @@ func (s *Service) Reserve(ctx context.Context, req Request) (Result, error) {
 	r1, err := s.d.Gate.ToReserving(opCtx, req.ShowID, req.UserID, req.HoldID, gen, s.cfg.ReservingTTL)
 	cancel()
 	if err != nil {
+		s.restore(ctx, req, gen, r1.Attempt) // the script may have run
 		return Result{}, s.redisErr(ctx, err)
 	}
 	if !r1.OK {
@@ -324,7 +329,11 @@ func (s *Service) Reserve(ctx context.Context, req Request) (Result, error) {
 	// Stage 2: the Postgres transaction.
 	res, unknownCommit, err := s.runTx(ctx, req, info.SeatIDs, gen, ttl)
 	if err != nil {
-		if !unknownCommit {
+		switch {
+		case unknownCommit:
+		case transient(err):
+			s.restore(ctx, req, gen, r1.Attempt) // the seats stay held: nothing to resync
+		default:
 			s.abort(ctx, req, gen)
 			// The aborted hold's seats are free in Redis again, except any that
 			// Postgres says another booking owns: let clients re-read.
@@ -379,6 +388,26 @@ func (s *Service) abort(ctx context.Context, req Request, gen int64) {
 	defer cancel()
 	if _, err := s.d.Gate.AbortReserving(c, req.ShowID, req.UserID, req.HoldID, gen); err != nil {
 		logx.FromContext(ctx).Warn("abort reserving failed (TTL is the backstop)", "bookingId", req.BookingID, "error", err.Error())
+	}
+}
+
+// transient reports a failure the caller may retry with the same hold.
+func transient(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Status == http.StatusServiceUnavailable
+}
+
+// restore puts the hold this attempt moved to RESERVING back to HELD (best effort).
+func (s *Service) restore(ctx context.Context, req Request, gen int64, attempt string) {
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.OpTimeout)
+	defer cancel()
+	r, err := s.d.Gate.RestoreHeld(c, req.ShowID, req.UserID, req.HoldID, gen, attempt)
+	if err != nil {
+		logx.FromContext(ctx).Warn("restoring the hold failed (TTL is the backstop)", "bookingId", req.BookingID, "error", err.Error())
+		return
+	}
+	if r.Err == "EXPIRED" {
+		s.d.Feed.Resync(req.ShowID) // the hold ran out during the attempt: its seats are free
 	}
 }
 
@@ -652,8 +681,19 @@ func (s *Service) finishRedis(ctx context.Context, req Request, res Result, gen 
 	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.OpTimeout)
 	defer cancel()
 	r, err := s.d.Gate.ToReserved(c, req.ShowID, req.UserID, req.HoldID, req.Fencing.Generation, res.ReservedUntil)
-	if err == nil && (r.OK || r.Err == "BAD_STATE") {
-		return // BAD_STATE: already RESERVED
+	if err == nil && r.OK {
+		return
+	}
+	// BAD_STATE means "already RESERVED" or "HELD again" (a restored hold): check.
+	heldAgain := false
+	if err == nil && r.Err == "BAD_STATE" {
+		info, found, aerr := s.d.Gate.ActiveHold(c, req.ShowID, req.UserID)
+		if aerr == nil && found && info.HoldID == req.HoldID {
+			if info.State == "RESERVED" {
+				return
+			}
+			heldAgain = info.State == "HELD"
+		}
 	}
 	marks := make([]redisgate.OwnerMark, len(res.Seats))
 	for i, st := range res.Seats {
@@ -664,6 +704,13 @@ func (s *Service) finishRedis(ctx context.Context, req Request, res Result, gen 
 	if _, merr := s.d.Gate.MarkOwnedIf(c, req.ShowID, req.HoldID, marks); merr != nil {
 		log.Warn("redis repair after reserve failed; the retry or the recovery worker will fix it", "bookingId", req.BookingID, "error", merr.Error())
 		return
+	}
+	if heldAgain {
+		// The markers replaced the seat keys; drop holdrec and uhold so they do not
+		// block the user's next hold. Release leaves the markers alone.
+		if derr := s.dropStaleHold(c, holdRef{showID: req.ShowID, holdID: req.HoldID, userID: req.UserID}); derr != nil {
+			log.Warn("could not drop the committed booking's hold; it expires by itself", "bookingId", req.BookingID, "error", derr.Error())
+		}
 	}
 	log.Info("redis repaired from postgres after reserve", "bookingId", req.BookingID, "toReservedErr", fmt.Sprint(err), "toReserved", r.Err)
 }

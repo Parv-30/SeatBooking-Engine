@@ -953,3 +953,157 @@ func TestActiveHoldIsReadOnlyAndOwnerScoped(t *testing.T) {
 		t.Fatalf("err=%v", err)
 	}
 }
+
+// keyTTLs reads the TTL of every key of hold h1 of u1 on A1,A2.
+func (e env) keyTTLs() map[string]time.Duration {
+	out := map[string]time.Duration{}
+	for _, k := range []string{e.k("hold:{%s}:A1", e.show), e.k("hold:{%s}:A2", e.show), e.k("holdrec:{%s}:h1", e.show), e.k("uhold:{%s}:u1", e.show)} {
+		out[k] = e.rdb.PTTL(context.Background(), k).Val()
+	}
+	return out
+}
+
+func (e env) mustReserving(t *testing.T) string {
+	t.Helper()
+	r, err := e.g.ToReserving(context.Background(), e.show, "u1", "h1", gen, 30*time.Second)
+	if err != nil || !r.OK || r.Attempt == "" {
+		t.Fatalf("toReserving: %+v %v", r, err)
+	}
+	return r.Attempt
+}
+
+func TestRestoreHeldPutsTheOriginalHoldBack(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	e.mustHold(t, "u1", "h1", "A1", "A2")
+	if r, err := e.g.Renew(ctx, e.show, "u1", "h1", gen, 4*time.Minute); err != nil || !r.OK {
+		t.Fatalf("renew: %+v %v", r, err)
+	}
+	rec := e.k("holdrec:{%s}:h1", e.show)
+	expiresAt := e.rdb.HGet(ctx, rec, "expiresAt").Val()
+	before := e.keyTTLs()
+	attempt := e.mustReserving(t)
+
+	r, err := e.g.RestoreHeld(ctx, e.show, "u1", "h1", gen, attempt)
+	if err != nil || !r.OK {
+		t.Fatalf("restore: %+v %v", r, err)
+	}
+	got := e.rdb.HGetAll(ctx, rec).Val()
+	if got["state"] != "HELD" || got["expiresAt"] != expiresAt || got["renewals"] != "1" {
+		t.Fatalf("record %v, want HELD expiresAt=%s renewals=1", got, expiresAt)
+	}
+	for _, f := range []string{"attempt", "heldUntilMs", "heldExpiresAt"} {
+		if _, ok := got[f]; ok {
+			t.Fatalf("temporary field %s left in %v", f, got)
+		}
+	}
+	for k, ttl := range e.keyTTLs() {
+		if ttl > before[k] || before[k]-ttl > 2*time.Second {
+			t.Fatalf("%s ttl %v, was %v before ToReserving", k, ttl, before[k])
+		}
+	}
+	e.mustReserving(t) // the hold is usable again
+}
+
+func TestRestoreHeldRefusals(t *testing.T) {
+	ctx := context.Background()
+	restore := func(t *testing.T, e env, user string, g int64, attempt string) redisgate.Result {
+		t.Helper()
+		r, err := e.g.RestoreHeld(ctx, e.show, user, "h1", g, attempt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	for _, tc := range []struct {
+		name      string
+		prepare   func(t *testing.T, e env) string // returns the attempt to restore with
+		user      string
+		gen       int64
+		want      string
+		wantState string
+	}{
+		{"wrong attempt", func(t *testing.T, e env) string { e.mustReserving(t); return "someone-else" }, "u1", gen, "NOT_ATTEMPT", "RESERVING"},
+		{"empty attempt", func(t *testing.T, e env) string { e.mustReserving(t); return "" }, "u1", gen, "NOT_ATTEMPT", "RESERVING"},
+		{"HELD", func(*testing.T, env) string { return "x" }, "u1", gen, "BAD_STATE", "HELD"},
+		{"RESERVED", func(t *testing.T, e env) string {
+			a := e.mustReserving(t)
+			if r, err := e.g.ToReserved(ctx, e.show, "u1", "h1", gen, time.Now().Add(10*time.Minute)); err != nil || !r.OK {
+				t.Fatalf("%+v %v", r, err)
+			}
+			return a
+		}, "u1", gen, "BAD_STATE", "RESERVED"},
+		{"stale generation", func(t *testing.T, e env) string { return e.mustReserving(t) }, "u1", gen - 1, "STALE_GENERATION", "RESERVING"},
+		{"generation moved on", func(t *testing.T, e env) string {
+			a := e.mustReserving(t)
+			if err := e.g.SetGeneration(ctx, gen+1); err != nil {
+				t.Fatal(err)
+			}
+			return a
+		}, "u1", gen, "STALE_GENERATION", "RESERVING"},
+		{"not owner", func(t *testing.T, e env) string { return e.mustReserving(t) }, "u2", gen, "NOT_OWNER", "RESERVING"},
+		{"lost seat key", func(t *testing.T, e env) string {
+			a := e.mustReserving(t)
+			e.rdb.Del(ctx, e.k("hold:{%s}:A2", e.show))
+			return a
+		}, "u1", gen, "HOLD_LOST", "RESERVING"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := setup(t)
+			e.mustHold(t, "u1", "h1", "A1", "A2")
+			attempt := tc.prepare(t, e)
+			rec := e.k("holdrec:{%s}:h1", e.show)
+			fields := e.rdb.HGetAll(ctx, rec).Val()
+			before := e.keyTTLs()
+			if r := restore(t, e, tc.user, tc.gen, attempt); r.OK || r.Err != tc.want {
+				t.Fatalf("got %+v want %s", r, tc.want)
+			}
+			after := e.rdb.HGetAll(ctx, rec).Val()
+			if after["state"] != tc.wantState || !reflect.DeepEqual(after, fields) {
+				t.Fatalf("record changed: %v -> %v", fields, after)
+			}
+			for k, ttl := range e.keyTTLs() {
+				if ttl > before[k] || before[k]-ttl > 2*time.Second {
+					t.Fatalf("%s ttl changed %v -> %v", k, before[k], ttl)
+				}
+			}
+		})
+	}
+	t.Run("unknown hold", func(t *testing.T) {
+		e := setup(t)
+		if r := restore(t, e, "u1", gen, "x"); r.OK || r.Err != "HOLD_NOT_FOUND" {
+			t.Fatalf("got %+v", r)
+		}
+	})
+	t.Run("seat list mismatch (script level)", func(t *testing.T) {
+		e := setup(t)
+		e.mustHold(t, "u1", "h1", "A1", "A2")
+		attempt := e.mustReserving(t)
+		// runScript passes its first "seat" as ARGV[6], which is the attempt id.
+		if r := runScript(t, e, "restore_held.lua", "u1", "h1", gen, 0, attempt, "A1"); r.OK || r.Err != "HOLD_MISMATCH" {
+			t.Fatalf("got %+v", r)
+		}
+	})
+}
+
+// A hold whose original expiry passed while it was RESERVING is removed, never revived.
+func TestRestoreHeldRemovesAnExpiredHold(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	p := e.params("u1", "h1", "A1", "A2")
+	p.TTL = 200 * time.Millisecond
+	if r, err := e.g.Hold(ctx, p); err != nil || !r.OK {
+		t.Fatalf("hold: %+v %v", r, err)
+	}
+	attempt := e.mustReserving(t)
+	time.Sleep(300 * time.Millisecond)
+	r, err := e.g.RestoreHeld(ctx, e.show, "u1", "h1", gen, attempt)
+	if err != nil || r.OK || r.Err != "EXPIRED" {
+		t.Fatalf("got %+v %v", r, err)
+	}
+	for k := range e.keyTTLs() {
+		if e.rdb.Exists(ctx, k).Val() != 0 {
+			t.Fatalf("%s still exists", k)
+		}
+	}
+}

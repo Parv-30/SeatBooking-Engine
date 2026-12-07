@@ -1,6 +1,6 @@
 # RFC 0001: Seat Ownership and Concurrency
 
-- Status: Accepted 2026-12-06 (decisions in section 13 approved by the owner; gate for sub-project 2, Seat Service + Waiting Room). Amendment 1 (2026-12-07) in section 5 is approved and not yet implemented.
+- Status: Accepted 2026-12-06 (decisions in section 13 approved by the owner; gate for sub-project 2, Seat Service + Waiting Room). Amendment 1 (2026-12-07) in section 5 is approved and implemented.
 - Date: 2026-12-06
 - Authority: design spec rev 3 (`docs/superpowers/specs/2026-12-06-booking-engine-design.md`, sections 4.1-4.5, 6). If this RFC and the spec disagree, the spec wins and this RFC is wrong.
 - Scope: Seat Service ownership model, Redis hold script, generation fencing, `ReserveSeats` / `ConfirmSeats` / release, expiry, recovery, show-change handling, live feed. Out of scope: booking and payment sagas (RFC 0002), waiting-room internals beyond the token contract.
@@ -89,7 +89,7 @@ Idempotency: `ReserveSeats` is keyed by `bookingId`. A retry for the same bookin
 
 Why this order: the Postgres rows exist **before** payment starts, so a customer never pays for a seat that someone else's insert can still win.
 
-> **Amendment 1 (2026-12-07, owner decision D7 of RFC 0002; approved, not yet implemented; implemented by task A3 of the sub-project 3 plan).** A transient failure before the Postgres commit must not destroy the customer's hold. This replaces "On Postgres failure, `abort_reserving.lua` releases the keys" in step 3.
+> **Amendment 1 (2026-12-07, owner decision D7 of RFC 0002; approved and implemented by task A3 of the sub-project 3 plan).** A transient failure before the Postgres commit must not destroy the customer's hold. This replaces "On Postgres failure, `abort_reserving.lua` releases the keys" in step 3.
 >
 > | Outcome of an attempt | Hold afterwards |
 > |---|---|
@@ -172,6 +172,7 @@ Status codes: `409 SEAT_ALREADY_HELD` (expected contention, carries failing seat
 | Two replicas detect mismatch together | Advisory lock; one bumps, the other adopts. |
 | Seat crashes after step 1, before Postgres | `RESERVING` TTL frees keys; user retries hold. |
 | Seat crashes after Postgres commit, before step 3 | Rows exist; recovery marks Redis `RESERVED` from Postgres; retry of `ReserveSeats` is idempotent. |
+| Transient failure of `ReserveSeats` before commit (amendment 1) | The attempt that moved the hold restores it to `HELD` with its original expiry; a retry with the same `bookingId` can succeed. If the restore fails, the `RESERVING` TTL frees the keys. |
 | Postgres down | `ReserveSeats`/`ConfirmSeats` fail; holds still work until TTL but nobody can pay; users see expiry. |
 | Duplicate `ConfirmSeats` | No-op success. |
 | Delayed release after rebook | `ownership_version` mismatch -> zero rows, no effect. |
