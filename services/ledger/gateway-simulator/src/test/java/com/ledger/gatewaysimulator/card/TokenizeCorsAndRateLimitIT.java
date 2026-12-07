@@ -12,6 +12,13 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -160,6 +167,58 @@ class TokenizeCorsAndRateLimitIT extends CardTestSupport {
         assertThatThrownBy(() -> tokens.consume(token, "p3:authorize:1")).isInstanceOf(InvalidTokenException.class);
         assertThatThrownBy(() -> tokens.consume("tok_unknown", "p3:authorize:1"))
                 .isInstanceOf(InvalidTokenException.class);
+    }
+
+    /** Different keys at the same moment: the database lets exactly one of them have the token. */
+    @Test
+    void concurrentConsumersOfOneTokenHaveExactlyOneWinner() throws Exception {
+        int threads = 16;
+        try (ExecutorService pool = Executors.newFixedThreadPool(threads)) {
+            for (int round = 0; round < 20; round++) {
+                limiter.reset();
+                String token = newToken("4111111111111111");
+                CountDownLatch start = new CountDownLatch(1);
+                List<Future<Boolean>> attempts = new ArrayList<>();
+                for (int i = 0; i < threads; i++) {
+                    String key = "p" + round + "-" + i + ":authorize:1";
+                    attempts.add(pool.submit(() -> {
+                        start.await();
+                        try {
+                            tokens.consume(token, key);
+                            return true;
+                        } catch (InvalidTokenException e) {
+                            return false;
+                        }
+                    }));
+                }
+                start.countDown();
+                int winners = 0;
+                for (Future<Boolean> attempt : attempts) {
+                    winners += attempt.get(30, TimeUnit.SECONDS) ? 1 : 0;
+                }
+                assertThat(winners).as("round %d", round).isEqualTo(1);
+            }
+        }
+    }
+
+    /** A null key would be stored as "not consumed" and let the token be used again. */
+    @Test
+    void aMissingOperationKeyIsRefusedAndDoesNotUseTheToken() {
+        String token = newToken("4111111111111111");
+
+        for (String key : new String[]{null, "", "  "}) {
+            assertThatThrownBy(() -> tokens.consume(token, key)).isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThat(tokens.consume(token, "p4:authorize:1").token()).isEqualTo(token);
+    }
+
+    @Test
+    void requestsWithAWrongKeyUseUpTheRateLimit() {
+        for (int i = 0; i < 10; i++) {
+            assertThat(send(port, "POST", "/v1/card-tokens", VALID, "Content-Type", "application/json",
+                    "Authorization", "Bearer pk_test_wrong").statusCode()).isEqualTo(401);
+        }
+        assertThat(tokenize(port, VALID).statusCode()).isEqualTo(429);
     }
 
     private String newToken(String number) {

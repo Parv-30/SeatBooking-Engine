@@ -55,6 +55,10 @@ public class TokenService {
      * key gets the row again, also after expiry, so that a replay is never turned into a refusal.
      */
     public CardToken consume(String token, String operationKey) {
+        // A null would be stored as "not consumed" and leave the token usable again.
+        if (operationKey == null || operationKey.isBlank()) {
+            throw new IllegalArgumentException("operationKey is required");
+        }
         List<CardToken> rows = jdbc.query("UPDATE sim_card_token SET consumed_by_key = ? WHERE token = ? "
                         + "AND (consumed_by_key = ? OR (consumed_by_key IS NULL AND expires_at > now())) "
                         + "RETURNING " + COLUMNS,

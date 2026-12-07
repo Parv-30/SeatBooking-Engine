@@ -10,6 +10,10 @@ test card numbers only, never a real card.
 | public | `SIM_PUBLIC_PORT` (8085, `-1` = none) | `POST /v1/card-tokens` and its preflight; everything else is 404 |
 | internal | `server.port` (8084) | everything; `/v1/**` also needs `X-Sim-Service-Key` |
 
+On the public port the path must be written exactly as `/v1/card-tokens` (no dot segments, `;`
+parameters or percent-encoding). The one request Tomcat answers without asking the application is
+`OPTIONS *` (200 with an `Allow` header).
+
 Only the public port is meant to be reachable by browsers. The browser sends the card there
 directly, so no SeatFlow service sees a card number.
 
