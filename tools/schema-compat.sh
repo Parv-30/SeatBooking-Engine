@@ -21,4 +21,4 @@ trap 'rm -rf .tmp/schema-base' EXIT
 rm -rf .tmp/schema-base
 mkdir -p .tmp/schema-base
 git archive "$BASE_REF" "$SCHEMA_PATH" | tar -x -C .tmp/schema-base
-(cd libs/events && go run ./cmd/schemacheck -base "../../.tmp/schema-base/${SCHEMA_PATH}" -new schema)
+(cd libs/events && go run ./cmd/schemacheck -base "../../.tmp/schema-base/${SCHEMA_PATH}" -new schema -fixtures fixtures/payloads/valid)
