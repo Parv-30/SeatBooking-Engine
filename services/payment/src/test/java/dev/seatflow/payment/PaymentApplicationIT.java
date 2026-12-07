@@ -77,7 +77,9 @@ class PaymentApplicationIT {
     void migrationsApplyAsOwnerAndASecondStartChangesNothing() throws SQLException {
         start().close();
         List<String> history = history();
-        assertThat(history).hasSize(1).first().asString().startsWith("1|messaging|true|");
+        assertThat(history).hasSize(2);
+        assertThat(history.get(0)).startsWith("1|messaging|true|");
+        assertThat(history.get(1)).startsWith("2|protect schema history|true|");
         assertThat(asAdmin("SELECT tablename || ':' || tableowner FROM pg_tables WHERE schemaname = '"
                 + SERVICE + "' ORDER BY tablename"))
                 .containsExactly(
@@ -101,6 +103,20 @@ class PaymentApplicationIT {
                     .hasStackTraceContaining("permission denied");
             assertThatThrownBy(() -> jdbc.execute("SELECT * FROM " + OTHER_SERVICE + ".outbox"))
                     .hasStackTraceContaining("permission denied");
+        }
+    }
+
+    @Test
+    void theAppRoleCannotWriteTheMigrationHistory() {
+        try (ConfigurableApplicationContext app = start()) {
+            JdbcTemplate jdbc = app.getBean(JdbcTemplate.class);
+            for (String write : List.of(
+                    "INSERT INTO flyway_schema_history (installed_rank, description, type, script, installed_by, "
+                            + "execution_time, success) VALUES (99, 'x', 'SQL', 'x', 'x', 0, true)",
+                    "UPDATE flyway_schema_history SET success = false",
+                    "DELETE FROM flyway_schema_history")) {
+                assertThatThrownBy(() -> jdbc.execute(write)).hasStackTraceContaining("permission denied");
+            }
         }
     }
 
