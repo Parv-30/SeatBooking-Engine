@@ -112,9 +112,9 @@ class PublicConnectorExposesOnlyTokenizeIT extends CardTestSupport {
             assertThat(send(internal, "POST", path, null, "X-Sim-Service-Key", "wrong").statusCode())
                     .as(path).isEqualTo(401);
         }
-        // Past the guard: no charge routes exist yet.
+        // Past the guard: the charge route refuses a request without a body itself.
         assertThat(send(internal, "POST", "/v1/charges", null, "X-Sim-Service-Key", SERVICE_KEY).statusCode())
-                .isEqualTo(404);
+                .isEqualTo(400);
 
         assertThat(send(internal, "GET", "/actuator/health", null).statusCode()).isEqualTo(200);
         assertThat(send(internal, "POST", "/simulator/deposits", "{}", "Content-Type", "application/json")

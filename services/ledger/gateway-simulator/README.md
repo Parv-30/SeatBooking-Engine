@@ -40,10 +40,39 @@ use and lasts 15 minutes. Errors are `{"code","message"}`:
 An origin that is not listed in `SIM_CORS_ALLOWED_ORIGINS` is answered 403. Behind Docker every
 host client has the same address and so shares one rate-limit bucket.
 
+## Charges (internal port)
+
+All calls need `X-Sim-Service-Key`. Every mutating call needs
+`Idempotency-Key: {objectId}:{operation}:{attemptNo}` (`objectId`: letters, digits, `-`, `_`).
+
+| Call | Operation in the key | Success (200) | Refusals |
+|---|---|---|---|
+| `POST /v1/charges` `{token, amountMinor, currency, captureBy}` | `authorize` | `{chargeId, status:"AUTHORIZED"}` | 422 `INVALID_TOKEN` |
+| `POST /v1/charges/{id}/capture` | `capture` | `{chargeId, status:"CAPTURED"}` | 409 `CAPTURE_DEADLINE_PASSED`, `NOT_AUTHORIZED` |
+| `POST /v1/charges/{id}/void` | `void` | `{chargeId, status:"VOIDED"}` | 409 `NOT_VOIDABLE` |
+| `POST /v1/charges/{id}/refunds` `{amountMinor}` | `refund`, `void-refund` | `{chargeId, refundedMinor}` (total so far) | 409 `REFUND_EXCEEDS_CHARGE`, `NOT_CAPTURED` |
+| `GET /v1/operations/by-key/{key}` | any | `{key, status, httpStatus, response}` | 404 `NOT_FOUND` |
+| `POST /v1/operations/by-key/{key}/resolve` | any | same shape | |
+
+`status` is `SUCCEEDED`, `REFUSED` or `TOMBSTONED`.
+
+- A repeated key gets its first answer again, before any token, deadline or state check.
+- `{objectId}:{operation}` succeeds at most once: a later attempt number after a success gets that
+  success again. A refused attempt may be followed by the next number.
+- The same key (or operation) with another charge or amount is 409 `IDEMPOTENCY_CONFLICT`.
+- `capture`, `void` and `void-refund` keys must carry the object id the charge was authorized under
+  (422 `KEY_MISMATCH`). A `refund` key carries the refund's own id.
+- `resolve` of an operation that never succeeded and has no row for this key tombstones
+  `{objectId}:{operation}`: every attempt of it is then 409 `KEY_TOMBSTONED`.
+- A timeout or 5xx says nothing about the outcome. A 404 from the `GET` is not final either (the
+  request may still be on its way); only `resolve` is.
+- Requests refused as malformed (400, 404, 422 `KEY_MISMATCH` or `INVALID_REQUEST`, 409
+  `IDEMPOTENCY_CONFLICT`) are not recorded under the key.
+
 ## Test cards
 
-Any future expiry and any 3 or 4 digit CVC. The scenarios take effect once charges are built
-(Part B Tasks 4 and 5); tokenization already records them.
+Any future expiry and any 3 or 4 digit CVC. The scenarios are not applied yet (Part B Task 5);
+tokens and charges already record them, so every charge currently succeeds.
 
 | Number | Behaviour |
 |---|---|
