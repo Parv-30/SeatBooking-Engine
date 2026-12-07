@@ -9,7 +9,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.resttestclient.TestRestTemplate;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -114,7 +114,7 @@ class TransactionControllerIntegrationTest {
     void aClientCannotWithdrawMoreThanItsOwnBalanceToTheExternalRail() {
         var response = post(body(alice, "external-clearing-USD", 1_000_000L, "USD"), "c1-overdraw-" + alice, null);
 
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT);
         assertThat(balanceOf(alice)).isEqualTo(10_000L);
     }
 
@@ -214,7 +214,7 @@ class TransactionControllerIntegrationTest {
     void aCurrencyThatDoesNotMatchTheAccountsIsRejectedWith422() {
         var response = post(body(alice, bob, 100L, "GBP"), "ccy-" + alice, null);
 
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT);
         assertThat(balanceOf(alice)).isEqualTo(10_000L);
     }
 

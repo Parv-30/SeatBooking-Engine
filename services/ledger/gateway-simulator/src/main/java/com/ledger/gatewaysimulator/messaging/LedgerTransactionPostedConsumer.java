@@ -1,7 +1,8 @@
 package com.ledger.gatewaysimulator.messaging;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import com.ledger.gatewaysimulator.domain.ExternalWithdrawal;
 import com.ledger.gatewaysimulator.domain.SupportedCurrencies;
 import com.ledger.gatewaysimulator.service.WithdrawalSubmissionService;
@@ -81,12 +82,12 @@ public class LedgerTransactionPostedConsumer {
             if (payload == null || !payload.isObject()) {
                 throw new MalformedEventException("payload is not a JSON object");
             }
-        } catch (IOException | MalformedEventException e) {
+        } catch (JacksonException | MalformedEventException e) {
             rejectMalformed(channel, deliveryTag, outboxEventIdHeader, e.getMessage());
             return;
         }
 
-        String transactionType = payload.path("transactionType").asText("TRANSFER");
+        String transactionType = payload.path("transactionType").asString("TRANSFER");
         if (!WITHDRAWAL_EXTERNAL_TYPE.equals(transactionType)) {
             // Every ledger.transaction.posted event flows through this queue; non-withdrawals are
             // acked and ignored.
@@ -136,7 +137,7 @@ public class LedgerTransactionPostedConsumer {
     private static WithdrawalEvent parseWithdrawal(Object outboxEventIdHeader, JsonNode payload)
             throws MalformedEventException {
         UUID eventId = parseUuid(outboxEventIdHeader.toString(), "outboxEventId header");
-        UUID transactionId = parseUuid(payload.path("transactionId").asText(null), "transactionId");
+        UUID transactionId = parseUuid(payload.path("transactionId").asString(null), "transactionId");
         String debitAccountRef = requireText(payload, "debitAccountRef");
         String creditAccountRef = requireText(payload, "creditAccountRef");
 
@@ -154,10 +155,10 @@ public class LedgerTransactionPostedConsumer {
 
     private static String requireText(JsonNode payload, String field) throws MalformedEventException {
         JsonNode node = payload.path(field);
-        if (!node.isTextual() || node.asText().isBlank()) {
+        if (!node.isString() || node.asString().isBlank()) {
             throw new MalformedEventException(field + " is missing or blank");
         }
-        return node.asText();
+        return node.asString();
     }
 
     private static UUID parseUuid(String raw, String field) throws MalformedEventException {

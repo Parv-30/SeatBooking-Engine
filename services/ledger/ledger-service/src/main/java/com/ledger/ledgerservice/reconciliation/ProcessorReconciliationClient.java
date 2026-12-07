@@ -1,8 +1,8 @@
 package com.ledger.ledgerservice.reconciliation;
 
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.web.client.ClientHttpRequestFactories;
-import org.springframework.boot.web.client.ClientHttpRequestFactorySettings;
+import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder;
+import org.springframework.boot.http.client.HttpClientSettings;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
@@ -36,12 +36,12 @@ public class ProcessorReconciliationClient {
     public ProcessorReconciliationClient(@Value("${processor.base-url}") String processorBaseUrl,
                                           @Value("${processor.connect-timeout-ms:2000}") long connectTimeoutMs,
                                           @Value("${processor.read-timeout-ms:10000}") long readTimeoutMs) {
-        ClientHttpRequestFactorySettings settings = ClientHttpRequestFactorySettings.DEFAULTS
+        HttpClientSettings settings = HttpClientSettings.defaults()
                 .withConnectTimeout(Duration.ofMillis(connectTimeoutMs))
                 .withReadTimeout(Duration.ofMillis(readTimeoutMs));
         this.restClient = RestClient.builder()
                 .baseUrl(processorBaseUrl)
-                .requestFactory(ClientHttpRequestFactories.get(settings))
+                .requestFactory(ClientHttpRequestFactoryBuilder.simple().build(settings))
                 .build();
     }
 

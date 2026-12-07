@@ -1,6 +1,6 @@
 package com.ledger.ledgerservice.reconciliation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import com.ledger.ledgerservice.domain.ReconciliationFinding;
 import com.ledger.ledgerservice.domain.ReconciliationFinding.FindingType;
 import com.ledger.ledgerservice.domain.ReconciliationRun;

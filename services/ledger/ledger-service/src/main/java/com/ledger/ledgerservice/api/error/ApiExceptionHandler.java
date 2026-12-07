@@ -64,7 +64,7 @@ public class ApiExceptionHandler {
 
     @ExceptionHandler(InsufficientFundsException.class)
     public ResponseEntity<Map<String, String>> handleInsufficientFunds(InsufficientFundsException e) {
-        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).body(Map.of("error", e.getMessage()));
+        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_CONTENT).body(Map.of("error", e.getMessage()));
     }
 
     @ExceptionHandler(IdempotencyConflictException.class)
@@ -74,7 +74,7 @@ public class ApiExceptionHandler {
 
     @ExceptionHandler(AccountNotActiveException.class)
     public ResponseEntity<Map<String, String>> handleAccountNotActive(AccountNotActiveException e) {
-        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).body(Map.of("error", e.getMessage()));
+        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_CONTENT).body(Map.of("error", e.getMessage()));
     }
 
     @ExceptionHandler(AccountRefAlreadyExistsException.class)
@@ -110,7 +110,7 @@ public class ApiExceptionHandler {
 
     @ExceptionHandler(CurrencyMismatchException.class)
     public ResponseEntity<Map<String, String>> handleCurrencyMismatch(CurrencyMismatchException e) {
-        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).body(Map.of("error", e.getMessage()));
+        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_CONTENT).body(Map.of("error", e.getMessage()));
     }
 
     @ExceptionHandler(InternalCallerRequiredException.class)
@@ -140,7 +140,7 @@ public class ApiExceptionHandler {
      */
     @ExceptionHandler(ArithmeticException.class)
     public ResponseEntity<Map<String, String>> handleArithmeticOverflow(ArithmeticException e) {
-        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY)
+        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_CONTENT)
                 .body(Map.of("error", "Amount would overflow an account balance"));
     }
 }

@@ -1,6 +1,6 @@
 package com.ledger.gatewaysimulator.service;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import com.ledger.gatewaysimulator.api.dto.DepositResponse;
 import com.ledger.gatewaysimulator.api.dto.DepositWebhookRequest;
 import com.ledger.gatewaysimulator.domain.DepositStatus;

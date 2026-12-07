@@ -95,7 +95,7 @@ class TransactionServiceIntegrationTest {
     @Autowired
     private IdempotencyHasher idempotencyHasher;
     @Autowired
-    private com.fasterxml.jackson.databind.ObjectMapper objectMapper;
+    private tools.jackson.databind.ObjectMapper objectMapper;
 
     @BeforeEach
     void seedAccounts() {
@@ -654,7 +654,7 @@ class TransactionServiceIntegrationTest {
         assertThat(secondPayload.get("transactionType").asText()).isEqualTo("TRANSFER");
     }
 
-    private com.fasterxml.jackson.databind.JsonNode payloadOf(UUID transactionId) throws Exception {
+    private tools.jackson.databind.JsonNode payloadOf(UUID transactionId) throws Exception {
         String json = jdbcTemplate.queryForObject(
                 "SELECT payload::text FROM outbox WHERE aggregate_id = ?", String.class, transactionId);
         return objectMapper.readTree(json);

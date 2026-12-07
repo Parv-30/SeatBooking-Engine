@@ -4,6 +4,10 @@ server:
 spring:
   application:
     name: ledger-service
+  jackson:
+    # Jackson 3 changes defaults (property order, null for a primitive, trailing tokens). The
+    # HTTP API and stored JSON keep the Jackson 2 behaviour (see WireFormatIntegrationTest).
+    use-jackson2-defaults: true
   datasource:
     url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:ledger_db}
     username: ${DB_USER:ledger}
