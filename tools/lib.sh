@@ -167,6 +167,9 @@ check_java_service() {
     sql_as "${svc}_app" "$(pw "$svc" APP)" "CREATE TABLE smoke_forbidden (id int)"
   assert_fails_with "${svc}_app cannot read the $other schema" "permission denied" \
     sql_as "${svc}_app" "$(pw "$svc" APP)" "SELECT * FROM $other.outbox"
+  # matches no row, so a missing REVOKE cannot damage the history
+  assert_fails_with "${svc}_app cannot write flyway_schema_history" "permission denied" \
+    sql_as "${svc}_app" "$(pw "$svc" APP)" "DELETE FROM flyway_schema_history WHERE installed_rank < 0"
 }
 
 # wait_for <seconds> <command...>: retries once a second until the command succeeds
