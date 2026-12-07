@@ -14,5 +14,6 @@ FROM eclipse-temurin:21-jre-alpine
 RUN apk upgrade --no-cache busybox busybox-binsh ssl_client libcrypto3 libssl3 openssl
 WORKDIR /app
 COPY --from=build /workspace/gateway-simulator/target/gateway-simulator-*.jar app.jar
-EXPOSE 8084
+# 8084 internal (service key), 8085 public (card tokenization only).
+EXPOSE 8084 8085
 ENTRYPOINT ["java", "-jar", "app.jar"]

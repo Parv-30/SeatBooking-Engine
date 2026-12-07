@@ -89,8 +89,13 @@ services:
       RABBITMQ_USER: ${RABBITMQ_USER:?}
       RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?}
       LEDGER_SERVICE_URL: http://ledger-service:8090
+      SIM_SERVICE_KEY: ${SIM_SERVICE_KEY:?}
+      SIM_PUBLISHABLE_KEYS: ${SIM_PUBLISHABLE_KEYS:?}
+      SIM_CORS_ALLOWED_ORIGINS: ${SIM_CORS_ALLOWED_ORIGINS:-http://localhost:5173}
     ports:
       - "127.0.0.1:${GATEWAY_SIM_HOST_PORT:-8084}:8084"
+      # Public connector: card tokenization only.
+      - "127.0.0.1:${SIM_PUBLIC_HOST_PORT:-8085}:8085"
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8084/actuator/health"]
       interval: 5s

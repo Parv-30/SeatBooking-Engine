@@ -10,6 +10,7 @@ import com.rabbitmq.client.Channel;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.stereotype.Component;
@@ -34,6 +35,7 @@ import java.util.UUID;
  * </ul>
  */
 @Component
+@ConditionalOnProperty(name = "sim.legacy.enabled", havingValue = "true", matchIfMissing = true)
 public class LedgerTransactionPostedConsumer {
 
     private static final Logger log = LoggerFactory.getLogger(LedgerTransactionPostedConsumer.class);

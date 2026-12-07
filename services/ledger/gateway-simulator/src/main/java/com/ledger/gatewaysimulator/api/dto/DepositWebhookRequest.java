@@ -13,5 +13,5 @@ public record DepositWebhookRequest(
         @Pattern(regexp = "^(?!external-clearing-|fx-clearing-).*$",
                 message = "must not be a clearing account") String accountRef,
         @Positive long amountMinor,
-        @NotNull @Pattern(regexp = SupportedCurrencies.PATTERN, message = "must be one of USD, EUR, GBP") String currency) {
+        @NotNull @Pattern(regexp = SupportedCurrencies.PATTERN, message = "must be one of USD, EUR, GBP, INR") String currency) {
 }

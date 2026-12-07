@@ -2,6 +2,7 @@ package com.ledger.gatewaysimulator.messaging;
 
 import com.ledger.gatewaysimulator.domain.OutboxEvent;
 import com.ledger.gatewaysimulator.repository.OutboxRepository;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageBuilder;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
@@ -17,6 +18,7 @@ import java.nio.charset.StandardCharsets;
  * same class would silently bypass the proxy and run with no transaction.
  */
 @Component
+@ConditionalOnProperty(name = "sim.legacy.enabled", havingValue = "true", matchIfMissing = true)
 public class OutboxEventPublisher {
 
     private final OutboxRepository outboxRepository;
