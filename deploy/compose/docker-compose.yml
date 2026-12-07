@@ -120,6 +120,10 @@ services:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN}
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
       SVC_CLIENT_SECRET: ${SVC_CLIENT_SECRET}
+      # Without these guards the import would keep the literal placeholder text as the client secret.
+      BOOKING_CLIENT_SECRET: ${BOOKING_CLIENT_SECRET:?run make env to add the service client secrets}
+      PAYMENT_CLIENT_SECRET: ${PAYMENT_CLIENT_SECRET:?run make env to add the service client secrets}
+      NOTIFICATION_CLIENT_SECRET: ${NOTIFICATION_CLIENT_SECRET:?run make env to add the service client secrets}
       KC_DB: postgres
       KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
       KC_DB_USERNAME: keycloak
@@ -245,6 +249,10 @@ services:
       BOOKING_DB_PASSWORD: ${BOOKING_APP_PASSWORD:?BOOKING_APP_PASSWORD must be set}
       BOOKING_MIGRATE_DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
       BOOKING_MIGRATE_DB_PASSWORD: ${BOOKING_OWNER_PASSWORD:?BOOKING_OWNER_PASSWORD must be set}
+      # Client-credentials identity for calls to other services (seatflow.security.client.*).
+      SEATFLOW_SECURITY_CLIENT_TOKENURL: http://keycloak:8080/realms/seatflow/protocol/openid-connect/token
+      SEATFLOW_SECURITY_CLIENT_CLIENTID: seatflow-booking
+      SEATFLOW_SECURITY_CLIENT_CLIENTSECRET: ${BOOKING_CLIENT_SECRET:?run make env to add the service client secrets}
       KAFKA_BROKERS: kafka:19092
       KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_HOST_PORT:-8080}/realms/seatflow
       KEYCLOAK_JWKS_URL: http://keycloak:8080/realms/seatflow/protocol/openid-connect/certs
@@ -274,6 +282,9 @@ services:
       PAYMENT_DB_PASSWORD: ${PAYMENT_APP_PASSWORD:?PAYMENT_APP_PASSWORD must be set}
       PAYMENT_MIGRATE_DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
       PAYMENT_MIGRATE_DB_PASSWORD: ${PAYMENT_OWNER_PASSWORD:?PAYMENT_OWNER_PASSWORD must be set}
+      SEATFLOW_SECURITY_CLIENT_TOKENURL: http://keycloak:8080/realms/seatflow/protocol/openid-connect/token
+      SEATFLOW_SECURITY_CLIENT_CLIENTID: seatflow-payment
+      SEATFLOW_SECURITY_CLIENT_CLIENTSECRET: ${PAYMENT_CLIENT_SECRET:?run make env to add the service client secrets}
       KAFKA_BROKERS: kafka:19092
       KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_HOST_PORT:-8080}/realms/seatflow
       KEYCLOAK_JWKS_URL: http://keycloak:8080/realms/seatflow/protocol/openid-connect/certs
@@ -298,6 +309,9 @@ services:
       NOTIFICATION_DB_PASSWORD: ${NOTIFICATION_APP_PASSWORD:?NOTIFICATION_APP_PASSWORD must be set}
       NOTIFICATION_MIGRATE_DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
       NOTIFICATION_MIGRATE_DB_PASSWORD: ${NOTIFICATION_OWNER_PASSWORD:?NOTIFICATION_OWNER_PASSWORD must be set}
+      SEATFLOW_SECURITY_CLIENT_TOKENURL: http://keycloak:8080/realms/seatflow/protocol/openid-connect/token
+      SEATFLOW_SECURITY_CLIENT_CLIENTID: seatflow-notification
+      SEATFLOW_SECURITY_CLIENT_CLIENTSECRET: ${NOTIFICATION_CLIENT_SECRET:?run make env to add the service client secrets}
       KAFKA_BROKERS: kafka:19092
       KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_HOST_PORT:-8080}/realms/seatflow
       KEYCLOAK_JWKS_URL: http://keycloak:8080/realms/seatflow/protocol/openid-connect/certs

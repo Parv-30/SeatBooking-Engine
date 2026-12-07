@@ -23,6 +23,13 @@ Keycloak `http://localhost:8080` (realm `seatflow`), Seat Service `http://127.0.
 `http://127.0.0.1:8091`, Booking `http://127.0.0.1:8092`, Payment `http://127.0.0.1:8093`, Notification
 `http://127.0.0.1:8094` (skeletons: only `/actuator/health` so far). Dev users `customer1`, `customer2`, `admin1`, `support1`; passwords come from
 `deploy/compose/.env` (copied from `.env.example` by `make env`, which also generates the admission key pair; never commit `.env`).
+Each Java service has its own Keycloak client (`seatflow-booking`, `seatflow-payment`, `seatflow-notification`; role
+`service`, client credentials only) with its secret in `.env` (`make env` adds missing ones); `seatflow-svc` is for smoke
+checks and tests.
+
+**Realm changes need `make reset`:** Keycloak imports the realm only into an empty database, so after pulling a change to
+`deploy/compose/keycloak/realm/` run `make reset && make up` (this deletes all local data).
+
 Host ports can be overridden in `.env` (`POSTGRES_HOST_PORT`, `KEYCLOAK_HOST_PORT`, `SEAT_HOST_PORT`, `WAITING_ROOM_HOST_PORT`,
 `BOOKING_HOST_PORT`, `PAYMENT_HOST_PORT`, `NOTIFICATION_HOST_PORT`).
 

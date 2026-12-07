@@ -128,6 +128,78 @@
           }
         }
       ]
+    },
+    {
+      "clientId": "seatflow-booking",
+      "name": "SeatFlow Booking service",
+      "enabled": true,
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${BOOKING_CLIENT_SECRET}",
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "protocolMappers": [
+        {
+          "name": "seatflow-api-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "seatflow-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "seatflow-payment",
+      "name": "SeatFlow Payment service",
+      "enabled": true,
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${PAYMENT_CLIENT_SECRET}",
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "protocolMappers": [
+        {
+          "name": "seatflow-api-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "seatflow-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "seatflow-notification",
+      "name": "SeatFlow Notification service",
+      "enabled": true,
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${NOTIFICATION_CLIENT_SECRET}",
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "protocolMappers": [
+        {
+          "name": "seatflow-api-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "seatflow-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
     }
   ],
   "users": [
@@ -135,6 +207,30 @@
       "username": "service-account-seatflow-svc",
       "enabled": true,
       "serviceAccountClientId": "seatflow-svc",
+      "realmRoles": [
+        "service"
+      ]
+    },
+    {
+      "username": "service-account-seatflow-booking",
+      "enabled": true,
+      "serviceAccountClientId": "seatflow-booking",
+      "realmRoles": [
+        "service"
+      ]
+    },
+    {
+      "username": "service-account-seatflow-payment",
+      "enabled": true,
+      "serviceAccountClientId": "seatflow-payment",
+      "realmRoles": [
+        "service"
+      ]
+    },
+    {
+      "username": "service-account-seatflow-notification",
+      "enabled": true,
+      "serviceAccountClientId": "seatflow-notification",
       "realmRoles": [
         "service"
       ]
