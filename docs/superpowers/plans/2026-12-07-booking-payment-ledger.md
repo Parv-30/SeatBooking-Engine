@@ -2,13 +2,13 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. **Only Part A is executable now.** Part B entries are placeholders; do not implement them until they have been detailed against the accepted RFC 0002 (revision 3).
 
-**Goal:** Build the transactional side of SeatFlow: Booking, Payment and Notification (Java) on top of the finished Seat Service, with the Ledger acting as SeatFlow's own payment provider (card and wallet), so that a ticket exists only if the Ledger recorded the payment and refunds follow the slab policy.
+**Goal:** Build the transactional side of SeatFlow: Booking, Payment and Notification (Java) on top of the finished Seat Service, with the Ledger acting as SeatFlow's own payment provider (card only), so that a ticket exists only if the Ledger recorded the payment and refunds follow the slab policy.
 
 **Architecture:** The Ledger (`services/ledger`, SeatFlow's own fork) plays the role of Razorpay plus bank: SeatFlow Payment calls its merchant API with an API key and receives signed webhooks with retries, queries status by key when a webhook is missing, and republishes the outcome onto SeatFlow's Kafka. The Ledger shares no database, queue or topic with SeatFlow and runs in its own Compose profile and network. Booking owns the booking state machine and sagas; Payment owns money records; Notification delivers tickets. Every Java service uses one shared library for the transactional outbox, inbox, JWT validation, service tokens and correlation IDs.
 
 **Tech Stack:** Java 21, Spring Boot 4.1.x (4.1.3 at planning time; 3.x is out of OSS support and 4.0 ends 2026-12-31), Spring Security resource server, Spring JDBC, Flyway, Spring Kafka, Testcontainers 2.x, Maven 3.9; Go (one Seat change); Postgres 16, Redis 7, Kafka KRaft, Keycloak 26; vendored Ledger on Java 21, moved from Spring Boot 3.3.4 to 4.1.x by Task A2b (D13).
 
-**Spec:** `docs/superpowers/specs/2026-12-06-booking-engine-design.md` (revision 4), sections 4.3-4.5, 5, 6, 7, 14, 15. Design RFCs: `docs/rfcs/0001-seat-ownership-and-concurrency.md` (accepted) and `docs/rfcs/0002-booking-and-payment-saga.md` (revision 3; **Part B waits for its re-review**). Owner decisions: `.superpowers/sdd/sp3/decisions.md` (authoritative; where they differ from the spec or CLAUDE.md, the decisions win and the document is updated). Project rules: `CLAUDE.md`.
+**Spec:** `docs/superpowers/specs/2026-12-06-booking-engine-design.md` (revision 4), sections 4.3-4.5, 5, 6, 7, 14, 15. Design RFCs: `docs/rfcs/0001-seat-ownership-and-concurrency.md` (accepted) and `docs/rfcs/0002-booking-and-payment-saga.md` (revision 3; **Part B waits for its re-review**). Owner decisions: `.superpowers/sdd/sp3/decisions.md` (authoritative; where they differ from the spec or CLAUDE.md, the decisions win and the document is updated). Scope cuts D19 to D21 (no wallet, Ledger admin screens, customer names in the Ledger or door scanning; no admin cancel, top-up refund or show cancel and reschedule; no standalone Ledger load test; network chaos tests move to sub-project 8): `docs/deferred-scope.md`. Project rules: `CLAUDE.md`.
 
 ## Global Constraints
 
@@ -17,7 +17,7 @@
 - Every mutating endpoint is idempotent on a client-supplied key. A gateway or Ledger timeout is retried with the same key, never as a new payment.
 - Every event goes through the transactional outbox; no Kafka publish from a request handler. Every consumer writes `processed_event` (keyed `(consumer, event_id)`) in the same transaction as its business change.
 - Event envelope is unchanged: `eventId, type, version, producer, occurredAt, aggregateId, aggregateSeq, actor{id,role}, correlationId, causationId, traceId, payload`; `actor.role` stays `customer|admin|support|system`.
-- Money is integer paise. `refund = floor(paise * slab% / 100)`. Total refunds never exceed the payment, enforced in Payment and atomically in the Ledger. Keys: `refund:{bookingId}`, and `refund:{bookingId}:topup` for a venue cancellation after a customer cancellation (D6).
+- Money is integer paise. `refund = floor(paise * slab% / 100)`. Total refunds never exceed the payment, enforced in Payment and atomically in the Ledger. Key: `refund:{bookingId}`, one refund per booking.
 - Slab boundaries (D1): exactly 48 h before the show gives 75%, exactly 12 h gives 75%, exactly 4 h gives 50%.
 - No card data in any SeatFlow service, log, event or audit record. The browser tokenizes directly with the gateway-simulator (D4).
 - Services validate JWTs and ownership themselves (issuer, audience `seatflow-api`, RS256/ES256 only, realm roles `customer|admin|support|service`).
@@ -56,7 +56,7 @@ services/booking/               skeleton: application, config, db/migration/V1__
 services/payment/               same shape
 services/notification/          same shape
 services/seat/internal/         D7: redisgate/scripts/restore_held.lua, reserve.go
-services/ledger/                dropped parts removed, .env.example, parameterised compose, Boot 4.1
+services/ledger/                dropped parts removed (web app included), .env.example, parameterised compose, Boot 4.1
 docs/ledger/baseline-verification.md
 tools/checks/                   booking.sh payment.sh notification.sh
 ```
@@ -92,6 +92,8 @@ The record lists counts, artifacts and file paths only: **never paste a matched 
 ---
 
 ### Task A2: Prune the Ledger fork and parameterise the demo credentials (D10, D11)
+
+> This task ran before scope cut D19 and kept the Ledger's admin screens. A second commit, `d9bd645` `fix(ledger): drop the web app, reconciliation and secret-check gaps`, completes A2: it deletes `services/ledger/web` (with the `web-test` target) and removes a default-login line from `BUG_REPORT.md`. The web steps below are the record of the first commit. A2c removes the web app from history too (`docs/deferred-scope.md`). RabbitMQ stays in the standalone stack only for the simulator's legacy flows; SeatFlow's deployment has none.
 
 All paths below are under `services/ledger/`.
 
@@ -134,7 +136,7 @@ All paths below are under `services/ledger/`.
 - Every password and RabbitMQ user is `${VAR:?}` from `.env` (`make env` copies `.env.example`, which holds placeholders; the root `.gitignore` already ignores `.env`). RabbitMQ gets `RABBITMQ_DEFAULT_USER`/`PASS` from the same variables.
 - Healthchecks (`wget` on `/actuator/health`) on both Java services and `depends_on` healthy databases and broker, so `up --wait` means ready.
 
-**Known dead until later (state this in the new README):** the admin web view has no login and no gateway until Task B16 (it builds and its tests run, but it is not served); the simulator's withdrawal flow relied on the removed processor's events until Task B4; `ledger-service` has no authentication beyond its loopback-only port until Task B2.
+**Known dead until later (state this in the new README):** the simulator's withdrawal flow relied on the removed processor's events until Task B4; `ledger-service` has no authentication beyond its loopback-only port until Task B2.
 
 - [ ] **Step 1: Write the failing check, before deleting anything.**
   - Create the **ignored local file** `.superpowers/sdd/sp3/ledger-secret-literals.txt` (repository root; already ignored): one exact string per line, LF endings, no blank lines. Take the client `secret` values and user credential values from `keycloak-realm/ledger-realm.json` and any further demo secrets from `scripts/`, `chaos/lib/`, the README login tables and `docs/`. List only distinctive strings. **Never copy them into a tracked file, a commit message or a report.**
@@ -150,7 +152,7 @@ All paths below are under `services/ledger/`.
 - [ ] **Step 3: Delete, then make the changes in the table.** Existing tests of the kept Java modules are not edited. If a context no longer starts because a removed fallback is unresolved, supply a throwaway value in test resources, never in `src/main`.
 - [ ] **Step 4: Write `smoke.sh`** (replaces the deleted scripts): both health endpoints; create two USD accounts; fund one from `external-clearing-USD` (header `X-Internal-Caller`); move money between the two (201, then replay 200); `POST /reconciliation/runs` is `COMPLETED` with zero counts; the cross-currency route is 404.
 - [ ] **Step 5: Verify.** `bash services/ledger/check-no-literal-secrets.sh --require-literals` passes; `mvn -B -f services/ledger/pom.xml verify` gives the Task A1 results for the kept modules plus the new tests; `make -C services/ledger web-test` passes (tests and production build); `docker build -f services/ledger/web/Dockerfile services/ledger` succeeds; from a fresh volume `make -C services/ledger down up smoke-test` passes; then `down`.
-- [ ] **Step 6: Commit** `chore(ledger): remove unused parts, read credentials from the environment` (A2c finds the commit by this subject).
+- [ ] **Step 6: Commit** `chore(ledger): remove unused parts, read credentials from the environment` (A2c uses the follow-up commit `d9bd645`, see the note above).
 
 ---
 
@@ -177,6 +179,7 @@ Run **separately**, right after A2 and **before the first push of `main`**, neve
 - `git status --porcelain` is empty (commit this plan and all work first). Never run `git clean`: it would delete the ignored literal list and `.env`.
 - `git fetch origin`, then `git merge-base --is-ancestor origin/main main` succeeds, and `git rev-list --merges origin/main..main` is empty.
 - `.superpowers/sdd/sp3/ledger-secret-literals.txt` exists and the A2 check passes on the working tree.
+- `git merge-base --is-ancestor d9bd645 main` succeeds (the second A2 commit; if the history was already rewritten, stop).
 - Positive control: the verification loop of Step 3, run **before** the rewrite, reports findings.
 - No earlier report in the range (A1's in particular) quotes a literal. If one does, stop: the filter below only replaces `services/ledger`.
 
@@ -187,11 +190,12 @@ git bundle create "$HOME/seatflow-before-a2c.bundle" main
 git bundle verify "$HOME/seatflow-before-a2c.bundle"
 export OLD=$(git rev-parse main)
 export IMPORT=$(git log --reverse --format=%H origin/main..main -- services/ledger | head -n 1)
-export PRUNED=$(git log -1 --format=%H --grep='^chore(ledger): remove unused parts' main)
+export PRUNED=$(git rev-parse --verify 'd9bd645^{commit}')   # second A2 commit: no web app, no default-login line
 test -n "$IMPORT" && test -n "$PRUNED"
+test -z "$(git ls-tree --name-only "$PRUNED" services/ledger/web)"
 ```
 
-- [ ] **Step 2: Rewrite.** Every commit from the import up to the A2 commit gets the pruned `services/ledger` tree, whatever else it changed; later commits keep their own trees on top of it. The import message no longer says "unmodified". The A2 commit becomes empty and is dropped.
+- [ ] **Step 2: Rewrite.** Every commit from the import up to `d9bd645` gets that commit's `services/ledger` tree, whatever else it changed; later commits keep their own trees on top of it. The import message no longer says "unmodified". Both A2 commits (`0b27c38` and `d9bd645`) change only `services/ledger`, so both become empty and are dropped.
 
 ```bash
 FILTER_BRANCH_SQUELCH_WARNING=1 git filter-branch --prune-empty \
@@ -219,11 +223,12 @@ done
 git log --format=%B origin/main..main | grep -q -F -f "$LIT" && echo "FAIL literal in a message"
 git merge-base --is-ancestor origin/main main && echo "origin/main still an ancestor"
 test "$(git rev-parse 'main^{tree}')" = "$(git rev-parse "$OLD^{tree}")" && echo "tip tree unchanged"
+test -z "$(git log --format=%H origin/main..main -- services/ledger/web)" && echo "web app in no commit"
 ```
 
-No `FAIL` line, and both confirmations, are required. On any failure `git reset --hard "$OLD"` (the tree was clean) and report.
+No `FAIL` line, and all three confirmations, are required. On any failure `git reset --hard "$OLD"` (the tree was clean) and report.
 
-- [ ] **Step 4: Clean up and document.** `git update-ref -d refs/original/refs/heads/main`. Replace the `26ac55f` references (RFC 0002 sections 2 and 9, this plan, `docs/ledger/baseline-verification.md`) with the new import commit id, and note there that the A1 baseline was measured on the old commit, which exists only in the local bundle. Commit `docs: update the Ledger import commit references`.
+- [ ] **Step 4: Clean up and document.** `git update-ref -d refs/original/refs/heads/main`. Replace the `26ac55f` references, and mark the `0b27c38` and `d9bd645` ids in this plan as pre-rewrite (RFC 0002 sections 2 and 9, this plan, `docs/ledger/baseline-verification.md`) with the new import commit id, and note there that the A1 baseline was measured on the old commit, which exists only in the local bundle. Commit `docs: update the Ledger import commit references`.
 - [ ] **Step 5: Push rule, for whoever pushes later:** only `git push origin main`. Never `--all`, `--mirror`, `--tags` of old refs, or the bundle.
 
 ---
@@ -412,7 +417,7 @@ func transient(err error) bool {
 
 **Interfaces:**
 - Confidential clients `seatflow-booking`, `seatflow-payment`, `seatflow-notification`: service accounts only (no standard flow, no password grant), audience mapper `seatflow-api`, service account with realm role `service`, secrets `${BOOKING_CLIENT_SECRET}`, `${PAYMENT_CLIENT_SECRET}`, `${NOTIFICATION_CLIENT_SECRET}` (same `${ENV}` substitution as `seatflow-svc`).
-- No new realm role: ticket scanning uses `support` (D3), admin cancel uses `admin` (D2).
+- No new realm role.
 - Customer access tokens carry `sub`, `email` and `name`.
 - Realm import runs only on a fresh volume: existing developers must `make reset` (state this in the README and the commit message).
 
@@ -425,25 +430,23 @@ func transient(err error) bool {
 
 # Part B: outline only (detail after RFC 0002 revision 3 is re-reviewed)
 
-Every entry below is **detail after RFC 0002 revision 3 is re-reviewed**. Rows are in build order. Each gets files, interfaces, test-first steps and a commit message then. The review findings (`.superpowers/sdd/sp3/rfc0002-review.md`) named in an entry must be answered by the RFC before that entry is detailed.
+Every entry below is **detail after RFC 0002 revision 3 is re-reviewed**. Rows are in build order. B3 and B16 were removed by D19 (wallet, Ledger admin view). Each gets files, interfaces, test-first steps and a commit message then. The review findings (`.superpowers/sdd/sp3/rfc0002-review.md`) named in an entry must be answered by the RFC before that entry is detailed.
 
 | # | Task | Content | Must settle first |
 |---|---|---|---|
 | B1 | Contracts | All new booking, payment and admin-action payload schemas and fixtures (including `PaymentMismatched`), topics and DLQs, shared Ledger API and webhook fixtures (D8); `ledger.events` is not created | event catalog |
-| B2 | Ledger merchant payments API | API-key authentication and rotation; create, status, `resolve`, refund with `cancelledBy`, `retry-void`, reports API; replay before validation, row-lock fencing; customer name and email stored; INR and merchant accounts; booking and correlation metadata; refund cap under row lock; reversal cannot bypass the cap; explicit Flyway numbers | RFC 9.1-9.5 |
-| B3 | Ledger wallet | Customer account and balance, top-up with the D14 limits, wallet payment, refund to wallet | RFC 9.2, 9.3 |
+| B2 | Ledger merchant payments API | API-key authentication and rotation; create, status, `resolve`, refund, `retry-void`, reports API; replay before validation, row-lock fencing; INR and merchant accounts; booking and correlation metadata; refund cap under row lock; reversal cannot bypass the cap; explicit Flyway numbers | RFC 9.1-9.5 |
 | B4 | Card gateway in gateway-simulator | Public tokenize route only (CORS allow-list, rate limit), single-use tokens, authorize, capture, void, refund, key resolve, attempt-numbered keys, failure scenarios (decline, timeout, unknown), no-PAN-in-logs test (D4); voids tracked with retry and escalation | I2 |
 | B5 | Ledger signed webhooks | Signature, timestamp and replay window, retries with backoff, dead letter and redelivery | webhook contract |
-| B6 | Ledger Compose profile and load test | Own profile and network, no shared databases or queues; `make up-ledger`; `tools/checks/ledger.sh`; memory measurement; hot-account load test; shards only if measured need | I9, topology |
+| B6 | Ledger Compose profile | Own profile and network, no shared databases or queues; `make up-ledger`; `tools/checks/ledger.sh`; memory measurement | I9, topology |
 | B15 | **Gate (D11):** provider failure tests | RFC 0002 section 9.0 list, `make -C services/ledger failure-test`. Must pass before B7 or anything else integrates SeatFlow with the Ledger | B2-B6 |
-| B16 | Ledger admin view (D10) | Admin login, `/admin-api`, adapt the web admin screens (transactions, accounts, reconciliation), masking, recorded unmask, `NoCustomerPiiInLogsTest` | RFC 9.9 |
-| B7 | Payment service | Schema, payment and refund state machines, booking tombstone, card and wallet charge, SeatFlow wallet endpoints and `wallet_topup`, mismatch refunds (D15), rejected and parked refunds, admin retries, webhook receiver with inbox, status-query sweep, republish through the outbox, refund policy store, refunds to source | I1, I2, I3 |
+| B7 | Payment service | Schema, payment and refund state machines, booking tombstone, card charge, mismatch refunds (D15), rejected refunds, admin retries, webhook receiver with inbox, status-query sweep, republish through the outbox, refund policy store, refunds to the card | I1, I2, I3 |
 | B8 | Booking core | Schema, exhaustive state x event matrix with explicit no-op rows, CreateBooking (idempotent per user), price and policy snapshot (cache under 24 h, D18), pricing port (fixture until Catalog) | I3 |
-| B11 | Tickets and redemption | Ticket table and issuance (before B9, which issues them), signing keys, `support` scans (D3), scan window -2 h to +4 h (D16), one concurrent scan wins, cancel versus scan locking | I9, I10 |
+| B11 | Tickets | Ticket table and issuance (before B9, which issues them), signing keys | I9 |
 | B9 | Checkout saga | Seat client with the retry table (including D7), saga leases and sweeps, `PaymentUnknown` emitted ahead of `reserved_until`, ConfirmSeats, compensation, `STALE_OWNERSHIP` as an alert never a success | I1, I4, I5, I6 |
-| B10 | Cancellation, admin cancel, show cancel | Quote and cancel decision, slab calculator (D1), admin 100% cancel with reason, audit identity and unscanned ticket only (D2), "save, then free" release (D9), standing show-invalidation sweep, 100% for scanned tickets too (D17), top-up refund (D6), refund obligation sweep | I7 |
+| B10 | Cancellation | Quote and cancel decision, slab calculator (D1), "save, then free" release (D9), compensation, refund obligation sweep | I7 |
 | B12 | Notification | Ticket QR and notices via MailHog (added to Compose), inbox, resend safety | notification context contract |
-| B13 | Reconciliation, end-to-end, failure matrix | Every `CONFIRMED` booking has seat rows and a Ledger payment; refunds within cap; E2E booking, cancel and show-cancel; Toxiproxy cases (payment timeout, crash mid-saga, webhook loss); extend `tools/reconcile`; RFC 0003 rows linked | failure matrix |
+| B13 | Reconciliation, end-to-end, failure matrix | Every `CONFIRMED` booking has seat rows and a Ledger payment; refunds within cap; E2E booking and cancel; extend `tools/reconcile`; RFC 0003 rows linked | failure matrix |
 | B14 | Final documentation and verification | CLAUDE.md sections 2, 4, 6, 7, 12 brought up to what was built; rerun Ledger tests and the provider failure tests; checkout load run with results | all of the above |
 
 ---
@@ -459,5 +462,5 @@ No owner question is open (RFC 0002 section 17).
 ## Self-review
 
 - **Coverage of Part A:** Ledger prune and credentials (A2), Boot 4.1 (A2b), history (A2c), Ledger baseline build, tests and chaos (A1), D7 (A3), booking schema opening (A4), Java scaffolding with Flyway, outbox/inbox, JWT and correlation id (A5, A6), Dockerfiles, Compose and smoke checks (A6), Java CI (A7), Keycloak (A8).
-- **Decisions D1-D8:** D1, D2, D6 in Global Constraints and B10; D3 in A8 and B11; D4 in B4; D7 in A3; D8 in A4 and B1; D9 in B10; D10 in A2, B2 and B16; D11 in A1 and B15; D12 in A2c; D13 in A2b; D14 in B3; D15 in B7; D16 in B11; D17 in B10; D18 in B8. Ledger-as-provider rulings in Architecture and B2-B7.
+- **Decisions D1-D21:** D1 in Global Constraints and B10; D4 in B4; D7 in A3; D8 in A4 and B1; D9 in B10; D10 in A2; D11 in A1 and B15; D12 in A2c; D13 in A2b; D15 in B7; D18 in B8. D19 to D21 are scope cuts; D19 and D20 remove D2, D3, D6, D14, D16, D17 and the admin view of D10. Ledger-as-provider rulings in Architecture, B2, B4-B7.
 - **Not yet verified by execution:** the Ledger builds and tests; Boot 4.1 starter names; image digests.
