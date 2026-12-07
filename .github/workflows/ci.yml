@@ -13,6 +13,43 @@ permissions:
   contents: read
 
 jobs:
+  # Decides which optional jobs run. A job skipped by these outputs shows as "Skipped", not passed.
+  gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ledger: ${{ steps.ledger.outputs.changed }}
+      nvd_key: ${{ steps.nvd.outputs.present }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: did the Ledger change? (always yes on main)
+        id: ledger
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          changed=true
+          if [ "$EVENT" = pull_request ]; then
+            files=$(git diff --name-only "origin/$BASE_REF...HEAD" -- services/ledger .github/workflows/ci.yml)
+            [ -n "$files" ] || changed=false
+          fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+      - name: is the NVD API key available?
+        id: nvd
+        env:
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+        run: |
+          if [ -n "$NVD_API_KEY" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            msg="The NVD_API_KEY secret is not available (not set, or a fork or Dependabot run). OWASP dependency-check was SKIPPED: Java dependencies were NOT checked by it."
+            echo "::warning title=dependency-check skipped::$msg"
+            echo "**dependency-check skipped.** $msg" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   go:
     runs-on: ubuntu-latest
     strategy:
@@ -41,6 +78,7 @@ jobs:
 
   java:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -48,8 +86,53 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
-      - name: test
-        run: mvn -B -f libs/events/java/pom.xml verify
+          cache-dependency-path: |
+            pom.xml
+            libs/**/pom.xml
+            services/booking/pom.xml
+            services/payment/pom.xml
+            services/notification/pom.xml
+      - name: unit and Testcontainers integration tests
+        run: mvn -B verify
+      - name: upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: java-test-reports
+          path: |
+            **/target/surefire-reports/
+            **/target/failsafe-reports/
+          if-no-files-found: ignore
+
+  # SeatFlow's fork of the Ledger is a separate Maven build.
+  ledger:
+    needs: gates
+    if: needs.gates.outputs.ledger == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: no literal credentials (pattern layer only)
+        run: |
+          echo "::notice::CI has no list of literal secrets, so only layer 1 (patterns) runs here. Layer 2 runs only where the ignored literal file exists."
+          bash services/ledger/check-no-literal-secrets.sh
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: services/ledger/**/pom.xml
+      - name: unit and Testcontainers integration tests
+        run: mvn -B -f services/ledger/pom.xml verify
+      - name: upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ledger-test-reports
+          path: |
+            services/ledger/**/target/surefire-reports/
+            services/ledger/**/target/failsafe-reports/
+          if-no-files-found: ignore
 
   schema-compat:
     if: github.event_name == 'pull_request'
@@ -68,7 +151,9 @@ jobs:
 
   compose-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Estimated from local parts, not measured on a runner: image builds with an empty cache (three
+    # Java ones about 3 min locally), stack start, smoke checks, then Go and Java integration tests.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -85,7 +170,13 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
-      - name: start the core stack (builds the seat and waiting-room images)
+          cache-dependency-path: |
+            pom.xml
+            libs/**/pom.xml
+            services/booking/pom.xml
+            services/payment/pom.xml
+            services/notification/pom.xml
+      - name: start the core stack (builds the five service images)
         run: make up
       - name: infrastructure and service smoke checks
         run: make smoke
@@ -106,12 +197,46 @@ jobs:
         if: always()
         run: make reset
 
+  # Maven POMs are scanned offline: without a local repository Trivy fetches every POM from Maven
+  # Central and gets rate limited (429). Offline it silently drops what the repository lacks, so the
+  # repository is filled by Maven first and the package list is checked against Maven's own.
   scan:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: "**/pom.xml"
+      - name: fill the Maven repository and record what each module resolves
+        run: |
+          for pom in pom.xml services/ledger/pom.xml libs/events/java/pom.xml; do
+            mvn -B -f "$pom" -DskipTests package dependency:list \
+              -DincludeScope=runtime -DoutputFile=target/runtime-deps.txt
+          done
+      - name: list the packages Trivy sees offline
+        uses: aquasecurity/trivy-action@v0.36.0
+        env:
+          TRIVY_OFFLINE_SCAN: "true"
+        with:
+          scan-type: fs
+          scanners: vuln
+          list-all-pkgs: "true"
+          format: json
+          output: ${{ runner.temp }}/trivy-packages.json
+      - name: the offline listing must cover every Maven dependency
+        run: go run tools/ci/trivycoverage/main.go "$RUNNER_TEMP/trivy-packages.json"
       - name: Trivy filesystem scan (vulnerabilities and secrets)
         uses: aquasecurity/trivy-action@v0.36.0
+        env:
+          TRIVY_OFFLINE_SCAN: "true"
         with:
           scan-type: fs
           scanners: vuln,secret
@@ -119,22 +244,86 @@ jobs:
           ignore-unfixed: true
           exit-code: "1"
 
+  # Reads the jars and OS packages actually shipped.
   scan-images:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        service: [seat, waiting-room]
+        include:
+          - { image: seat, dockerfile: services/seat/Dockerfile, context: . }
+          - { image: waiting-room, dockerfile: services/waiting-room/Dockerfile, context: . }
+          - { image: booking, dockerfile: services/booking/Dockerfile, context: . }
+          - { image: payment, dockerfile: services/payment/Dockerfile, context: . }
+          - { image: notification, dockerfile: services/notification/Dockerfile, context: . }
+          - { image: ledger-service, dockerfile: services/ledger/ledger-service/Dockerfile, context: services/ledger }
+          - { image: gateway-simulator, dockerfile: services/ledger/gateway-simulator/Dockerfile, context: services/ledger }
     steps:
       - uses: actions/checkout@v4
-      - name: build the ${{ matrix.service }} image
-        run: docker build -f services/${{ matrix.service }}/Dockerfile -t seatflow/${{ matrix.service }}:ci .
+      - name: build the ${{ matrix.image }} image
+        run: docker build -f ${{ matrix.dockerfile }} -t seatflow/${{ matrix.image }}:ci ${{ matrix.context }}
       - name: Trivy image scan (vulnerabilities and secrets)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
-          image-ref: seatflow/${{ matrix.service }}:ci
+          image-ref: seatflow/${{ matrix.image }}:ci
           scan-type: image
+          timeout: 15m # the default 5 min was too short for a Java image on first use
           scanners: vuln,secret
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: "1"
+
+  # OWASP dependency-check (CLAUDE.md section 11). Needs the NVD_API_KEY repository secret; without
+  # it the job is skipped and "gates" raises a warning.
+  dependency-check:
+    needs: gates
+    if: needs.gates.outputs.nvd_key == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90 # the first run downloads the whole NVD database
+    env:
+      NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+      DC_PLUGIN: org.owasp:dependency-check-maven:13.0.0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: |
+            **/pom.xml
+            .github/workflows/ci.yml
+      - name: restore the NVD database
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/dependency-check-data
+          key: nvd-${{ github.run_id }}
+          restore-keys: nvd-
+      - name: update the NVD database
+        run: |
+          mvn -B "$DC_PLUGIN:update-only" -N -DdataDirectory="$HOME/dependency-check-data" \
+            -DnvdApiKeyEnvironmentVariable=NVD_API_KEY
+      # Saved before the checks, so a finding does not throw the download away.
+      - name: save the NVD database
+        uses: actions/cache/save@v4
+        with:
+          path: ~/dependency-check-data
+          key: nvd-${{ github.run_id }}
+      # OSS Index (a second advisory source) is off: it rejects anonymous requests and no account is set up.
+      - name: check both Maven builds (fails at CVSS 7 and above)
+        run: |
+          status=0
+          for pom in pom.xml services/ledger/pom.xml; do
+            mvn -B -f "$pom" -DskipTests package "$DC_PLUGIN:aggregate"               -DdataDirectory="$HOME/dependency-check-data"               -DautoUpdate=false               -DfailBuildOnCVSS=7               -DossIndexAnalyzerEnabled=false               -Dformats=HTML,JSON || status=1
+          done
+          exit $status
+      - name: upload the reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-check-reports
+          path: |
+            target/dependency-check-report.*
+            services/ledger/target/dependency-check-report.*
+          if-no-files-found: ignore
