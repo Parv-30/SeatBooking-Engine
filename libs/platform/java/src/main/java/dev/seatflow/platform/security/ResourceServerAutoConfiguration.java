@@ -1,0 +1,171 @@
+package dev.seatflow.platform.security;
+
+import dev.seatflow.platform.web.ErrorBody;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.annotation.Bean;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.security.authorization.AuthorizationDecision;
+import org.springframework.security.authorization.AuthorizationManager;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
+import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtClaimValidator;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.JwtValidators;
+import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.security.web.AuthenticationEntryPoint;
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.AccessDeniedHandler;
+import org.springframework.security.web.access.intercept.AuthorizationFilter;
+import org.springframework.security.web.access.intercept.RequestAuthorizationContext;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
+import org.springframework.security.web.util.matcher.RequestMatcher;
+import org.springframework.web.client.RestTemplate;
+
+/**
+ * Every service validates tokens itself (CLAUDE.md invariant 12): RS256 or ES256, issuer, audience,
+ * expiry. Default rules: health is open, {@code /internal/**} needs the {@code service} role,
+ * everything else needs a token. Services add {@link AccessRule} beans, which only narrow.
+ */
+@AutoConfiguration(beforeName = {
+    "org.springframework.boot.security.autoconfigure.UserDetailsServiceAutoConfiguration",
+    "org.springframework.boot.security.autoconfigure.web.servlet.ServletWebSecurityAutoConfiguration",
+    "org.springframework.boot.security.oauth2.server.resource.autoconfigure.servlet.OAuth2ResourceServerAutoConfiguration"
+})
+@ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
+@EnableWebSecurity
+@EnableConfigurationProperties(SecurityProperties.class)
+public class ResourceServerAutoConfiguration {
+
+    @Bean
+    JwtDecoder jwtDecoder(SecurityProperties properties) {
+        properties.check();
+        var http = new SimpleClientHttpRequestFactory();
+        http.setConnectTimeout(Duration.ofSeconds(2));
+        http.setReadTimeout(Duration.ofSeconds(3));
+        NimbusJwtDecoder decoder = NimbusJwtDecoder.withJwkSetUri(properties.jwksUrl())
+                .jwsAlgorithms(algorithms -> {
+                    algorithms.add(SignatureAlgorithm.RS256);
+                    algorithms.add(SignatureAlgorithm.ES256);
+                })
+                .restOperations(new RestTemplate(http))
+                .build();
+        decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(
+                JwtValidators.createDefaultWithIssuer(properties.issuer()),
+                // The default timestamp check accepts a token without an expiry.
+                new JwtClaimValidator<Instant>("exp", exp -> exp != null),
+                new JwtClaimValidator<List<String>>("aud",
+                        audience -> audience != null && audience.contains(properties.audience())),
+                new JwtClaimValidator<String>("sub", sub -> sub != null && !sub.isBlank())));
+        return decoder;
+    }
+
+    @Bean
+    SecurityFilterChain platformSecurityFilterChain(HttpSecurity http, JwtDecoder decoder,
+            ObjectProvider<AccessRule> rules, ObjectProvider<SignedEndpoint> signedEndpoints) throws Exception {
+        List<SignedEndpoint> signed = signedEndpoints.orderedStream().toList();
+        if (signed.size() > 1) {
+            throw new IllegalStateException("a service may register only one signed endpoint");
+        }
+        var paths = PathPatternRequestMatcher.withDefaults();
+        SignedEndpoint endpoint = signed.isEmpty() ? null : signed.get(0);
+        RequestMatcher exempt = endpoint == null
+                ? request -> false
+                : paths.matcher(endpoint.method(), endpoint.path());
+
+        var converter = new JwtAuthenticationConverter();
+        converter.setJwtGrantedAuthoritiesConverter(ResourceServerAutoConfiguration::realmRoles);
+        AuthenticationEntryPoint unauthorized = (request, response, error) -> {
+            response.setHeader("WWW-Authenticate", "Bearer");
+            ErrorBody.write(response, 401, "UNAUTHORIZED", "missing or invalid token");
+        };
+        AccessDeniedHandler forbidden =
+                (request, response, error) -> ErrorBody.write(response, 403, "FORBIDDEN", "access denied");
+
+        http.csrf(AbstractHttpConfigurer::disable)
+                .logout(AbstractHttpConfigurer::disable)
+                .requestCache(AbstractHttpConfigurer::disable)
+                .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .oauth2ResourceServer(server -> server
+                        .jwt(jwt -> jwt.decoder(decoder).jwtAuthenticationConverter(converter))
+                        .authenticationEntryPoint(unauthorized)
+                        .accessDeniedHandler(forbidden))
+                .exceptionHandling(e -> e.authenticationEntryPoint(unauthorized).accessDeniedHandler(forbidden))
+                .authorizeHttpRequests(a -> a.anyRequest()
+                        .access(authorization(paths, exempt, rules.orderedStream().toList())));
+        if (endpoint != null) {
+            http.addFilterBefore(new SignatureFilter(endpoint, exempt), AuthorizationFilter.class);
+        }
+        return http.build();
+    }
+
+    private record Matched(RequestMatcher matcher, AccessRule rule) {}
+
+    private static AuthorizationManager<RequestAuthorizationContext> authorization(
+            PathPatternRequestMatcher.Builder paths, RequestMatcher exempt, List<AccessRule> rules) {
+        RequestMatcher health = paths.matcher(HttpMethod.GET, "/actuator/health");
+        RequestMatcher healthGroups = paths.matcher(HttpMethod.GET, "/actuator/health/**");
+        RequestMatcher internal = paths.matcher("/internal/**");
+        List<Matched> narrowing = rules.stream()
+                .map(rule -> new Matched(rule.method() == null
+                        ? paths.matcher(rule.path())
+                        : paths.matcher(rule.method(), rule.path()), rule))
+                .toList();
+        return (authentication, context) -> {
+            var request = context.getRequest();
+            if (request.getDispatcherType() == jakarta.servlet.DispatcherType.ERROR
+                    || health.matches(request) || healthGroups.matches(request) || exempt.matches(request)) {
+                return new AuthorizationDecision(true);
+            }
+            Authentication caller = authentication.get();
+            if (!(caller instanceof JwtAuthenticationToken token) || !token.isAuthenticated()) {
+                return new AuthorizationDecision(false);
+            }
+            boolean allowed = !internal.matches(request) || hasRole(token, "service");
+            for (Matched matched : narrowing) {
+                if (allowed && matched.matcher().matches(request)) {
+                    allowed = satisfies(token, matched.rule());
+                }
+            }
+            return new AuthorizationDecision(allowed);
+        };
+    }
+
+    private static boolean satisfies(JwtAuthenticationToken token, AccessRule rule) {
+        boolean role = rule.roles().isEmpty() || rule.roles().stream().anyMatch(r -> hasRole(token, r));
+        String caller = token.getToken().getClaimAsString("azp");
+        return role && (rule.callers().isEmpty() || (caller != null && rule.callers().contains(caller)));
+    }
+
+    private static boolean hasRole(Authentication caller, String role) {
+        return caller.getAuthorities().stream().anyMatch(a -> ("ROLE_" + role).equals(a.getAuthority()));
+    }
+
+    private static java.util.Collection<GrantedAuthority> realmRoles(Jwt jwt) {
+        if (jwt.getClaims().get("realm_access") instanceof Map<?, ?> access
+                && access.get("roles") instanceof List<?> roles) {
+            return roles.stream()
+                    .filter(String.class::isInstance)
+                    .<GrantedAuthority>map(role -> new SimpleGrantedAuthority("ROLE_" + role))
+                    .toList();
+        }
+        return List.of();
+    }
+}

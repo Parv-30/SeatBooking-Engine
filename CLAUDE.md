@@ -136,9 +136,11 @@ Proposed layout; follow what actually exists in the repo if it differs and updat
 /web
   /site             (React customer site)
   /admin            (React admin console, separate bundle)
+pom.xml             Maven parent and reactor (Spring Boot 4.1.3, Java 21) for libs/events/java and libs/platform/java; services/ledger is not part of it
 /libs
   /events           JSON Schema envelope, fixtures, Go module (seatflow/libs/events), Java module (libs/events/java, Maven), schema compat checker
-  /platform         Go module (seatflow/libs/platform): logx (JSON logs), httpx (correlation/recover/request-log middleware), envx (envelope builder), authn (JWT/JWKS), admission (signed admission tokens), healthcheck (`-healthcheck` probe for distroless images)
+  /platform         java/ (Maven artifact dev.seatflow:seatflow-platform, Spring Boot auto-configurations): web (correlation filter, request log, {code,message} errors), security (JWT resource server, AccessRule, SignedEndpoint, service tokens), outbox (writer, relay), inbox (InboxGuard, EventReader, retry/DLQ error handler); src/test/resources/db/messaging.sql is each service's V1__messaging.sql
+                    Go module (seatflow/libs/platform): logx (JSON logs), httpx (correlation/recover/request-log middleware), envx (envelope builder), authn (JWT/JWKS), admission (signed admission tokens), healthcheck (`-healthcheck` probe for distroless images)
 /deploy
   /compose          docker-compose.yml with profiles; docker-compose.loadtest.yml (override: static JWKS, SEAT_DEV_SEED=1, higher hold concurrency; never part of core)
   /helm             charts for kind/k3d
@@ -168,7 +170,7 @@ make reset         # stop and delete data volumes
 make smoke         # infrastructure + seat + waiting-room checks (tools/checks/*.sh)
 make test          # Go (all modules in GO_MODULES) + Java unit tests (RACE= to disable -race without a C compiler)
 make lint          # gofmt, go vet (all Go modules), shell syntax, compose validation
-make test-int      # Go integration tests (-tags integration) against the running stack (pauses seat/waiting-room meanwhile)
+make test-int      # Go integration tests (-tags integration) against the running stack (pauses seat/waiting-room meanwhile), then mvn -B verify (Java *IT use Testcontainers, so Docker is required)
 make schema-compat # event schema backward-compatibility vs BASE (default origin/main)
 make loadtest      # k6 (outside Compose) on the hot show: SCRIPT=hot-show.js|waiting-room.js, VUS=, RAMP_S=, HOLD_S=; needs the loadtest override up and a seeded show (loadtest/README.md); k6 must be installed
 make reconcile     # loadtest/invariants.sql + Redis-vs-Postgres comparison (Postgres wins, nothing repaired); exit 1 on any discrepancy; SHOW=id limits the Redis comparison
@@ -178,7 +180,7 @@ Targets `up-obs`, `up-ledger`, `seed` are added by later sub-projects; do not st
 
 Makefile recipes use `.RECIPEPREFIX := >` (not tabs); run `make` from Git Bash.
 
-Per-language defaults: Go: `go test ./...`, `go vet ./...`, `golangci-lint run`, `govulncheck ./...`. Java: Maven (`mvn -B -f <module>/pom.xml verify`); no wrapper yet.
+Per-language defaults: Go: `go test ./...`, `go vet ./...`, `golangci-lint run`, `govulncheck ./...`. Java: Maven from the repo root (`mvn -B verify`; `*Test` = unit, `*IT` = integration with Testcontainers); `libs/events/java` also builds alone; no wrapper yet.
 
 ## 8. Coding conventions
 
