@@ -9,6 +9,7 @@ import com.ledger.ledgerservice.service.IdempotencyConflictException;
 import com.ledger.ledgerservice.service.InsufficientFundsException;
 import com.ledger.ledgerservice.service.CannotReverseAReversalException;
 import com.ledger.ledgerservice.service.ReservedAccountRefException;
+import com.ledger.ledgerservice.service.ReversalBlockedException;
 import com.ledger.ledgerservice.service.TransactionAlreadyReversedException;
 import com.ledger.ledgerservice.service.TransactionNotFoundException;
 import com.ledger.ledgerservice.service.CurrencyMismatchException;
@@ -105,6 +106,11 @@ public class ApiExceptionHandler {
 
     @ExceptionHandler(CannotReverseAReversalException.class)
     public ResponseEntity<Map<String, String>> handleCannotReverseAReversal(CannotReverseAReversalException e) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", e.getMessage()));
+    }
+
+    @ExceptionHandler(ReversalBlockedException.class)
+    public ResponseEntity<Map<String, String>> handleReversalBlocked(ReversalBlockedException e) {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", e.getMessage()));
     }
 

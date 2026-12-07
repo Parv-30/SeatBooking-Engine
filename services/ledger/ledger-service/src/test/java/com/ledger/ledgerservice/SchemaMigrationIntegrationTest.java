@@ -153,4 +153,32 @@ class SchemaMigrationIntegrationTest {
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM entries WHERE transaction_id = ?",
                 Integer.class, txnId)).isEqualTo(2);
     }
+
+    @Test
+    void theProviderInrAccountsAreSeeded() {
+        var seeded = jdbcTemplate.queryForList(
+                "SELECT account_ref || ':' || currency || ':' || balance_minor || ':' || status FROM accounts "
+                        + "WHERE currency = 'INR'", String.class);
+
+        assertThat(seeded).containsExactlyInAnyOrder("external-clearing-INR:INR:0:ACTIVE",
+                "merchant-seatflow-revenue-INR:INR:0:ACTIVE");
+    }
+
+    @Test
+    void refundedMinorCannotExceedTheChargedAmount() {
+        UUID charge = UUID.randomUUID();
+        UUID plain = UUID.randomUUID();
+        String insert = "INSERT INTO transactions (id, idempotency_key, request_payload_hash, charged_minor) "
+                + "VALUES (?, ?, repeat('a', 64), ?)";
+        jdbcTemplate.update(insert, charge, "cap-" + charge, 100L);
+        jdbcTemplate.update(insert, plain, "cap-" + plain, null);
+        String refund = "UPDATE transactions SET refunded_minor = ? WHERE id = ?";
+
+        jdbcTemplate.update(refund, 100L, charge);
+        for (var bad : java.util.List.of(new Object[]{101L, charge}, new Object[]{-1L, charge},
+                new Object[]{1L, plain})) {
+            assertThatThrownBy(() -> jdbcTemplate.update(refund, bad))
+                    .hasMessageContaining("ck_refunded_within_charge");
+        }
+    }
 }
