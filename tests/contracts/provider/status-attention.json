@@ -1,0 +1,29 @@
+{
+  "name": "status-attention",
+  "request": {
+    "method": "GET",
+    "path": "/v1/payments/9a000000-0000-4000-8000-000000000001",
+    "headers": {
+      "Authorization": "<any>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "paymentId": "9a000000-0000-4000-8000-000000000001",
+      "reference": "b0000000-0000-4000-8000-000000000001",
+      "status": "processing",
+      "amountMinor": 45000,
+      "currency": "INR",
+      "method": {
+        "type": "CARD"
+      },
+      "amountRefundedMinor": 0,
+      "attention": true
+    }
+  }
+}

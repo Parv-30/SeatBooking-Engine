@@ -4,7 +4,7 @@
     "method": "POST",
     "path": "/v1/payments",
     "headers": {
-      "Authorization": "<any>",
+      "Authorization": "Bearer invalid",
       "Idempotency-Key": "booking:b0000000-0000-4000-8000-000000000001:charge",
       "Content-Type": "application/json"
     },

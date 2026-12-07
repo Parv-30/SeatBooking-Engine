@@ -23,9 +23,25 @@ One set of HTTP examples for the two neighbours SeatFlow's Java services call. S
 - Ids are fixed examples. A replay against a real service substitutes the ids, ownership versions, hold and fencing values it obtained.
 - Several fixtures share one request and differ in the state of the service (for example `create-succeeded` and `create-failed`), so a stub is told which fixture to serve; it cannot choose by the request alone.
 
-## Seat states a replay has to arrange
+## Stubs
 
-Most answers follow from ordinary calls. These do not:
+A stub does not serve a response blindly:
+
+- `reservedUntil` is a fixed example time; the stub replaces it with a time in the future, or Booking treats the reservation as already over.
+- The stub echoes the caller's `bookingId` and seat ids.
+
+## State a replay has to arrange
+
+Most answers follow from ordinary calls. The rest need the state below; a replay may set it with SQL. A fixture is never skipped silently: it is replayed, or it is on the stub-only list.
+
+Stub-only (not replayed against the real service):
+
+| Fixture | Why |
+|---|---|
+| `seat/reserve-internal` | an unexpected error cannot be produced on purpose |
+| `seat/reserve-redis-unavailable` | with Redis down Seat settles on `GENERATION_RECOVERING` within seconds; this answer exists only in the short window before that |
+
+Seat:
 
 | Fixture | Needed state |
 |---|---|
@@ -33,8 +49,25 @@ Most answers follow from ordinary calls. These do not:
 | `reserve-not-bookable` | the show is closed after the hold was taken |
 | `reserve-show-not-found` | a hold exists but the `show_state` row does not; an unknown `showId` alone answers `HOLD_INVALID` |
 | `reserve-expired` | a replay of a reservation past `reservedUntil` that the sweeper has not removed yet |
-| `reserve-in-progress` | a second reserve while the first is still running |
-| `reserve-db-unavailable` | Seat's Postgres unreachable |
+| `reserve-in-progress` | lock the `show_state` row `FOR UPDATE` in psql, send a first reserve (it blocks, for at most 5 s), send the second, then release the lock |
+| `reserve-db-unavailable` | `REVOKE SELECT ON seat.seat_booking FROM seat_app`, then grant it back. Do not stop Postgres: the generation check then fails and the answer becomes `GENERATION_RECOVERING` |
+| `reserve-generation-recovering` | Redis stopped for a few seconds |
+
+Provider:
+
+| Fixture | Needed state |
+|---|---|
+| `create-failed` | a decline test card |
+| `create-processing`, `refund-create`, `refund-replay` | a gateway scenario that leaves the card step unknown |
+| `create-reference-tombstoned` | `resolve` the reference before creating |
+| `resolve-tombstoned` | `resolve` a reference that has no payment |
+| `resolve-failed` | a payment still `PROCESSING` whose capture was not applied |
+| `retry-void-accepted`, `status-attention` | payment status `VOID_ESCALATED` (set by SQL; through ordinary calls it takes about an hour) |
+| `refund-not-succeeded` | a payment that is not `SUCCEEDED` |
+| `refund-retry`, `refund-status-failed` | a `FAILED` refund (card refund refused) |
+| `refund-status-attention` | refund status `ESCALATED` (set by SQL) |
+| `report-transactions` | postings older than 5 s; younger rows are withheld. `next` is present only when more rows follow |
+| `webhook-redeliver` | the id of an existing webhook event |
 
 ## `provider/webhook-signature.json`
 
