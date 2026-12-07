@@ -1,10 +1,17 @@
 package dev.seatflow.platform.security;
 
+import dev.seatflow.platform.web.CorrelationFilter;
 import dev.seatflow.platform.web.ErrorBody;
+import jakarta.servlet.http.HttpServletRequest;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.SmartInitializingSingleton;
@@ -23,6 +30,7 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -44,7 +52,8 @@ import org.springframework.security.web.util.matcher.RequestMatcher;
  * Every service validates tokens itself (CLAUDE.md invariant 12): RS256 or ES256, issuer, audience,
  * expiry. Default rules: health is open, {@code /internal/**} needs the {@code service} role,
  * {@code /admin/**} needs {@code admin}, everything else needs a token. Services add
- * {@link AccessRule} beans, which only narrow, and may not add filter chains of their own.
+ * {@link AccessRule} beans, which only narrow, and may not add filter chains of their own. A refused
+ * admin request is passed to the {@link AdminDenialAudit} beans.
  */
 @AutoConfiguration(beforeName = {
     "org.springframework.boot.security.autoconfigure.UserDetailsServiceAutoConfiguration",
@@ -55,6 +64,8 @@ import org.springframework.security.web.util.matcher.RequestMatcher;
 @EnableWebSecurity
 @EnableConfigurationProperties(SecurityProperties.class)
 public class ResourceServerAutoConfiguration {
+
+    private static final Logger LOG = LoggerFactory.getLogger(ResourceServerAutoConfiguration.class);
 
     @Bean
     JwtDecoder jwtDecoder(SecurityProperties properties) {
@@ -77,7 +88,8 @@ public class ResourceServerAutoConfiguration {
 
     @Bean
     SecurityFilterChain platformSecurityFilterChain(HttpSecurity http, JwtDecoder decoder,
-            ObjectProvider<AccessRule> rules, ObjectProvider<SignedEndpoint> signedEndpoints) throws Exception {
+            ObjectProvider<AccessRule> rules, ObjectProvider<SignedEndpoint> signedEndpoints,
+            ObjectProvider<AdminDenialAudit> denialAudits) throws Exception {
         List<SignedEndpoint> signed = signedEndpoints.orderedStream().toList();
         if (signed.size() > 1) {
             throw new IllegalStateException("a service may register only one signed endpoint");
@@ -94,8 +106,14 @@ public class ResourceServerAutoConfiguration {
             response.setHeader("WWW-Authenticate", "Bearer");
             ErrorBody.write(response, 401, "UNAUTHORIZED", "missing or invalid token");
         };
-        AccessDeniedHandler forbidden =
-                (request, response, error) -> ErrorBody.write(response, 403, "FORBIDDEN", "access denied");
+        RequestMatcher admin = paths.matcher("/admin/**");
+        List<AdminDenialAudit> audits = denialAudits.orderedStream().toList();
+        AccessDeniedHandler forbidden = (request, response, error) -> {
+            if (admin.matches(request)) {
+                report(audits, request);
+            }
+            ErrorBody.write(response, 403, "FORBIDDEN", "access denied");
+        };
 
         http.csrf(AbstractHttpConfigurer::disable)
                 .logout(AbstractHttpConfigurer::disable)
@@ -112,6 +130,31 @@ public class ResourceServerAutoConfiguration {
             http.addFilterBefore(new SignatureFilter(endpoint, exempt), AuthorizationFilter.class);
         }
         return http.build();
+    }
+
+    /** Tells the audit beans about a refused admin request; nothing they do changes the response. */
+    private static void report(List<AdminDenialAudit> audits, HttpServletRequest request) {
+        if (audits.isEmpty()
+                || !(SecurityContextHolder.getContext().getAuthentication() instanceof JwtAuthenticationToken token)) {
+            return;
+        }
+        Set<String> roles = token.getAuthorities().stream()
+                .map(GrantedAuthority::getAuthority)
+                .filter(authority -> authority.startsWith("ROLE_"))
+                .map(authority -> authority.substring("ROLE_".length()))
+                .collect(Collectors.toUnmodifiableSet());
+        var denial = new AdminDenial(token.getToken().getSubject(), roles, request.getMethod(),
+                request.getRequestURI().substring(request.getContextPath().length()),
+                MDC.get(CorrelationFilter.CORRELATION_ID));
+        for (AdminDenialAudit audit : audits) {
+            try {
+                audit.denied(denial);
+            } catch (RuntimeException | Error e) {
+                LOG.atError()
+                        .addKeyValue("exceptionType", e.getClass().getName())
+                        .log("denied admin request was not audited");
+            }
+        }
     }
 
     private record Matched(RequestMatcher matcher, AccessRule rule) {}

@@ -761,7 +761,7 @@ plus in `gateway_sim_db` (must be empty): `SELECT scope FROM sim_operation WHERE
 ### Task 21: Platform additions: back-off, leases, admin guard
 
 **Files:**
-- Create: `libs/platform/java/src/main/java/dev/seatflow/platform/{work/Backoff,work/LeaseClaims,admin/AdminGuard,admin/ApiException}.java` and tests
+- Create: `libs/platform/java/src/main/java/dev/seatflow/platform/{work/Backoff,work/LeaseClaims,admin/AdminGuard,admin/AdminDeniedAuditor,admin/ApiException}.java` and tests
 - Modify: the platform POM (add the Resilience4j Spring Boot starter that matches Boot 4: breakers and bulkheads are required by CLAUDE.md section 8)
 
 **Interfaces:**
@@ -792,9 +792,11 @@ UPDATE <t> SET lease_owner = ?, lease_expires_at = now() + make_interval(secs =>
  RETURNING <id>
 ```
 
-`AdminGuard.run`: without `ROLE_admin` write `AdminActionDenied` (own transaction, topic `admin.actions`, key = targetId, actor = caller) and throw `ApiException(403,"FORBIDDEN")`; run `work`; on `ApiException` or other failure write `AdminActionFailed` with the result code in a new transaction after rollback, then rethrow. Success is audited by the business event, not here. Admin routes use the default "authenticated" rule so that this guard sees non-admins.
+`AdminGuard.run`: run `work`; on `ApiException` or other failure write `AdminActionFailed` with the result code in a new transaction after rollback, then rethrow. Success is audited by the business event, not here.
 
-- [ ] **Step 1: Failing tests.** For CHECKOUT: `delay(0,0.0)=375ms`, `delay(0,1.0)=625ms`, `delay(10,0.5)=30s`. Lease IT: two threads claiming 100 rows get disjoint sets; an expired lease is re-claimed. Guard IT: customer token -> 403 and one outbox row `AdminActionDenied`; `work` throwing `ApiException(409,"X")` inside a transaction -> rollback plus one `AdminActionFailed`.
+Denials never reach a controller: A5's platform chain requires `ROLE_admin` on `/admin/**` and hands each refused authenticated request to the `AdminDenialAudit` beans. `AdminDeniedAuditor implements AdminDenialAudit` (registered by auto-configuration in a service with an outbox) writes `AdminActionDenied` in its own transaction (topic `admin.actions`, key = targetId): `targetId` = the first UUID segment of `AdminDenial.path`, else the path; `action` = method + " " + path with that segment replaced by `{id}`; `resultCode` = `FORBIDDEN`, no `reasonCode`; actor id = `actorId`, actor role = `support` or `customer` if held, else `system`. A failure to write is logged by the platform and the response stays 403. Add no security chain and no `AccessRule` for this.
+
+- [ ] **Step 1: Failing tests.** For CHECKOUT: `delay(0,0.0)=375ms`, `delay(0,1.0)=625ms`, `delay(10,0.5)=30s`. Lease IT: two threads claiming 100 rows get disjoint sets; an expired lease is re-claimed. Guard IT: customer token on an `/admin/**` route (also with `HEAD`) -> 403 and one outbox row `AdminActionDenied`; with the outbox table unavailable still 403; `work` throwing `ApiException(409,"X")` inside a transaction -> rollback plus one `AdminActionFailed`.
 - [ ] **Step 2:** `mvn -B -pl libs/platform/java -am verify` -> FAIL. **Step 3:** Implement. **Step 4:** PASS.
 - [ ] **Step 5: Commit** `git add libs/platform/java && git commit -m "feat(platform-java): leases, back-off and admin guard" -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"`
 
@@ -988,11 +990,11 @@ Worker (1 s tick, `LeaseClaims` on `payment`):
 ### Task 26: Webhook receiver, matching and settlement (P6, P7, P9, P10)
 
 **Files:**
-- Create: `payment:{webhook/SignatureVerifier,webhook/WebhookSignatureFilter,webhook/WebhookController,webhook/WebhookHandler,app/Matcher,app/SettlementService,app/MismatchVerifier}.java`
+- Create: `payment:{webhook/SignatureVerifier,webhook/WebhookSecurityConfig,webhook/WebhookController,webhook/WebhookHandler,app/Matcher,app/SettlementService,app/MismatchVerifier}.java`
 - Test: `payment-test:{webhook/WebhookSignatureTest,app/MatcherTest,WebhookReceiverIT,StatusQueryIT,MismatchedPostingIT,LatePostingAfterFailedIT,PaymentAttentionIT}`
 
 **Interfaces:**
-- `POST /v1/provider/webhooks`, registered as the single exempt method and path of A5's security configuration together with `WebhookSignatureFilter`. 401 on bad signature; 413 above 16 KB; 200 only after commit.
+- `POST /v1/provider/webhooks`: `WebhookSecurityConfig` declares one bean `SignedEndpoint(HttpMethod.POST, "/v1/provider/webhooks", verifier)`, where the `RequestSignatureVerifier` passes the `X-Ledger-Signature` header and the raw bytes to `SignatureVerifier.verify`. The signature check is supplied only this way: no servlet filter and no `SecurityFilterChain` (A5 fails startup on one). The platform answers 401 on a bad signature and 413 above 16 KB, and the controller reads the verified bytes; 200 only after commit.
 - `PROVIDER_WEBHOOK_SECRETS` (comma list).
 
 ```java
