@@ -38,6 +38,8 @@ All Global Constraints of Part A apply unchanged. In addition:
 - TDD for every task: write the listed tests, run them and see them fail for the stated reason, implement, run them green, then run the whole module (`mvn -B ... verify`) and `make lint`, then commit. Never edit an existing test to make it pass without saying why in the commit body.
 - Every commit ends with the trailer `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`.
 - Alerts are a counter `seatflow_alert_total{code}` plus one `ERROR` log line with `alert=<code>`; tests assert the counter.
+- A "PASS" step counts only if every named test appears in the surefire or failsafe output with a non-zero run count; `NF` must not turn "nothing ran" into success.
+- Every `ledger-service` IT added by Tasks 6 to 14 sets `holds.enabled=false` and `ledger.outbox.enabled=false` on the class (`@SpringBootTest(properties = ...)` or `@DynamicPropertySource`). Both default to `true`, and the poster then calls a Holds Service that does not exist for any debit of a non-clearing account (`HoldsServiceUnavailableException`). Do not put them in `application-test.yml`: existing holds tests rely on the default. From Task 7 on, provider ITs also set `ledger.merchant.enabled=true` with test values for the keys, secrets, webhook URL and gateway service key.
 - Crash tests inject failure through a package-private hook interface (`CrashHooks`, no-op bean by default) that throws at the named point, then run the recovery sweep by calling its method directly.
 - Time is read from the database (`SELECT now()`) for deadline decisions; unit tests of pure logic take an `Instant` parameter.
 
@@ -162,14 +164,32 @@ Dependencies: 1 before 2, 7, 22, 29. 3 -> 4 -> 5. 6 needs 3 (failsafe plugin). 6
 ### Task 3: Two connectors and card tokenization (D4)
 
 **Files:**
-- Modify: `services/ledger/pom.xml` (add `maven-failsafe-plugin` to `pluginManagement` with the same `-Duser.timezone=UTC` argLine as surefire; both modules declare it, otherwise `*IT` classes never run), both module POMs, `gateway-simulator/src/main/resources/application.yml`, `sim:domain/SupportedCurrencies.java` (add `INR`). A2 left RabbitMQ in the standalone `services/ledger` stack for the simulator; it stays there. With `sim.legacy.enabled=false` the simulator must start with no broker (also set `management.health.rabbit.enabled=false` from the same variable)
+- Modify: `services/ledger/pom.xml` (add `maven-failsafe-plugin` to `pluginManagement`, block below; both modules declare it, otherwise `*IT` classes never run), both module POMs, `gateway-simulator/src/main/resources/application.yml`, `gateway-simulator/src/test/resources/application-test.yml` (`sim.public-port: -1` and test values for `sim.service-key`, `sim.publishable-keys`, `sim.cors.allowed-origins`), `services/ledger/{docker-compose.yml,.env.example,Makefile}` (see Config), `sim:domain/SupportedCurrencies.java` (add `INR`). A2 left RabbitMQ in the standalone `services/ledger` stack for the simulator; it stays there. With `sim.legacy.enabled=false` the simulator must start with no broker (also set `management.health.rabbit.enabled=false` from the same variable)
 - Create: `gateway-simulator/src/main/resources/db/migration/V3__card_gateway.sql`, `sim:card/{ConnectorConfig,ConnectorGuardFilter,TokenController,TokenService,TokenRateLimiter,CorsConfig,Luhn,TestCards}.java`, `gateway-simulator/README.md`
 - Test: `sim-test:card/{LuhnTest,NoPanInLogsTest,TokenizeCorsAndRateLimitIT,PublicConnectorExposesOnlyTokenizeIT}`
 
 **Interfaces:**
 - Produces: `POST /v1/card-tokens` on the public connector. Request `{"number":"4111111111111111","expiryMonth":12,"expiryYear":2030,"cvc":"123"}`, header `Authorization: Bearer pk_test_…`. `201 {"token":"tok_<32 hex>","last4":"1111","brand":"VISA","expiresAt":"…"}`. Errors `{code,message}`: 401 `BAD_KEY`, 422 `INVALID_CARD` (message never echoes input), 429 `RATE_LIMITED`, 413.
-- Config: `sim.public-port` (8085 in container), internal port = `server.port` (8084); `SIM_PUBLISHABLE_KEYS`, `SIM_CORS_ALLOWED_ORIGINS`, `SIM_SERVICE_KEY`, `sim.tokenize.per-minute=30`, `burst=10`, `sim.card.enabled=true`, `sim.legacy.enabled` (default true; false in SeatFlow, disables deposit/withdrawal controllers, Rabbit listener, sweep and outbox poller with `@ConditionalOnProperty`).
+- Config: `sim.public-port` (env `SIM_PUBLIC_PORT`, default 8085; `-1` = no public connector, the test default, so cached Spring test contexts never fight over a fixed port; `0` = random port, used by the ITs and tests that call the public connector), internal port = `server.port` (8084); `SIM_PUBLISHABLE_KEYS`, `SIM_CORS_ALLOWED_ORIGINS`, `SIM_SERVICE_KEY`, `sim.tokenize.per-minute=30`, `burst=10`, `sim.card.enabled=true`, `sim.legacy.enabled` (default true; false in SeatFlow, disables deposit/withdrawal controllers, Rabbit listener, sweep and outbox poller with `@ConditionalOnProperty`).
+- `SIM_SERVICE_KEY` and `SIM_PUBLISHABLE_KEYS` have no fallback, so the standalone stack needs them too: add both to the simulator's `environment:` in `services/ledger/docker-compose.yml` as `${VAR:?}`, add placeholders to `.env.example`, and make `make env` append any `.env.example` variable that an existing `.env` lacks (it only copies a missing file today).
 - `TokenService.consume(String token, String operationKey)` returns the stored token row; second consume with another key throws `InvalidTokenException`; same key returns the row.
+
+Failsafe (this reactor does not inherit `spring-boot-starter-parent`, so version, executions and `classesDirectory` are all required: without executions no `*IT` runs, and without `classesDirectory` the repackaged jar hides the classes):
+
+```xml
+<plugin>
+  <groupId>org.apache.maven.plugins</groupId>
+  <artifactId>maven-failsafe-plugin</artifactId>
+  <version>3.5.4</version>
+  <configuration>
+    <argLine>-Duser.timezone=UTC</argLine>
+    <classesDirectory>${project.build.outputDirectory}</classesDirectory>
+  </configuration>
+  <executions>
+    <execution><goals><goal>integration-test</goal><goal>verify</goal></goals></execution>
+  </executions>
+</plugin>
+```
 
 Migration (all card tables, used by Tasks 3 to 5):
 
@@ -188,16 +208,17 @@ CREATE TABLE sim_operation (
 CREATE TABLE sim_tombstone (scope text PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now());
 ```
 
-The connector guard (everything else on the public port is 404, internal needs the key):
+The connector guard (everything else on the public port is 404; on the internal port only the card routes `/v1/**` need the key, so the legacy routes, their tests and the standalone `smoke.sh` behave as before). `ConnectorConfig.isPublic` compares with the public connector's actual bound port (`Connector.getLocalPort()`), never with the configured value, and is false when there is no public connector:
 
 ```java
 protected void doFilterInternal(HttpServletRequest req, HttpServletResponse res, FilterChain chain)
         throws IOException, ServletException {
-    boolean tokenize = "/v1/card-tokens".equals(req.getRequestURI())
+    String path = req.getServletPath();   // decoded and normalised, unlike getRequestURI()
+    boolean tokenize = "/v1/card-tokens".equals(path)
             && ("POST".equals(req.getMethod()) || "OPTIONS".equals(req.getMethod()));
-    if (req.getLocalPort() == publicPort) {
+    if (connectors.isPublic(req.getLocalPort())) {
         if (!tokenize) { res.setStatus(404); return; }
-    } else if (!isHealth(req) && !MessageDigest.isEqual(
+    } else if (path.startsWith("/v1/") && !MessageDigest.isEqual(
             serviceKey, bytes(req.getHeader("X-Sim-Service-Key")))) {
         res.setStatus(401); return;
     }
@@ -208,11 +229,11 @@ protected void doFilterInternal(HttpServletRequest req, HttpServletResponse res,
 - [ ] **Step 1: Write failing tests.**
   - `LuhnTest`: `4111111111111111` true, `4111111111111112` false, 11 and 20 digit strings false.
   - `TokenizeCorsAndRateLimitIT`: preflight from allowed origin `http://localhost:5173` answers 200 with that `Access-Control-Allow-Origin` and no `Allow-Credentials`; `http://evil.test` gets no CORS header; 10 rapid posts succeed and the 11th is 429; 2 049-byte body is 413; wrong key 401; expiry `1/2020` is 422.
-  - `PublicConnectorExposesOnlyTokenizeIT`: on the public port `GET /actuator/health`, `POST /v1/charges`, `POST /deposits` are 404; on the internal port without the key 401.
+  - `PublicConnectorExposesOnlyTokenizeIT`: on the public port `GET /actuator/health`, `POST /v1/charges`, `POST /simulator/deposits` are 404; on the internal port `POST /v1/charges` without the key is 401, while `/actuator/health` and `/simulator/deposits` are not.
   - `NoPanInLogsTest`: capture all log output at TRACE for the application packages and Spring web while posting a valid card, an invalid card, malformed JSON containing the number, and a rate-limited request; assert neither `4111111111111111` nor `"123"` as CVC value appears in logs, response bodies or any column of any table.
 - [ ] **Step 2:** `mvn -B -f services/ledger/pom.xml -pl gateway-simulator -am verify -Dtest='LuhnTest,NoPanInLogsTest' -Dit.test='*Tokeni*,PublicConnector*' NF` -> FAIL (classes missing).
 - [ ] **Step 3: Implement.** The request DTO overrides `toString()` to `"CardRequest[redacted]"`; `HttpMessageNotReadableException` handler returns a fixed message without the cause; add a second Tomcat connector through a `TomcatServletWebServerFactory` customizer; the limiter is an in-memory token bucket keyed by `req.getRemoteAddr()` (one instance; the simulator is a single replica).
-- [ ] **Step 4:** Run Step 2 again and the whole module -> PASS (legacy tests unchanged).
+- [ ] **Step 4:** Run Step 2 again and the whole module -> PASS (legacy tests unchanged; the failsafe summary shows a non-zero count). Then, from a fresh volume, `make -C services/ledger down env up smoke-test` -> PASS, and `down`.
 - [ ] **Step 5: Commit** `git add services/ledger && git commit -m "feat(sim): card tokenization on a public connector" -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"`
 
 ### Task 4: Charges, capture, void, refund and key resolve
@@ -287,7 +308,7 @@ Rule: `*_APPLIED` commits the effect and the operation row, then stalls or answe
 
 **Files:**
 - Create: `services/ledger/ledger-service/src/main/resources/db/migration/V12__provider_postings.sql`, `ledger:service/{RefundCapExceededException,ReversalBlockedException}.java`
-- Modify: `ledger:service/{PostingOptions,TransactionPoster}.java`
+- Modify: `ledger:service/{PostingOptions,TransactionPoster}.java`, `ledger:api/error/ApiExceptionHandler.java` (`ReversalBlockedException` -> 409)
 - Test: `ledger-test:{RefundCapConcurrencyIT,ReversalVsRefundIT}`, `SchemaMigrationIntegrationTest`
 
 **Interfaces:**
@@ -324,12 +345,13 @@ ON CONFLICT (account_ref) DO NOTHING;
 
 The new columns are **not** mapped on the JPA `Transaction` entity (so an entity save can never overwrite `refunded_minor`); they are written with `JdbcTemplate` in the poster's transaction.
 
-Cap logic inside `doPostInTransaction`, after both account locks and the balance checks:
+Cap logic inside `doPostInTransaction`, after both account locks and the status and currency checks and **before** the funds check. The revenue account is funds-checked, so in the other order a refund over the cap, or a reversal after a partial refund, fails with `InsufficientFundsException` instead of the exceptions the tests and Task 12 expect:
 
 ```java
 if (options.refundOf() != null) {
     ChargeRow c = lockCharge(options.refundOf());   // SELECT status, transaction_type, charged_minor,
-                                                    // refunded_minor FROM transactions WHERE id=? FOR UPDATE
+                                                    // refunded_minor, refund_of_transaction_id
+                                                    // FROM transactions WHERE id=? FOR UPDATE
     if (c == null || !"CHARGE".equals(c.type()) || !"POSTED".equals(c.status())
             || c.refundedMinor() + request.amountMinor() > c.chargedMinor()) {
         throw new RefundCapExceededException(options.refundOf());
@@ -341,7 +363,7 @@ if (options.reversalOfTransactionId() != null) {
         throw new ReversalBlockedException(options.reversalOfTransactionId());   // 409
     }
 }
-// ... saveAndFlush(transaction), then:
+// ... funds check, saveAndFlush(transaction), then:
 jdbc.update("UPDATE transactions SET reference=?, metadata=?::jsonb, charged_minor=?, "
         + "refund_of_transaction_id=? WHERE id=?",
         options.reference(), options.metadataJson(),
@@ -374,6 +396,7 @@ Lock order is always accounts (id order), then the original charge row. `derived
 **Interfaces:**
 - Produces: `record MerchantContext(String merchantId)` set as request attribute `merchant` for `/v1/**`; `class ProviderError extends RuntimeException { ProviderError(int status, String code) ; Map<String,Object> extra }` rendered `{code,message,…extra}`.
 - Env: `LEDGER_MERCHANT_SECRET_KEYS` (comma list, `sk_test_<keyId>_<64 hex>`, 1 or 2), `LEDGER_WEBHOOK_SECRETS` (1 or 2), `LEDGER_WEBHOOK_URL`. `ledger.merchant.enabled` (default false so legacy tests need no keys). `ledger.api.legacy.enabled` (default true; SeatFlow false) makes `/transactions`, `/accounts`, `/wallets`, `/transfers`, `/reconciliation` answer 404.
+- `ledger.merchant.enabled=false` removes the **whole provider surface**: `ApiKeyFilter`, `MerchantBootstrap`, the webhook dispatcher and controller, every provider controller and service, `CardGatewayClient`, all drivers and sweeps (Tasks 7 to 14) carry `@ConditionalOnProperty(name = "ledger.merchant.enabled", havingValue = "true")` (as does the test probe). No `/v1/**` route then exists, so none is ever served without the key filter, and the key, secret and gateway placeholders (no fallback) are read only by those beans, so existing tests and the standalone stack start without them. `LegacyApiGate` is independent of it. `application.yml`: `ledger.merchant.enabled: ${LEDGER_MERCHANT_ENABLED:false}`.
 
 Migration (all provider tables):
 
@@ -431,8 +454,8 @@ if (!MessageDigest.isEqual(given, stored) || key.isEmpty()) return unauthorized(
 
 Bootstrap (one transaction, on start): upsert merchant `seatflow`; for each listed key: insert if unknown; if known with another hash, **throw** `IllegalStateException("key id <id> has a different secret")`; mark ids not listed `REVOKED`. Webhook secrets are read from the environment only, never stored.
 
-- [ ] **Step 1: Failing tests.** `ApiKeyAuthIT` (probe controller under `/v1/test-probe` in test sources): no header 401, wrong secret 401, revoked 401, publishable key 401, valid 200 with `merchantId=seatflow`; the secret never appears in captured logs. `MerchantBootstrapIT`: second start with the same keys is a no-op; with an extra key both work; dropping the first revokes it; same id with a new secret fails startup. `LegacyApiGateIT` (`legacy.enabled=false`): `GET /accounts`, `POST /transactions` with `X-Internal-Caller: x`, `GET /reconciliation/runs` are 404. `SchemaMigrationIntegrationTest`: add the five new table names to the exact list.
-- [ ] **Step 2:** `mvn -B -f services/ledger/pom.xml -pl ledger-service -am verify -Dtest=SchemaMigrationIntegrationTest -Dit.test='ApiKey*,MerchantBootstrap*,LegacyApiGate*' NF` -> FAIL. **Step 3:** Implement. **Step 4:** module PASS.
+- [ ] **Step 1: Failing tests.** `ApiKeyAuthIT` (probe controller under `/v1/test-probe` in test sources): no header 401, wrong secret 401, revoked 401, publishable key 401, valid 200 with `merchantId=seatflow`; the secret never appears in captured logs. `MerchantBootstrapIT`: second start with the same keys is a no-op; with an extra key both work; dropping the first revokes it; same id with a new secret fails startup. `LegacyApiGateIT` (`legacy.enabled=false`): `GET /accounts`, `POST /transactions` with `X-Internal-Caller: x`, `GET /reconciliation/runs` are 404. `ProviderSurfaceOffIT` (default properties, no merchant variables): the context starts, there is no `ApiKeyFilter` or `MerchantBootstrap` bean and no handler mapping under `/v1/`. `SchemaMigrationIntegrationTest`: add the five new table names to the exact list.
+- [ ] **Step 2:** `mvn -B -f services/ledger/pom.xml -pl ledger-service -am verify -Dtest=SchemaMigrationIntegrationTest -Dit.test='ApiKey*,MerchantBootstrap*,LegacyApiGate*,ProviderSurfaceOff*' NF` -> FAIL. **Step 3:** Implement. **Step 4:** module PASS.
 - [ ] **Step 5: Commit** `git add services/ledger && git commit -m "feat(ledger): merchant API keys, provider tables, legacy API switch" -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"`
 
 ### Task 8: Signed webhooks and dispatcher
@@ -478,7 +501,7 @@ UPDATE webhook_event SET next_attempt_at = now() + interval '30 seconds'
  RETURNING id, merchant_id, body, attempts, created_at;
 ```
 
-Send outside any transaction (connect 1 s, read 5 s, fresh `t` and signature per attempt). 2xx -> `DELIVERED`. Else `attempts+1`, delay `min(2^(attempts-1) s, 5 min)`; if `now - created_at > 24 h` -> `DEAD` and alert. Redeliver sends once immediately: 2xx marks `DELIVERED`, failure leaves the row `DEAD` (`created_at` is never changed).
+Send outside any transaction, the claimed rows concurrently (virtual threads) so that a batch ends well inside the 30 s claim; one after another, 20 slow sends would outlive it and another replica would resend (connect 1 s, read 5 s, fresh `t` and signature per attempt). 2xx -> `DELIVERED`. Else `attempts+1`, delay `min(2^(attempts-1) s, 5 min)`; if `now - created_at > 24 h` -> `DEAD` and alert. Redeliver sends once immediately: 2xx marks `DELIVERED`, failure leaves the row `DEAD` (`created_at` is never changed).
 
 - [ ] **Step 1: Failing tests.** `WebhookSignerTest`: with the fixture, `header([secret], 1765000000, body)` equals `t=1765000000,v1=269b0f39…8ad` (full value from the file); two secrets give both `v1` values in order. `WebhookDispatcherIT` with a local HTTP sink: `crashBeforeSend` (enqueue, new dispatcher instance delivers); `deadAndRedeliver` (sink 500, row aged 25 h -> `DEAD`, alert; sink healthy, redeliver -> `DELIVERED`, same event id); `twoReplicas` (200 events, two dispatchers in parallel, each id received exactly once); rollback of the enqueuing transaction leaves no row.
 - [ ] **Step 2:** `... -pl ledger-service -am verify -Dtest=WebhookSignerTest -Dit.test=WebhookDispatcherIT NF` -> FAIL. **Step 3:** Implement. **Step 4:** module PASS.
@@ -498,6 +521,7 @@ Send outside any transaction (connect 1 s, read 5 s, fresh `t` and signature per
   - `POST /v1/payments` (header `Idempotency-Key`), `GET /v1/payments/{paymentId}`, `GET /v1/payments/by-reference/{reference}`, `POST /v1/payments/by-reference/{reference}/resolve`, shapes of RFC 9.2. `PaymentView(UUID paymentId, String reference, String status /*processing|succeeded|failed*/, long amountMinor, String currency, MethodView method, UUID ledgerTransactionId, String failureCode, long amountRefundedMinor, boolean attention)`.
   - `ProviderPayment PaymentStore.lock(UUID paymentId)` (`SELECT ... FOR UPDATE`), `boolean PaymentStore.move(UUID id, Status from, Status to, String failureCode, UUID ledgerTxnId)`.
   - `PostOutcome PaymentPostingService.post(UUID paymentId)` with `enum PostOutcome { POSTED, NOT_ALLOWED, IMPOSSIBLE, CONFLICT }`.
+  - `boolean PaymentService.postingExhausted(UUID paymentId)`: one transaction, payment row locked; moves `CAPTURED` to `VOID_PENDING` only if no transaction exists under `pay:{id}`, and returns whether it moved. Task 10's driver calls it after the 20th failed posting attempt.
 - Transition grid is RFC 5.5. `ProviderPaymentTransitionTableTest` holds it as a literal table `(status, trigger) -> next status, "-" or "!"` for all 6 states and every trigger row, evaluated against the pure `ProviderPaymentMachine.next(Status, Trigger)`.
 
 Request hash (token and metadata are excluded):
@@ -559,7 +583,7 @@ The caller (not transactional) catches poster exceptions after rollback and appl
   - `RequestHashTest`: this request hashes to `0ed997f387114984dd07ec2c39fad05d7c43ce5c272d95a393a120707c17b446`; changing the token or `metadata` does not change it.
   - `ProviderReplayBeforeValidationIT`: create, then set `capture_by` to the past and resend: 200, `X-Idempotent-Replay: true`, same `paymentId`; different amount with the same key: 409 `IDEMPOTENCY_CONFLICT`; new key same reference: 409 `REFERENCE_ALREADY_USED`.
   - `ProviderCreateVsResolveIT`: 100 races create vs resolve of one reference: either one payment and no tombstone, or one tombstone and no payment.
-  - `ProviderResolveVsPostingIT`: on a payment set to `CAPTURED`, 100 races of `post` against "attempts exhausted" with `resolve` also running: result is `SUCCEEDED` with exactly one `CHARGE`, or `VOID_PENDING` with none.
+  - `ProviderResolveVsPostingIT`: on a payment set to `CAPTURED`, 100 races of `post` against `postingExhausted` with `resolve` also running: result is `SUCCEEDED` with exactly one `CHARGE`, or `VOID_PENDING` with none.
   - `ProviderPostingIT.conflictNeverVoids`: pre-insert a transaction under `pay:{id}` with another reference: payment is not `FAILED`, not `VOID_PENDING`, alert counted.
   - `ProviderPostingIT.postsCharge`: a payment set to `CAPTURED` posts one `CHARGE` clearing -> revenue and one `payment.succeeded` webhook row; another merchant's `paymentId` -> 404.
 - [ ] **Step 2:** `mvn -B -f services/ledger/pom.xml -pl ledger-service -am verify -Dtest='RequestHashTest,ProviderPaymentTransitionTableTest' -Dit.test='Provider*IT' NF` -> FAIL.
@@ -570,7 +594,7 @@ The caller (not transactional) catches poster exceptions after rollback and appl
 
 **Files:**
 - Create: `ledger:gateway/{CardGatewayClient,GatewayResult}.java`, `ledger:provider/{CardPaymentDriver,ProviderRecoverySweep}.java` (the sweep runs every 1 s and claims unfinished payments with the Task 8 claim pattern on `next_attempt_at`)
-- Modify: `PaymentService`, `application.yml` (`ledger.gateway.url`, `ledger.gateway.service-key`, connect 500 ms, read 3 s)
+- Modify: `PaymentService`, `application.yml` (`ledger.gateway.url: ${LEDGER_GATEWAY_URL:http://localhost:8084}`, `ledger.gateway.service-key: ${LEDGER_GATEWAY_SERVICE_KEY}`, connect 500 ms, read 3 s)
 - Test: `ledger-test:provider/{ProviderRecoveryIT,CardPaymentIT}`, stub `ledger-test:testsupport/StubCardGateway.java` (implements the Task 4 table in memory with settable scenarios and an operation log)
 
 **Interfaces:**
@@ -592,7 +616,7 @@ GatewayResult resolve(String key);     // tombstoned -> Refused("TOMBSTONED")
 void CardPaymentDriver.advance(UUID paymentId);
 ```
 
-`advance`, one step per call, never holding a row lock across HTTP: `PROCESSING` without `gateway_charge_id` -> `authorize("{id}:authorize:{n}")` (a replay returns the earlier answer); `Refused` -> `FAILED`; `Ok` -> store charge id -> `capture("{id}:capture:{n}")`; `Ok` -> conditional `PROCESSING -> CAPTURED`; if that update finds `FAILED` -> `VOID_PENDING` and alert; `CAPTURED` -> `PaymentPostingService.post`. `Unknown` leaves the state and schedules back-off. Attempt numbers rise only after a `Refused` of that same operation. Capture refused with `CAPTURE_DEADLINE_PASSED` -> `FAILED` and `auth_void_status='PENDING'`. 20 failed posting attempts with no `pay:{id}` row -> `VOID_PENDING`.
+`advance`, one step per call, never holding a row lock across HTTP: `PROCESSING` without `gateway_charge_id` -> `authorize("{id}:authorize:{n}")` (a replay returns the earlier answer); `Refused` -> `FAILED`; `Ok` -> store charge id -> `capture("{id}:capture:{n}")`; `Ok` -> conditional `PROCESSING -> CAPTURED`; if that update finds `FAILED` -> `VOID_PENDING` and alert; `CAPTURED` -> `PaymentPostingService.post`. `Unknown` leaves the state and schedules back-off. Attempt numbers rise only after a `Refused` of that same operation. Capture refused with `CAPTURE_DEADLINE_PASSED` -> `FAILED` and `auth_void_status='PENDING'`. 20 failed posting attempts with no `pay:{id}` row -> `VOID_PENDING` (`PaymentService.postingExhausted`, Task 9).
 
 `resolve` for a card in `PROCESSING`: call `gateway.resolve("{id}:capture:{n}")` outside the lock, then conditionally: tombstoned -> `FAILED`, and `auth_void_status='PENDING'` if an authorization exists (or may exist: an authorize outcome that is unknown is first read with `operation("{id}:authorize:{n}")`); captured -> `CAPTURED`; no answer -> `VOID_PENDING`. A tombstoned capture key is terminal for every attempt number. The left-over authorization is voided by the tracked void of Task 11.
 
@@ -671,7 +695,8 @@ Driver: if not `card_refunded` -> if `card_attempt_refused` raise `card_attempt`
 - The standalone `services/ledger` stack that A2 left is unchanged; this task adds the SeatFlow deployment. Do not run both at once.
 - Profile `ledger`: `ledger-postgres` (384m; databases `ledger_db`, `gateway_sim_db`; roles `ledger_owner` (Flyway), `ledger_app` (runtime, default privileges SELECT, INSERT, UPDATE, DELETE on the owner's tables), `sim_app`), `ledger-service` (512m, `SERVER_PORT=8080`, no host port), `gateway-simulator` (384m, `127.0.0.1:8095` -> public connector 8085, internal 8084 unpublished). No RabbitMQ.
 - Networks: `default` (SeatFlow), `provider` (all ledger containers), `provider-edge` (`ledger-service`, `payment` only). `payment` joins `default` and `provider-edge`.
-- ledger-service env: `HOLDS_ENABLED`, `FX_ENABLED`, `FX_TRANSFER_SWEEP_ENABLED`, `LEDGER_OUTBOX_ENABLED` all `"false"`; `LEDGER_API_LEGACY_ENABLED=false`, `LEDGER_MERCHANT_ENABLED=true`, `LEDGER_WEBHOOK_URL=http://payment:8080/v1/provider/webhooks`. Simulator: `SIM_LEGACY_ENABLED=false`.
+- ledger-service env: `HOLDS_ENABLED`, `FX_ENABLED`, `FX_TRANSFER_SWEEP_ENABLED`, `LEDGER_OUTBOX_ENABLED` all `"false"`; `LEDGER_API_LEGACY_ENABLED=false`, `LEDGER_MERCHANT_ENABLED=true`, `LEDGER_WEBHOOK_URL=http://payment:8080/v1/provider/webhooks`, `LEDGER_MERCHANT_SECRET_KEYS=${LEDGER_MERCHANT_SECRET_KEYS}`, `LEDGER_WEBHOOK_SECRETS=${LEDGER_WEBHOOK_SECRETS}`, `LEDGER_GATEWAY_URL=http://gateway-simulator:8084`, `LEDGER_GATEWAY_SERVICE_KEY=${SIM_SERVICE_KEY}`, plus its database variables.
+- gateway-simulator env: `SIM_LEGACY_ENABLED=false`, `SIM_PUBLIC_PORT=8085`, `SIM_SERVICE_KEY=${SIM_SERVICE_KEY}`, `SIM_PUBLISHABLE_KEYS=${LEDGER_PUBLISHABLE_KEY}`, `SIM_CORS_ALLOWED_ORIGINS=http://localhost:5173`, plus its database variables. Secrets use `${VAR:?}`.
 - `make env` appends when absent: `LEDGER_DB_OWNER_PASSWORD`, `LEDGER_DB_APP_PASSWORD`, `LEDGER_DB_SUPERUSER_PASSWORD`, `SIM_DB_PASSWORD`, `PROVIDER_API_KEY=sk_test_k1_$(openssl rand -hex 32)`, `LEDGER_MERCHANT_SECRET_KEYS` (same value), `LEDGER_PUBLISHABLE_KEY=pk_test_$(openssl rand -hex 16)`, `LEDGER_WEBHOOK_SECRETS=whsec_$(openssl rand -hex 32)`, `PROVIDER_WEBHOOK_SECRETS` (same value), `SIM_SERVICE_KEY`. Values are never printed.
 
 - [ ] **Step 1:** Add `$(COMPOSE) --profile core --profile ledger config -q` to `make lint` and an assertion that the config lists `ledger-service` -> FAIL (profile missing).
@@ -1234,7 +1259,7 @@ B5 (one transaction, booking locked): if `payment_requested_at` is already set -
 
 `StartPaymentStep`: `Accepted` -> set `payment_id`, null `card_token`, done; `NoPayment` -> B7 with release `PAYMENT_FAILED` (if still `AWAITING_PAYMENT`/`PAYMENT_UNKNOWN`); `Retry` -> back-off and alert, no state change (deadline sweeps bound it). Every exit from the checkout states nulls `card_token`.
 
-- [ ] **Step 1: Failing tests.** `crashBeforeCall`; `definitiveRejection` (both codes -> `FAILED_PAYMENT`, release); `otherErrorsRetry` (400, 401, 404, 422, 429, 500, timeout: unchanged, retried); second `pay` with another token returns the same view, one Payment call; `pay` after `pay_by` 409; token null after accept.
+- [ ] **Step 1: Failing tests.** `crashBeforeCall`; `definitiveRejection` (both codes -> `FAILED_PAYMENT`, release); `otherErrorsRetry` (400, 401, 404, 422, 429, 500, timeout: unchanged, retried); `replayAfterPayBy` (RFC F30: Payment accepted, crash before the saga recorded it, retried after `pay_by`: the stub replays 202, `payment_id` is stored, no B7); second `pay` with another token returns the same view, one Payment call; `pay` after `pay_by` 409; token null after accept.
 - [ ] **Step 2:** `... -Dit.test=PaymentStartIT NF` -> FAIL. **Step 3:** Implement. **Step 4:** PASS.
 - [ ] **Step 5: Commit** `git add services/booking && git commit -m "feat(booking): start payment" -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"`
 
@@ -1276,7 +1301,7 @@ Effects (each row is one transaction):
 
 **Files:**
 - Create: `booking:saga/{DeadlineSweep,MissingEventSweep}.java`
-- Test: `booking-test:{FlagLeadIT,UnknownDeadlineIT,UnpaidExpiryIT,MissingEventIT,KafkaOutageIT,DbOutageIT}`
+- Test: `booking-test:{FlagLeadIT,UnknownDeadlineIT,UnpaidExpiryIT,MissingEventIT,KafkaOutageIT,DbOutageIT,InboxIT}`, `payment-test:{DbOutageIT,InboxIT}`
 
 **Interfaces:** `int DeadlineSweep.tick()`, `int MissingEventSweep.tick()` (5 s, batches of 100, one transaction per booking through `BookingTransitions.apply`).
 
@@ -1296,9 +1321,9 @@ status IN ('AWAITING_PAYMENT','PAYMENT_UNKNOWN') AND payment_requested_at < now(
 
 A `PENDING` booking past its deadline takes B2 then B4. B13 releases (`UNKNOWN_DEADLINE`), emits `BookingCompensating` and `PaymentResolved(ABANDONED)`. Missing event maps `byBooking`: `SETTLED` -> settled trigger; `CAPTURED` with `escalationReason=MISMATCH` -> `SETTLED_BAD`; `FAILED` -> `PAYMENT_FAILED`; `UNKNOWN` -> `OUTCOME_UNKNOWN`; 404 or other in-flight -> nothing. A `CONFIRMING_SEATS` booking older than 10 s is re-driven by the saga sweep (set `next_retry_at=now()`).
 
-- [ ] **Step 1: Failing tests.** Move `reserved_until` by SQL to hit each boundary: flag at `reserved_until - 45 s`, not at `-46 s`; `UnknownDeadlineIT` then a late `PaymentSettled` stays compensating; B9 not taken when payment was requested; `MissingEventIT` (events withheld, the sweep reaches `CONFIRMING_SEATS`; mismatch reaches `COMPENSATING`); `KafkaOutageIT` (broker stopped: outbox grows, sweeps progress, delivery resumes); `DbOutageIT` (503, offsets not committed). `FlagLeadIT.lateFlagRefunds`; the real-Seat half of `sweeperDoesNotExpireInFlight` is in Task 41.
-- [ ] **Step 2:** `... -Dit.test='FlagLeadIT,UnknownDeadlineIT,UnpaidExpiryIT,MissingEventIT,KafkaOutageIT,DbOutageIT' NF` -> FAIL. **Step 3:** Implement. **Step 4:** PASS.
-- [ ] **Step 5: Commit** `git add services/booking && git commit -m "feat(booking): deadline and missing-event sweeps" -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"`
+- [ ] **Step 1: Failing tests.** Move `reserved_until` by SQL to hit each boundary: flag at `reserved_until - 45 s`, not at `-46 s`; `UnknownDeadlineIT` then a late `PaymentSettled` stays compensating; B9 not taken when payment was requested; `MissingEventIT` (events withheld, the sweep reaches `CONFIRMING_SEATS`; mismatch reaches `COMPENSATING`); `KafkaOutageIT` (broker stopped: outbox grows, sweeps progress, delivery resumes); `DbOutageIT` (503, offsets not committed). `FlagLeadIT.lateFlagRefunds`; the real-Seat half of `sweeperDoesNotExpireInFlight` is in Task 41. Payment `DbOutageIT` (RFC F23: database stopped: 503, offsets not committed, the webhook is not answered 200, all processed after recovery). `InboxIT` in Booking and in Payment (RFC M1: every consumer of the service gets the same event twice, one business change; Notification's M1 evidence is `NotificationIT.duplicateSendsOneMail`, Task 39).
+- [ ] **Step 2:** `mvn -B -pl services/booking,services/payment -am verify -Dtest=none -Dit.test='FlagLeadIT,UnknownDeadlineIT,UnpaidExpiryIT,MissingEventIT,KafkaOutageIT,DbOutageIT,InboxIT' NF` -> FAIL. **Step 3:** Implement. **Step 4:** PASS.
+- [ ] **Step 5: Commit** `git add services/booking services/payment && git commit -m "feat(booking): deadline and missing-event sweeps" -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"`
 
 ### Task 36: Slab calculator, customer cancel and refund obligation sweep (D1, D9)
 

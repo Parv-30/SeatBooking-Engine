@@ -1,6 +1,6 @@
 # Booking, Payment, Notification and Ledger Integration Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. **Only Part A is executable now.** Part B entries are placeholders; do not implement them until they have been detailed against the accepted RFC 0002 (revision 3).
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. This file holds Part A; Part B is detailed in `2026-12-07-booking-payment-ledger-part-b.md` and starts after Part A is finished.
 
 **Goal:** Build the transactional side of SeatFlow: Booking, Payment and Notification (Java) on top of the finished Seat Service, with the Ledger acting as SeatFlow's own payment provider (card only), so that a ticket exists only if the Ledger recorded the payment and refunds follow the slab policy.
 
@@ -8,7 +8,7 @@
 
 **Tech Stack:** Java 21, Spring Boot 4.1.x (4.1.3 at planning time; 3.x is out of OSS support and 4.0 ends 2026-12-31), Spring Security resource server, Spring JDBC, Flyway, Spring Kafka, Testcontainers 2.x, Maven 3.9; Go (one Seat change); Postgres 16, Redis 7, Kafka KRaft, Keycloak 26; vendored Ledger on Java 21, moved from Spring Boot 3.3.4 to 4.1.x by Task A2b (D13).
 
-**Spec:** `docs/superpowers/specs/2026-12-06-booking-engine-design.md` (revision 4), sections 4.3-4.5, 5, 6, 7, 14, 15. Design RFCs: `docs/rfcs/0001-seat-ownership-and-concurrency.md` (accepted) and `docs/rfcs/0002-booking-and-payment-saga.md` (revision 3; **Part B waits for its re-review**). Owner decisions: `.superpowers/sdd/sp3/decisions.md` (authoritative; where they differ from the spec or CLAUDE.md, the decisions win and the document is updated). Scope cuts D19 to D21 (no wallet, Ledger admin screens, customer names in the Ledger or door scanning; no admin cancel, top-up refund or show cancel and reschedule; no standalone Ledger load test; network chaos tests move to sub-project 8): `docs/deferred-scope.md`. Project rules: `CLAUDE.md`.
+**Spec:** `docs/superpowers/specs/2026-12-06-booking-engine-design.md` (revision 4), sections 4.3-4.5, 5, 6, 7, 14, 15. Design RFCs: `docs/rfcs/0001-seat-ownership-and-concurrency.md` (accepted) and `docs/rfcs/0002-booking-and-payment-saga.md` (revision 3). Owner decisions: `.superpowers/sdd/sp3/decisions.md` (authoritative; where they differ from the spec or CLAUDE.md, the decisions win and the document is updated). Scope cuts D19 to D21 (no wallet, Ledger admin screens, customer names in the Ledger or door scanning; no admin cancel, top-up refund or show cancel and reschedule; no standalone Ledger load test; network chaos tests move to sub-project 8): `docs/deferred-scope.md`. Project rules: `CLAUDE.md`.
 
 ## Global Constraints
 
@@ -63,7 +63,7 @@ tools/checks/                   booking.sh payment.sh notification.sh
 
 ## Task order and dependencies
 
-A1 -> A2 -> A2c -> A2b (verify the untouched Ledger, prune and parameterise, rewrite the unpushed history, upgrade). A2c is run separately, by itself, right after A2 and in any case before the first push of `main`. A3 is independent. A4 -> A5 -> A6 -> A7. A8 depends on A6 only for the compose environment variables and may be done before it.
+A1 -> A2 -> A2c -> A2b (verify the untouched Ledger, prune and parameterise, rewrite the unpushed history, upgrade). A2c is run separately, by itself, right after A2 and in any case before the first push of `main`. A2b (or its dated D13 scan exception) must also be done before that push: until then the CI `scan` job fails on the Ledger's Spring Boot 3.3.4 dependencies. A3 is independent. A4 -> A5 -> A6 -> A7. A8 depends on A6 only for the compose environment variables and may be done before it.
 
 ---
 
@@ -131,12 +131,12 @@ All paths below are under `services/ledger/`.
 **`docker-compose.yml` after the change** has exactly `ledger-postgres`, `gateway-sim-db`, `rabbitmq`, `ledger-service`, `gateway-simulator`:
 - Remove `toxiproxy`: its proxies were created only by `scripts/provision.sh`. `ledger-service` connects to `ledger-postgres:5432`, `gateway-simulator` to `rabbitmq:5672`.
 - Remove `processor-postgres`, `fx-db`, `holds-db`, `keycloak`, `api-gateway`, `web`, `prometheus`, `grafana`, their volumes, the Debezium volume, the init-script mount and the logical-replication `command` flags.
-- Keep RabbitMQ until Task B4: the simulator still needs it.
+- Keep RabbitMQ in the standalone stack: the simulator's legacy flows need it (it stays there, RFC 0002 section 9.8; Part B Task 3).
 - `ledger-service` environment: remove the processor, FX, holds and Keycloak variables (keys are fetched lazily, so it starts without Keycloak); set `HOLDS_ENABLED`, `FX_ENABLED`, `FX_TRANSFER_SWEEP_ENABLED`, `LEDGER_OUTBOX_ENABLED` to `"false"`.
 - Every password and RabbitMQ user is `${VAR:?}` from `.env` (`make env` copies `.env.example`, which holds placeholders; the root `.gitignore` already ignores `.env`). RabbitMQ gets `RABBITMQ_DEFAULT_USER`/`PASS` from the same variables.
 - Healthchecks (`wget` on `/actuator/health`) on both Java services and `depends_on` healthy databases and broker, so `up --wait` means ready.
 
-**Known dead until later (state this in the new README):** the simulator's withdrawal flow relied on the removed processor's events until Task B4; `ledger-service` has no authentication beyond its loopback-only port until Task B2.
+**Known dead until later (state this in the new README):** the simulator's withdrawal flow relied on the removed processor's events and is not revived (Part B Task 3 can switch the legacy flows off); `ledger-service` has no authentication beyond its loopback-only port until Part B Task 7.
 
 - [ ] **Step 1: Write the failing check, before deleting anything.**
   - Create the **ignored local file** `.superpowers/sdd/sp3/ledger-secret-literals.txt` (repository root; already ignored): one exact string per line, LF endings, no blank lines. Take the client `secret` values and user credential values from `keycloak-realm/ledger-realm.json` and any further demo secrets from `scripts/`, `chaos/lib/`, the README login tables and `docs/`. List only distinctive strings. **Never copy them into a tracked file, a commit message or a report.**
@@ -160,7 +160,7 @@ All paths below are under `services/ledger/`.
 
 **Files:** `services/ledger/pom.xml`, the `ledger-service` and `gateway-simulator` modules and tests.
 
-**Interfaces:** after A2 and A2c, before any payment feature. Time box: **8 hours of working time** from the start of Step 2. If it is exceeded, stop, record a dated written scan exception (finding, reason, expiry date) and continue on the old line.
+**Interfaces:** after A2 and A2c, before any payment feature and before the first push of `main` (the CI `scan` job). Time box: **8 hours of working time** from the start of Step 2. If it is exceeded, stop, record a dated written scan exception (finding, reason, expiry date) and continue on the old line.
 
 - [ ] **Step 1:** Record the start time and the current test counts.
 - [ ] **Step 2:** Upgrade; fix Jackson 3 and test changes without weakening a test.
@@ -228,8 +228,8 @@ test -z "$(git log --format=%H origin/main..main -- services/ledger/web)" && ech
 
 No `FAIL` line, and all three confirmations, are required. On any failure `git reset --hard "$OLD"` (the tree was clean) and report.
 
-- [ ] **Step 4: Clean up and document.** `git update-ref -d refs/original/refs/heads/main`. Replace the `26ac55f` references, and mark the `0b27c38` and `d9bd645` ids in this plan as pre-rewrite (RFC 0002 sections 2 and 9, this plan, `docs/ledger/baseline-verification.md`) with the new import commit id, and note there that the A1 baseline was measured on the old commit, which exists only in the local bundle. Commit `docs: update the Ledger import commit references`.
-- [ ] **Step 5: Push rule, for whoever pushes later:** only `git push origin main`. Never `--all`, `--mirror`, `--tags` of old refs, or the bundle.
+- [ ] **Step 4: Clean up and document.** `git update-ref -d refs/original/refs/heads/main`. Replace the `26ac55f` references, and mark the `0b27c38` and `d9bd645` ids in this plan as pre-rewrite (RFC 0002 sections 2 and 9, this plan, `docs/ledger/baseline-verification.md`) with the new import commit id. Also replace `17505b7` (the Spec line of the Part B plan) with its new id: the rewrite renumbers it too. Note there that the A1 baseline was measured on the old commit, which exists only in the local bundle. Commit `docs: update the Ledger import commit references`.
+- [ ] **Step 5: Push rule, for whoever pushes later:** only after A2b or its dated D13 exception, and only `git push origin main`. Never `--all`, `--mirror`, `--tags` of old refs, or the bundle.
 
 ---
 
@@ -252,7 +252,7 @@ The hold TTL is never extended. HTTP statuses, codes and `Retry-After` do not ch
 
 **Files:**
 - Create: `services/seat/internal/redisgate/scripts/restore_held.lua`
-- Modify: `services/seat/internal/redisgate/gate.go`, `scripts/to_reserving.lua`, `internal/reserve/reserve.go`, `gate_test.go`, `reserve_test.go`, `docs/rfcs/0001-seat-ownership-and-concurrency.md` (amendment 1), `docs/rfcs/0003-failure-and-recovery.md` (sections 2.1 and 2.2)
+- Modify: `services/seat/internal/redisgate/gate.go`, `scripts/to_reserving.lua`, `internal/reserve/reserve.go`, `gate_test.go`, `reserve_test.go`, `docs/rfcs/0001-seat-ownership-and-concurrency.md` (amendment 1), `docs/rfcs/0003-failure-and-recovery.md` (sections 2.1 and 2.2), `CLAUDE.md` section 4
 
 **Interfaces:**
 - `redisgate.Result` gains `Attempt string` (Go side only, `json:"-"`). `ToReserving` keeps its signature, generates a random attempt id, and returns it in `Result.Attempt` **also when it returns an error**.
@@ -319,7 +319,7 @@ func transient(err error) bool {
 - [ ] **Step 3: Run to verify failure:** `make up`, `cd services/seat && go test -tags integration -p 1 -race ./internal/redisgate/ ./internal/reserve/` with the seat container stopped (as `make test-int` does).
 - [ ] **Step 4: Implement.** The existing tests (`TestBeforeCommitFailureRollsBackAndFreesKeys`, `TestRetryWhileReservingIsInFlight`, the conflict and crash tests) must pass **without edits**: they cover the definitive and crash rows of the table.
 - [ ] **Step 5: Verify** `make lint test test-int smoke`.
-- [ ] **Step 6: Documents.** Mark RFC 0001 amendment 1 implemented (it already describes this design) and add its row to the section 11 matrix. Add RFC 0003 rows linking the new tests.
+- [ ] **Step 6: Documents.** Mark RFC 0001 amendment 1 implemented (it already describes this design) and add its row to the section 11 matrix. Add RFC 0003 rows linking the new tests. In CLAUDE.md section 4, remove "not yet implemented" from the transient `ReserveSeats` failure bullet.
 - [ ] **Step 7: Commit** `fix(seat): keep the hold when ReserveSeats fails transiently before commit`.
 
 ---
@@ -362,7 +362,7 @@ func transient(err error) bool {
 - `inbox.InboxGuard.once(String consumer, UUID eventId, Runnable change)`: one transaction with the `processed_event` insert; returns false for a duplicate. Kafka listener error handler (RFC 0002 section 10): **transient errors (database, broker, lock, timeout) are retried without limit**, backoff capped at 30 s, offset not committed, stall alerted. Only invalid messages (envelope, schema, unknown version: no retries) and errors the handler marks impossible (3 attempts) go to `<group>.dlq` with the original bytes, then commit.
 - `messaging.sql` (copied by each service as `V1__messaging.sql`): `outbox`, `aggregate_seq`, `processed_event(consumer, event_id)` with the columns of the Seat tables and the partial index on unpublished rows.
 
-- [ ] **Step 1: Write failing tests.** Web: header generation, preservation and rejection of an unsafe value; MDC cleared between requests; JSON log line has `traceId`, `correlationId` and no `Authorization` value; 500 body is generic. Security (local JWKS server with a generated key): valid token; table of rejections (expired, wrong audience, wrong issuer, unsigned, HS256 with the public key, unknown `kid`); customer on `/internal/**` is 403, service is allowed; wrong `azp` is 403; the exempt webhook path accepts no token only with a valid signature, and every other path still needs one. Token provider: cache, refresh before expiry, one request under 20 concurrent callers. Outbox IT: rollback leaves no row and no sequence gap; concurrent writers of one aggregate get gapless increasing sequences; `add` outside a transaction fails; invalid payload writes nothing. Relay IT (real Kafka): delivery with key and header; failure between ack and mark redelivers the same `eventId`; two relays never publish one row concurrently. Inbox IT: duplicate runs once; failing change rolls back the inbox row; poison message lands on the DLQ with its `eventId`; a failure that lasts longer than any retry count (database stopped) never dead-letters and is processed after recovery.
+- [ ] **Step 1: Write failing tests.** Web: header generation, preservation and rejection of an unsafe value; MDC cleared between requests; JSON log line has `traceId`, `correlationId` and no `Authorization` value; 500 body is generic. Security (local JWKS server with a generated key): valid token; table of rejections (expired, wrong audience, wrong issuer, unsigned, HS256 with the public key, unknown `kid`); customer on `/internal/**` is 403, service is allowed; wrong `azp` is 403; the exempt webhook path accepts no token only with a valid signature, and every other path still needs one. Token provider (`ServiceTokenIT`, RFC 0002 F25): cache, refresh before expiry, one request under 20 concurrent callers; token endpoint down: a still valid cached token is returned, without one the call fails retryably and succeeds after recovery. Outbox IT: rollback leaves no row and no sequence gap; concurrent writers of one aggregate get gapless increasing sequences; `add` outside a transaction fails; invalid payload writes nothing. `OutboxRelayIT` (real Kafka): `crashBeforePublish` (RFC 0002 X10: row committed, relay never ran, a new relay publishes it); delivery with key and header; failure between ack and mark redelivers the same `eventId`; two relays never publish one row concurrently. `InboxIT`: duplicate runs once; failing change rolls back the inbox row; poison message lands on the DLQ with its `eventId`; a failure that lasts longer than any retry count (database stopped) never dead-letters and is processed after recovery.
 - [ ] **Step 2: Run to verify failure:** `mvn -B verify`.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Verify** `mvn -B verify`, `make lint test`.
@@ -428,9 +428,9 @@ func transient(err error) bool {
 
 ---
 
-# Part B: outline only (detail after RFC 0002 revision 3 is re-reviewed)
+# Part B: index (detailed in `2026-12-07-booking-payment-ledger-part-b.md`)
 
-Every entry below is **detail after RFC 0002 revision 3 is re-reviewed**. Rows are in build order. B3 and B16 were removed by D19 (wallet, Ledger admin view). Each gets files, interfaces, test-first steps and a commit message then. The review findings (`.superpowers/sdd/sp3/rfc0002-review.md`) named in an entry must be answered by the RFC before that entry is detailed.
+The Part B plan gives files, interfaces, test-first steps and commit messages; implement from it, not from this table. Its "Task order" table maps its tasks to the rows below. Rows are in build order. B3 and B16 were removed by D19 (wallet, Ledger admin view). The last column records what each row depended on when it was outlined.
 
 | # | Task | Content | Must settle first |
 |---|---|---|---|
@@ -456,8 +456,8 @@ Every entry below is **detail after RFC 0002 revision 3 is re-reviewed**. Rows a
 No owner question is open (RFC 0002 section 17).
 
 1. **`NVD_API_KEY`** repository secret is needed for Task A7's dependency-check job; the owner creates it.
-2. **RFC 0002 revision 3** must be re-reviewed before any Part B task. If its payload or client design contradicts a Part A interface (service clients, schema opening, platform library), amend this plan first.
-3. **Do not push `main`** before Task A2c (D12); then push only `main`.
+2. **Ledger baseline:** it was not green (`docs/ledger/baseline-verification.md`). RFC 0002 section 9.0 asks for each failure to be fixed or waived; no waiver by the owner is recorded.
+3. **Do not push `main`** before Task A2c (D12) and then Task A2b or its dated D13 scan exception (CI `scan` job); then push only `main`.
 
 ## Self-review
 

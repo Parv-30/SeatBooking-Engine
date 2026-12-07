@@ -8,7 +8,7 @@ payment provider.
 | Part | Contents |
 |---|---|
 | `ledger-service` | double-entry accounts, transactions, reversals, reconciliation |
-| `gateway-simulator` | simulated card and bank rail |
+| `gateway-simulator` | simulated bank rail (deposits and withdrawals); card operations are not built yet |
 
 The Compose stack is these two services, their Postgres databases and RabbitMQ. The Holds, FX and
 Transaction Processor integrations stay in the code, switched off by `HOLDS_ENABLED`,
@@ -33,9 +33,9 @@ Tests: `mvn -B verify` (needs Docker).
 
 ## Not working yet
 
-- The simulator's withdrawal flow relied on the removed Transaction Processor's events until
-  Task B4.
-- `ledger-service` has no authentication beyond its loopback-only port until Task B2.
+- The simulator's withdrawal flow relied on the removed Transaction Processor's events. The plan
+  does not revive it; SeatFlow's deployment will switch the legacy flows off.
+- `ledger-service` has no authentication beyond its loopback-only port until Part B Task 7.
 
 `BUG_REPORT.md` is the upstream audit of the previous version and still names removed parts.
-Task numbers refer to `docs/superpowers/plans/2026-12-07-booking-payment-ledger.md`.
+Task numbers refer to `docs/superpowers/plans/2026-12-07-booking-payment-ledger-part-b.md`.
