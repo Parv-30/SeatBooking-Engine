@@ -148,7 +148,7 @@ pom.xml             Maven parent and reactor (Spring Boot 4.1.3, Java 21) for li
   /helm             charts for kind/k3d
 /loadtest           k6 scripts (hot-show.js, waiting-room.js), invariants.sql, tokens/ (Go module: JWT + admission token minter), README.md, results/ (real runs only)
 /tools              seed scripts, TMDB importer, reconcile/ (Go module: post-load-test invariants + Redis-vs-Postgres check)
-                    checks/ (infrastructure + seat + waiting-room smoke checks), keycloak/ (dev user seeding), devkeys/ (admission key pair), schema-compat.sh
+                    checks/ (infrastructure + seat + waiting-room smoke checks), keycloak/ (dev user seeding), devkeys/ (admission key pair), ci/trivycoverage (CI: the offline Trivy listing covers Maven's dependencies), schema-compat.sh
 /docs               spec, plans, ADRs, rfcs/, ledger/ (Ledger verification records), deferred-scope.md
 ```
 
@@ -281,6 +281,14 @@ The hot path comes first on purpose: a slip in UI work must not undermine the co
 ## 14. CI/CD
 
 GitHub Actions free tier: lint, test, build, scan. Pushing images to GHCR and a kind smoke test are not in CI yet. Keep jobs fast and cache dependencies. Kubernetes deploys use Helm with probes, resource requests/limits, ConfigMaps/Secrets, and rolling updates.
+
+Jobs in `.github/workflows/ci.yml` (runs on pushes to `main` and on pull requests):
+
+- `go` (vet, gofmt, race tests, govulncheck per module), `java` (`mvn -B verify` at the root, unit and Testcontainers tests), `schema-compat` (pull requests), `compose-smoke` (`make up smoke test-int`).
+- `ledger`: the Ledger's `mvn verify` and `check-no-literal-secrets.sh`, on `main` and when `services/ledger/**` or the workflow changed. CI has no literal list, so only the pattern layer of the secret check runs there.
+- `scan`: Trivy over the repository, offline for Maven. It first runs `mvn package` for every Maven build, then `tools/ci/trivycoverage` fails the job if the listing lacks a dependency Maven resolves. A new Maven build must be added to that loop.
+- `scan-images`: Trivy over all seven images (five SeatFlow, two Ledger). A new service image must be added to the matrix.
+- `dependency-check`: OWASP dependency-check on both Maven builds, fails at CVSS 7. It needs the `NVD_API_KEY` repository secret; without it the job is **skipped** (never passed) and `gates` raises a warning. A suppression needs a written, dated reason.
 
 ## 15. External data
 
