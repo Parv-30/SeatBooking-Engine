@@ -1,6 +1,6 @@
 # RFC 0001: Seat Ownership and Concurrency
 
-- Status: Accepted 2026-12-06 (decisions in section 13 approved by the owner; gate for sub-project 2, Seat Service + Waiting Room)
+- Status: Accepted 2026-12-06 (decisions in section 13 approved by the owner; gate for sub-project 2, Seat Service + Waiting Room). Amendment 1 (2026-12-07) in section 5 is approved and not yet implemented.
 - Date: 2026-12-06
 - Authority: design spec rev 3 (`docs/superpowers/specs/2026-12-06-booking-engine-design.md`, sections 4.1-4.5, 6). If this RFC and the spec disagree, the spec wins and this RFC is wrong.
 - Scope: Seat Service ownership model, Redis hold script, generation fencing, `ReserveSeats` / `ConfirmSeats` / release, expiry, recovery, show-change handling, live feed. Out of scope: booking and payment sagas (RFC 0002), waiting-room internals beyond the token contract.
@@ -88,6 +88,17 @@ Called by Booking: `ReserveSeats(holdId, userId, fencingToken, showVersion, book
 Idempotency: `ReserveSeats` is keyed by `bookingId`. A retry for the same booking whose rows already exist returns success with the existing `ownership_version`s.
 
 Why this order: the Postgres rows exist **before** payment starts, so a customer never pays for a seat that someone else's insert can still win.
+
+> **Amendment 1 (2026-12-07, owner decision D7 of RFC 0002; approved, not yet implemented).** A transient failure before the Postgres commit must not destroy the customer's hold. This replaces "On Postgres failure, `abort_reserving.lua` releases the keys" in step 3.
+>
+> - **Transient** (restore the hold): `503 DB_UNAVAILABLE` raised before `COMMIT`, `503 GENERATION_RECOVERING` raised inside the transaction, and a Redis error from `to_reserving.lua` itself (the script may have run).
+> - **Definitive** (abort and release as before): `SEAT_CONFLICT`, `HOLD_INVALID`, `SHOW_VERSION_MISMATCH`, `SHOW_NOT_BOOKABLE`, `SHOW_NOT_FOUND`, `BOOKING_ID_CONFLICT`, `INTERNAL`.
+> - **Unknown commit outcome:** unchanged, neither abort nor restore.
+> - A new script `revert_reserving.lua` moves `RESERVING -> HELD` with the same ownership checks and restores every key to the hold's **original** expiry, which `to_reserving.lua` must now save before overwriting it. The hold TTL is never extended and the renewal count is untouched; if the original expiry has passed, the keys are deleted. A hold that is still `HELD` is left alone.
+> - Best effort: if the restore fails (Redis down, or a generation change, which invalidates the hold anyway), the `RESERVING` TTL frees the keys as today and the caller's retry gets `HOLD_INVALID`.
+> - A process crash between stages is unchanged (the `RESERVING` TTL frees the keys).
+>
+> Tests required with the change: Lua tests for `revert_reserving.lua` (state, ownership, original TTL, expired hold, stale generation) and reserve tests showing that a transient failure keeps the hold and the same `bookingId` retry succeeds, while each definitive failure still releases it.
 
 ## 6. `ConfirmSeats` and release
 
