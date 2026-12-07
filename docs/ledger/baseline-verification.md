@@ -2,6 +2,8 @@
 
 Date: 2026-12-07. Subject: `services/ledger` exactly as imported in `26ac55f` (no file under it differs). Every later Ledger change is compared with this.
 
+`26ac55f` is a pre-rewrite id: the baseline was measured on that commit, which exists only in the local bundle made by plan Task A2c. The import commit in the current history is `c1d57b3`, and its tree is already pruned and parameterised, so it cannot reproduce these results.
+
 ## Verdict
 
 **Not green.** Java tests and the smoke test pass. Red: the web test command on the host Node, chaos scenario 04 (stale assertion), chaos scenario 09 when run straight after 08 (harness race), and the Trivy scan. Nothing was fixed.
@@ -93,7 +95,7 @@ Scenarios 01-05 ran as `make chaos-test-0N`. The aggregate `make chaos-test` wou
 - 601 findings (102 critical, 499 high) counted per POM; 90 unique IDs (15 critical, 75 high) in 33 package versions. No secrets reported at these severities.
 - Critical, by package: `tomcat-embed-core` 10.1.30 (8), `bcprov-jdk18on` 1.78 (2), `spring-security-web` 6.3.3 (2), `netty-handler` 4.1.113 (1), `spring-webmvc` 6.1.13 (1), `spring-webflux` 6.1.13 (1).
 - High only, among others: jackson 2.17.2, netty codecs, `postgresql` 42.7.4, `amqp-client` 5.21.0, Spring Boot 3.3.4, `spring-cloud-gateway-server` 4.1.5, Jetty 12.0.13, `react-router` 6.30.6 (npm).
-- Most come from the Spring Boot 3.3.4 BOM (plan Task A2b). The CI `scan` job covers the whole repo with `exit-code: 1`, so it will fail once the import is pushed. `26ac55f` is not on any remote branch yet.
+- Most come from the Spring Boot 3.3.4 BOM (plan Task A2b). The CI `scan` job covers the whole repo with `exit-code: 1`, so it will fail once the import is pushed. The import (`c1d57b3`) is not on any remote branch yet.
 
 ## BUG_REPORT status (Critical and High)
 

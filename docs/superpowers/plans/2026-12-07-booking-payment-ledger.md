@@ -76,7 +76,7 @@ A1 -> A2 -> A2c -> A2b (verify the untouched Ledger, prune and parameterise, rew
 - Modify: nothing under `services/ledger` (a failure is recorded and raised, not fixed silently)
 
 **Interfaces:**
-- Consumes: `services/ledger` at commit `26ac55f` (imported unmodified), its `pom.xml`, `Makefile` (`up`, `down`, `smoke-test`, `chaos-test`, `web-test`), `chaos/scenarios/01..09`.
+- Consumes: `services/ledger` as first imported, unmodified (pre-rewrite commit `26ac55f`, now only in the Task A2c bundle; the import in the current history is `c1d57b3`, already pruned), its `pom.xml`, `Makefile` (`up`, `down`, `smoke-test`, `chaos-test`, `web-test`), `chaos/scenarios/01..09`.
 - Produces: a recorded baseline (test counts, pass/fail per chaos scenario, memory, scan findings) that every later Ledger change is compared with. CLAUDE.md section 12 item 7 evidence; the chaos scripts run only here (D11).
 
 - [ ] **Step 1: Preconditions.** `make down` at the repo root (ports 8080, 8090 and 5672 clash). Record `java -version` (21), `mvn -v` (3.9), `docker version`, free RAM.
@@ -93,7 +93,7 @@ The record lists counts, artifacts and file paths only: **never paste a matched 
 
 ### Task A2: Prune the Ledger fork and parameterise the demo credentials (D10, D11)
 
-> This task ran before scope cut D19 and kept the Ledger's admin screens. A second commit, `d9bd645` `fix(ledger): drop the web app, reconciliation and secret-check gaps`, completes A2: it deletes `services/ledger/web` (with the `web-test` target) and removes a default-login line from `BUG_REPORT.md`. The web steps below are the record of the first commit. A2c removes the web app from history too (`docs/deferred-scope.md`). RabbitMQ stays in the standalone stack only for the simulator's legacy flows; SeatFlow's deployment has none.
+> This task ran before scope cut D19 and kept the Ledger's admin screens. A second commit, `d9bd645` (pre-rewrite id; A2c folded both A2 commits into the import `c1d57b3`) `fix(ledger): drop the web app, reconciliation and secret-check gaps`, completes A2: it deletes `services/ledger/web` (with the `web-test` target) and removes a default-login line from `BUG_REPORT.md`. The web steps below are the record of the first commit. A2c removes the web app from history too (`docs/deferred-scope.md`). RabbitMQ stays in the standalone stack only for the simulator's legacy flows; SeatFlow's deployment has none.
 
 All paths below are under `services/ledger/`.
 
@@ -152,7 +152,7 @@ All paths below are under `services/ledger/`.
 - [ ] **Step 3: Delete, then make the changes in the table.** Existing tests of the kept Java modules are not edited. If a context no longer starts because a removed fallback is unresolved, supply a throwaway value in test resources, never in `src/main`.
 - [ ] **Step 4: Write `smoke.sh`** (replaces the deleted scripts): both health endpoints; create two USD accounts; fund one from `external-clearing-USD` (header `X-Internal-Caller`); move money between the two (201, then replay 200); `POST /reconciliation/runs` is `COMPLETED` with zero counts; the cross-currency route is 404.
 - [ ] **Step 5: Verify.** `bash services/ledger/check-no-literal-secrets.sh --require-literals` passes; `mvn -B -f services/ledger/pom.xml verify` gives the Task A1 results for the kept modules plus the new tests; `make -C services/ledger web-test` passes (tests and production build); `docker build -f services/ledger/web/Dockerfile services/ledger` succeeds; from a fresh volume `make -C services/ledger down up smoke-test` passes; then `down`.
-- [ ] **Step 6: Commit** `chore(ledger): remove unused parts, read credentials from the environment` (A2c uses the follow-up commit `d9bd645`, see the note above).
+- [ ] **Step 6: Commit** `chore(ledger): remove unused parts, read credentials from the environment` (A2c used the follow-up commit `d9bd645`, a pre-rewrite id, see the note above).
 
 ---
 
@@ -170,6 +170,8 @@ All paths below are under `services/ledger/`.
 ---
 
 ### Task A2c: Keep the demo passwords out of history (D12)
+
+> **Done 2026-12-07; do not run again.** The ids `26ac55f`, `0b27c38` and `d9bd645` below are pre-rewrite and exist only in the local bundle `$HOME/seatflow-before-a2c.bundle`. The import is now `c1d57b3`; the A1 baseline was measured on the old import `26ac55f`.
 
 Run **separately**, right after A2 and **before the first push of `main`**, never as part of another task. It rewrites only unpushed commits. Nothing on `origin` changes, nothing is force-pushed, and this task does not push.
 

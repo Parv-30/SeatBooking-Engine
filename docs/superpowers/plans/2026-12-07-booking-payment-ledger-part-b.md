@@ -8,7 +8,7 @@
 
 **Tech Stack:** Java 21, Spring Boot 4.1.x, Spring JDBC (SeatFlow services), JPA plus JdbcTemplate (Ledger, as it is today), Flyway, Spring Kafka, Resilience4j, Testcontainers, Postgres 16, Kafka KRaft, k6, Go (reconcile, devkeys).
 
-**Spec:** `docs/rfcs/0002-booking-and-payment-saga.md` (revision 3 as of commit `17505b7`, which includes the R1 and R2 fixes below, with the D19 to D21 scope cuts). Section numbers written as "RFC 5.1" refer to it. Decisions: `.superpowers/sdd/sp3/decisions.md` (D1 to D21). Rules: `CLAUDE.md`.
+**Spec:** `docs/rfcs/0002-booking-and-payment-saga.md` (revision 3 as of commit `38dd391`, which includes the R1 and R2 fixes below, with the D19 to D21 scope cuts). Section numbers written as "RFC 5.1" refer to it. Decisions: `.superpowers/sdd/sp3/decisions.md` (D1 to D21). Rules: `CLAUDE.md`.
 
 **Scope cuts (D19 to D21, `docs/deferred-scope.md`):** card payments only (no wallet); no Ledger admin screens or customer names in the Ledger; no door scanning, admin single-booking cancel, top-up refund, or show cancel and reschedule; no standalone Ledger load test; network chaos tests move to sub-project 8. Tasks 13, 18, 19, 20, 37 and 38 are removed and their numbers are not reused: 37 tasks remain.
 
