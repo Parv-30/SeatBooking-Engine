@@ -1,0 +1,32 @@
+create account a: 201 application/json {"accountRef":"wire-a","currency":"USD","balanceMinor":0,"status":"ACTIVE","accountGroupId":"<uuid>","ownerUsername":null}
+create account b: 201 application/json {"accountRef":"wire-b","currency":"USD","balanceMinor":0,"status":"ACTIVE","accountGroupId":"<uuid>","ownerUsername":null}
+fund: 201 application/json {"transactionId":"<uuid>","status":"POSTED","debitAccountRef":"external-clearing-USD","creditAccountRef":"wire-a","amountMinor":1000,"currency":"USD","replay":false}
+post: 201 application/json {"transactionId":"<uuid>","status":"POSTED","debitAccountRef":"wire-a","creditAccountRef":"wire-b","amountMinor":250,"currency":"USD","replay":false}
+replay: 200 application/json {"transactionId":"<uuid>","status":"POSTED","debitAccountRef":"wire-a","creditAccountRef":"wire-b","amountMinor":250,"currency":"USD","replay":true}
+key conflict: 409 application/json {"error":"Idempotency-Key reused with a different request body: wire-move"}
+overdraft: 422 application/json {"error":"Insufficient funds in account: wire-a"}
+amount missing: 400 application/json {"error":"Invalid request: amountMinor must be greater than 0"}
+amount null: 400 application/json {"error":"Invalid request: amountMinor must be greater than 0"}
+amount string: 201 application/json {"transactionId":"<uuid>","status":"POSTED","debitAccountRef":"wire-a","creditAccountRef":"wire-b","amountMinor":1,"currency":"USD","replay":false}
+amount fraction: 201 application/json {"transactionId":"<uuid>","status":"POSTED","debitAccountRef":"wire-a","creditAccountRef":"wire-b","amountMinor":1,"currency":"USD","replay":false}
+unknown field: 201 application/json {"transactionId":"<uuid>","status":"POSTED","debitAccountRef":"wire-a","creditAccountRef":"wire-b","amountMinor":1,"currency":"USD","replay":false}
+trailing token: 201 application/json {"transactionId":"<uuid>","status":"POSTED","debitAccountRef":"wire-a","creditAccountRef":"wire-b","amountMinor":1,"currency":"USD","replay":false}
+malformed: 400 application/json {"timestamp":"<time>+00:00","status":400,"error":"Bad Request","path":"/transactions"}
+transaction detail: 200 application/json {"transactionId":"<uuid>","status":"POSTED","transactionType":"TRANSFER","description":null,"createdAt":"<time>Z","reversalOfTransactionId":null,"entries":[{"accountId":"<uuid>","accountRef":"wire-a","direction":"DEBIT","amountMinor":250,"currency":"USD"},{"accountId":"<uuid>","accountRef":"wire-b","direction":"CREDIT","amountMinor":250,"currency":"USD"}]}
+create account c: 201 application/json {"accountRef":"wire-c","currency":"USD","balanceMinor":0,"status":"ACTIVE","accountGroupId":"<uuid>","ownerUsername":null}
+post to c: 201 application/json {"transactionId":"<uuid>","status":"POSTED","debitAccountRef":"wire-a","creditAccountRef":"wire-c","amountMinor":2,"currency":"USD","replay":false}
+transaction list: 200 application/json [{"transactionId":"<uuid>","status":"POSTED","transactionType":"TRANSFER","debitAccountRef":"wire-a","creditAccountRef":"wire-c","amountMinor":2,"currency":"USD","description":null,"createdAt":"<time>Z","reversalOfTransactionId":null}]
+account: 200 application/json {"accountRef":"wire-a","currency":"USD","balanceMinor":744,"status":"ACTIVE","accountGroupId":"<uuid>","ownerUsername":null}
+account lookup: 200 application/json {"accountRef":"wire-a","currency":"USD"}
+account not found: 404 application/json {"error":"Account not found: wire-none"}
+bad uuid: 400 application/json {"timestamp":"<time>+00:00","status":400,"error":"Bad Request","path":"/transactions/not-a-uuid"}
+unknown route: 404 application/json {"timestamp":"<time>+00:00","status":404,"error":"Not Found","path":"/nope"}
+reconciliation run: 200 application/json {"runId":"<uuid>","status":"COMPLETED","entriesImbalanceCount":0,"outboxMissingCount":0,"outboxStuckCount":0}
+reconciliation list: 200 application/json [{"runId":"<uuid>","status":"COMPLETED","startedAt":"<time>Z","finishedAt":"<time>Z","transactionsChecked":7,"entriesImbalanceCount":0,"outboxMissingCount":0,"outboxStuckCount":0}]
+outbox payload: {"currency": "USD", "occurredAt": "<time>Z", "amountMinor": 250, "transactionId": "<uuid>", "idempotencyKey": "wire-move", "debitAccountRef": "wire-a", "transactionType": "TRANSFER", "creditAccountRef": "wire-b", "debitAccountVersion": 2, "creditAccountVersion": 1, "debitAccountBalanceAfter": 750, "creditAccountBalanceAfter": 250}
+request hash column: fe8dd8e3431c9bdf3dcdc83a967df017d416319cd46633e81f752614bb73f2d5
+reconciliation summary: {"status": "completed", "outboxStuckCount": 0, "outboxMissingCount": 0, "transactionsChecked": 7, "entriesImbalanceCount": 0, "entryCurrencyMismatchCount": 0, "accountBalanceMismatchCount": 1}
+finding detail: {"accountId": "<uuid>", "accountRef": "wire-b", "balanceMinor": "255", "entriesNetMinor": "254"}
+hash v2: fe8dd8e3431c9bdf3dcdc83a967df017d416319cd46633e81f752614bb73f2d5
+hash legacy: 4e1bc5698a43a3853e9250d06f8b479a76720b1c0c57824a384f2729108a32f5
+hash fx: 163e707bb187c01164f7354bf42ac8e807001d60346447e8b1dbfefe96ee39d4

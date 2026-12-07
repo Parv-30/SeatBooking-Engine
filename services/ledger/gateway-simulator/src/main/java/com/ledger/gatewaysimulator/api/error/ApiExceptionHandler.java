@@ -14,6 +14,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
+import java.net.URI;
 import java.util.stream.Collectors;
 
 /**
@@ -79,18 +80,23 @@ public class ApiExceptionHandler {
     @ExceptionHandler(LedgerServiceUnavailableException.class)
     public ResponseEntity<ProblemDetail> handleLedgerUnavailable(LedgerServiceUnavailableException e) {
         log.warn("Ledger Service unavailable: {}", e.getMessage());
-        ProblemDetail body = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, e.getMessage());
-        body.setTitle("Ledger Service unavailable");
-        body.setProperty("error", e.getMessage());
+        ProblemDetail body = problemBody(HttpStatus.SERVICE_UNAVAILABLE, "Ledger Service unavailable",
+                e.getMessage());
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                 .header(HttpHeaders.RETRY_AFTER, "5")
                 .body(body);
     }
 
     private static ResponseEntity<ProblemDetail> problem(HttpStatus status, String title, String detail) {
+        return ResponseEntity.status(status).body(problemBody(status, title, detail));
+    }
+
+    private static ProblemDetail problemBody(HttpStatus status, String title, String detail) {
         ProblemDetail body = ProblemDetail.forStatusAndDetail(status, detail);
+        // Spring 7 leaves "type" out unless it is set; clients have always received it.
+        body.setType(URI.create("about:blank"));
         body.setTitle(title);
         body.setProperty("error", detail);
-        return ResponseEntity.status(status).body(body);
+        return body;
     }
 }

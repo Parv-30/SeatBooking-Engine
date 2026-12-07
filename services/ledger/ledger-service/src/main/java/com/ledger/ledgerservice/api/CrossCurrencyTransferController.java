@@ -59,7 +59,7 @@ public class CrossCurrencyTransferController {
     static HttpStatus httpStatusFor(String status) {
         return switch (PendingFxTransferStatus.valueOf(status)) {
             case COMPLETED -> HttpStatus.OK;
-            case COMPENSATED, FAILED -> HttpStatus.UNPROCESSABLE_ENTITY;
+            case COMPENSATED, FAILED -> HttpStatus.UNPROCESSABLE_CONTENT;
             case PENDING, LEG1_POSTED, LEG2_POSTED, COMPENSATING -> HttpStatus.ACCEPTED;
         };
     }

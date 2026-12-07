@@ -1,7 +1,7 @@
 package com.ledger.ledgerservice.security;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import com.ledger.ledgerservice.domain.Account;
 import com.ledger.ledgerservice.domain.AccountStatus;
 import com.ledger.ledgerservice.repository.AccountRepository;
@@ -372,11 +372,11 @@ class AccountOwnershipIntegrationTest {
 
         Resp own = get("/transactions?accountRef=" + ownerUsd, token);
         assertThat(own.status).isEqualTo(200);
-        assertThat(own.json.findValuesAsText("transactionId")).contains(txnId);
+        assertThat(own.json.findValuesAsString("transactionId")).contains(txnId);
 
         Resp admin = get("/transactions", issuer.adminToken("admin-" + owner));
         assertThat(admin.status).isEqualTo(200);
-        assertThat(admin.json.findValuesAsText("transactionId")).contains(txnId);
+        assertThat(admin.json.findValuesAsString("transactionId")).contains(txnId);
         assertThat(get("/transactions", null).status).isEqualTo(200);
     }
 
@@ -419,7 +419,7 @@ class AccountOwnershipIntegrationTest {
         assertThat(r.json().get("accountRef").asText()).isEqualTo(strangerUsd);
         assertThat(r.json().get("currency").asText()).isEqualTo("USD");
         List<String> fields = new ArrayList<>();
-        r.json().fieldNames().forEachRemaining(fields::add);
+        fields.addAll(r.json().propertyNames());
         assertThat(fields).containsExactlyInAnyOrder("accountRef", "currency");
     }
 

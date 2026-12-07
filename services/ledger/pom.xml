@@ -19,22 +19,11 @@
         <maven.compiler.source>21</maven.compiler.source>
         <maven.compiler.target>21</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <spring-boot.version>3.3.4</spring-boot.version>
-        <testcontainers.version>2.0.5</testcontainers.version>
+        <spring-boot.version>4.1.3</spring-boot.version>
     </properties>
 
     <dependencyManagement>
         <dependencies>
-            <!-- Must be imported BEFORE spring-boot-dependencies: the first BOM import wins in
-                 Maven, and Boot 3.3.x pins Testcontainers 1.19.8, which cannot talk to Docker
-                 Engine 29+ (it sends a Docker API version the daemon rejects with HTTP 400). -->
-            <dependency>
-                <groupId>org.testcontainers</groupId>
-                <artifactId>testcontainers-bom</artifactId>
-                <version>${testcontainers.version}</version>
-                <type>pom</type>
-                <scope>import</scope>
-            </dependency>
             <dependency>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-dependencies</artifactId>

@@ -50,7 +50,7 @@ public class DepositController {
     }
 
     private static HttpStatus statusFor(DepositResponse response, HttpStatus success) {
-        return DepositStatus.REJECTED.name().equals(response.status()) ? HttpStatus.UNPROCESSABLE_ENTITY : success;
+        return DepositStatus.REJECTED.name().equals(response.status()) ? HttpStatus.UNPROCESSABLE_CONTENT : success;
     }
 
     @GetMapping("/external-deposits/{externalReference}")

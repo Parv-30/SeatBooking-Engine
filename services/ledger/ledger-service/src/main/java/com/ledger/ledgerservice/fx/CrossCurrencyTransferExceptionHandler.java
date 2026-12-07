@@ -27,7 +27,7 @@ public class CrossCurrencyTransferExceptionHandler {
 
     @ExceptionHandler({UnprocessableFxTransferException.class, FxRateNotAvailableException.class})
     public ResponseEntity<Map<String, String>> handleUnprocessable(RuntimeException e) {
-        return error(HttpStatus.UNPROCESSABLE_ENTITY, e);
+        return error(HttpStatus.UNPROCESSABLE_CONTENT, e);
     }
 
     @ExceptionHandler(FxIdempotencyConflictException.class)

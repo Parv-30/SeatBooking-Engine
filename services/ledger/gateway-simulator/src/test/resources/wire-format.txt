@@ -1,0 +1,11 @@
+webhook: 200 application/json {"externalReference":"wire-1","accountRef":"acct-w","amountMinor":500,"currency":"USD","status":"CREDITED","transactionId":"<uuid>"}
+webhook redelivery: 200 application/json {"externalReference":"wire-1","accountRef":"acct-w","amountMinor":500,"currency":"USD","status":"CREDITED","transactionId":"<uuid>"}
+deposit: 200 application/json {"externalReference":"wire-1","accountRef":"acct-w","amountMinor":500,"currency":"USD","status":"CREDITED","transactionId":"<uuid>"}
+deposit not found: 404 application/problem+json {"type":"about:blank","title":"Deposit not found","status":404,"detail":"No external deposit found for externalReference=wire-none","instance":"/external-deposits/wire-none","error":"No external deposit found for externalReference=wire-none"}
+amount missing: 400 application/problem+json {"type":"about:blank","title":"Invalid request","status":400,"detail":"amountMinor: must be greater than 0","instance":"/webhooks/deposits","error":"amountMinor: must be greater than 0"}
+amount null: 400 application/problem+json {"type":"about:blank","title":"Invalid request","status":400,"detail":"amountMinor: must be greater than 0","instance":"/simulator/deposits","error":"amountMinor: must be greater than 0"}
+malformed: 400 application/problem+json {"type":"about:blank","title":"Malformed request body","status":400,"detail":"Request body is missing or not valid JSON","instance":"/webhooks/deposits","error":"Request body is missing or not valid JSON"}
+bad outcome: 400 application/problem+json {"type":"about:blank","title":"Invalid withdrawal outcome","status":400,"detail":"Invalid withdrawal outcome 'NO': expected CONFIRMED or FAILED","instance":"/simulator/withdrawals/<uuid>/confirm","error":"Invalid withdrawal outcome 'NO': expected CONFIRMED or FAILED"}
+unknown route: 404 application/json {"timestamp":"<time>+00:00","status":404,"error":"Not Found","path":"/nope"}
+stored webhook: {"currency": "USD", "accountRef": "acct-w", "amountMinor": 500, "externalReference": "wire-1"}
+ledger request: {"debitAccountRef":"external-clearing-USD","creditAccountRef":"acct-w","amountMinor":500,"currency":"USD","description":"simulated external deposit","transactionType":null}

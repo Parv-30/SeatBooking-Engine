@@ -12,7 +12,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.resttestclient.TestRestTemplate;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.context.ActiveProfiles;
@@ -127,7 +127,7 @@ class CrossCurrencyTransferControllerIntegrationTest {
         var response = restTemplate.postForEntity(
                 "http://localhost:" + port + "/transfers/cross-currency", request, Map.class);
 
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT);
         assertThat(response.getBody()).containsEntry("status", "COMPENSATED");
         assertThat(response.getBody()).containsKey("errorMessage");
     }
@@ -177,7 +177,7 @@ class CrossCurrencyTransferControllerIntegrationTest {
         var response = post(new CreateCrossCurrencyTransferRequest(
                 "cc-ctrl-poor", "cc-ctrl-dest", 10_000_000L, "cc-ctrl-leg1-fail"));
 
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT);
         assertThat(response.getBody()).containsEntry("status", "FAILED");
         assertThat(accountRepository.findByAccountRef("cc-ctrl-poor").orElseThrow().getBalanceMinor())
                 .isEqualTo(10L);

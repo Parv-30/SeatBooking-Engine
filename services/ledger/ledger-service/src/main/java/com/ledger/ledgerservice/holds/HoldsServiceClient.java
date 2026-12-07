@@ -1,8 +1,8 @@
 package com.ledger.ledgerservice.holds;
 
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.web.client.ClientHttpRequestFactories;
-import org.springframework.boot.web.client.ClientHttpRequestFactorySettings;
+import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder;
+import org.springframework.boot.http.client.HttpClientSettings;
 import org.springframework.http.client.ClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
@@ -18,10 +18,10 @@ public class HoldsServiceClient {
 
     public HoldsServiceClient(@Value("${holds.base-url}") String holdsBaseUrl,
                                @Value("${holds.held-balance-timeout-ms}") long timeoutMs) {
-        ClientHttpRequestFactorySettings settings = ClientHttpRequestFactorySettings.DEFAULTS
+        HttpClientSettings settings = HttpClientSettings.defaults()
                 .withConnectTimeout(Duration.ofMillis(timeoutMs))
                 .withReadTimeout(Duration.ofMillis(timeoutMs));
-        ClientHttpRequestFactory requestFactory = ClientHttpRequestFactories.get(settings);
+        ClientHttpRequestFactory requestFactory = ClientHttpRequestFactoryBuilder.simple().build(settings);
         this.restClient = RestClient.builder()
                 .baseUrl(holdsBaseUrl)
                 .requestFactory(requestFactory)
