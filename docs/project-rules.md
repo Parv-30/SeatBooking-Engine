@@ -24,8 +24,8 @@ Browser (React site + hidden /admin)
       -> Catalog (Java)       movies, venues, shows, search, TMDB importer
       -> Waiting Room (Go)    Redis sorted-set queue, admission tokens
       -> Seat Service (Go)    Redis Lua holds, fencing counter, seat_booking, WebSocket feed
-      -> Booking (Java)       state machine, sagas (checkout, cancel, show-cancel)
-      -> Payment (Java)       card/wallet payments via the Ledger provider API, signed webhooks, refunds
+      -> Booking (Java)       state machine, sagas (checkout, cancel)
+      -> Payment (Java)       card payments via the Ledger provider API, signed webhooks, refunds
    Kafka (KRaft; Redpanda fallback) <- every service publishes via transactional outbox
    -> Audit (Go)              hash-chained append-only audit store
    -> Notification (Java)     ticket QR + notices via MailHog
@@ -42,7 +42,7 @@ cards directly at its gateway-simulator; no SeatFlow service sees a card number.
 | Waiting Room | Go | Hot-show queue, N users/sec admission, signed short-lived admission tokens |
 | Seat | Go | Redis holds, `redis_generation`, `show_state`, `seat_booking` (current ownership only: PENDING_PAYMENT/CONFIRMED), `seat_hold_history`, inbox, outbox, versioned live seat WebSocket feed (Redis pub/sub across replicas) |
 | Booking | Java | `booking`, `booking_seat`, `saga_state`, outbox, recovery sweeps |
-| Payment | Java | `payment`, `refund`, `refund_policy`, `wallet_topup`, outbox, provider client and webhook receiver |
+| Payment | Java | `payment`, `refund`, `refund_policy`, outbox, provider client and webhook receiver |
 | Audit | Go | `audit_event` (append-only, per-aggregate chains), `audit_checkpoint`, chain verifier, admin query API |
 | Notification | Java | Ticket and notice delivery |
 
@@ -62,7 +62,7 @@ Treat these as hard constraints. Any change that weakens one needs explicit user
 6. **Every mutating endpoint is idempotent** (client-supplied idempotency key).
 7. **Every event is published through the transactional outbox.** Never publish to Kafka directly from request handlers.
 8. **Every consumer deduplicates on `eventId` through a `processed_event` inbox row written in the same transaction as the business change.**
-9. **Total refunds never exceed the original payment** (enforced in Payment and atomically in the Ledger). Money is integer paise; `refund = floor(paise * slab% / 100)`, remainder is the fee. Refund amount is computed server-side, shown to the user before confirm, and idempotent via key `refund:{bookingId}`. The only second refund is the top-up of the remaining fee, key `refund:{bookingId}:topup`, when the show is cancelled or rescheduled after the customer already cancelled. Refunds return to the payment source (card or wallet).
+9. **Total refunds never exceed the original payment** (enforced in Payment and atomically in the Ledger). Money is integer paise; `refund = floor(paise * slab% / 100)`, remainder is the fee. Refund amount is computed server-side, shown to the user before confirm, and idempotent via key `refund:{bookingId}`. Refunds return to the payment source (the card).
 10. **Audit is append-only and hash-chained per `(producer, aggregateId)`, appended in `aggregateSeq` order with explicit, alerting `GAP` records; arrival order is never business order:** `hash = SHA-256(previous_hash + canonical_event)`, with signed checkpoints stored outside the database. The audit DB role has INSERT and SELECT only. Never add UPDATE/DELETE grants.
 11. **No card data in logs, events, or audit records.** PII is masked by default; unmasking requires the admin role and is itself audited.
 12. **Services re-validate JWTs and ownership themselves.** Never rely on the gateway alone.
@@ -72,7 +72,7 @@ Treat these as hard constraints. Any change that weakens one needs explicit user
 **Hold:** waiting room admission token (hot shows only) -> Seat Service Lua script -> `SeatHeld` event -> WebSocket feed.
 
 **Checkout (choreography driven by ledger event):**
-`CreateBooking` (idempotency key, unique per user) snapshots seats and prices -> `PENDING` -> `ReserveSeats` (Seat Service inserts `PENDING_PAYMENT` rows in Postgres, durable, before any charge) -> `AWAITING_PAYMENT` -> Payment creates a card or wallet payment through the Ledger's API (idempotency key per booking, `bookingId` + `correlationId` in metadata) -> the Ledger captures (card) and posts -> signed webhook -> Payment matches it, republishes `LedgerTransactionPosted` and publishes `PaymentSettled` -> Booking triggers `ConfirmSeats` (conditional `PENDING_PAYMENT -> CONFIRMED`) -> `CONFIRMED` -> `BookingConfirmed` via outbox -> Notification sends signed QR ticket.
+`CreateBooking` (idempotency key, unique per user) snapshots seats and prices -> `PENDING` -> `ReserveSeats` (Seat Service inserts `PENDING_PAYMENT` rows in Postgres, durable, before any charge) -> `AWAITING_PAYMENT` -> Payment creates a card payment through the Ledger's API (idempotency key per booking, `bookingId` + `correlationId` in metadata) -> the Ledger captures (card) and posts -> signed webhook -> Payment matches it, republishes `LedgerTransactionPosted` and publishes `PaymentSettled` -> Booking triggers `ConfirmSeats` (conditional `PENDING_PAYMENT -> CONFIRMED`) -> `CONFIRMED` -> `BookingConfirmed` via outbox -> Notification sends signed QR ticket.
 
 **State machines:** booking states include `PAYMENT_UNKNOWN`, `CONFIRMING_SEATS`, `COMPENSATING`, `REFUND_PENDING`, `REFUNDED` (no generic `FAILED`); payment states are `INITIATED`, `CAPTURE_PENDING`, `CAPTURED` (gateway), `SETTLED` (only after the matched ledger event), `FAILED`, `UNKNOWN`; refunds have their own states (`REQUESTED`, `PENDING`, `UNKNOWN`, `SETTLED`, `FAILED_ESCALATED`); `UNKNOWN` (uncertain) is always distinct from `FAILED` (definitive). A gateway timeout is retried with the same idempotency key, never a new payment. Full tables: spec section 4.4 and RFC 0002 section 5.
 
@@ -84,11 +84,11 @@ Treat these as hard constraints. Any change that weakens one needs explicit user
 - Transient `ReserveSeats` failure before commit: Seat keeps the hold with its original TTL (RFC 0001 amendment 1, not yet implemented).
 - Crash mid-saga: recovery sweep resumes from persisted `saga_state` (lease owner, retry count, next retry time).
 - Redis data loss, restart or failover: generation bump invalidates old holds; Postgres reservations are unaffected.
-- Show modified/cancelled: Catalog bumps `show_version` and publishes it; Seat applies it to `show_state`, invalidates holds and rejects outdated `showVersion` in `ReserveSeats`; bookings in the lag window are compensated (reschedule = cancel + 100% refund for MVP).
+- Show changes: cancel and reschedule are deferred (`docs/deferred-scope.md`); a show on sale is not changed. Seat still applies `show_version` to `show_state` and rejects an outdated `showVersion` in `ReserveSeats`.
 - Booking crashes after Seat confirmed: recover by re-calling idempotent `ConfirmSeats` or consuming `SeatsConfirmed`.
 - Admission is a lease (about 10 minutes, bound to user and show, not single-use); a failed hold or retry never consumes it.
 
-**Ticket redemption:** scanner endpoint (Booking, role `support`) verifies the signed ticket id, then `UPDATE ticket SET status='REDEEMED' WHERE ticket_id=? AND status='UNUSED'`; one concurrent scan wins.
+**Tickets:** issued as signed QR codes by email on confirmation; nothing scans or redeems them. Wallet, Ledger admin screens, door scanning, admin cancel, the top-up refund, show cancel/reschedule and the standalone Ledger load test are deferred (`docs/deferred-scope.md`).
 
 **Refund slabs** (versioned data, admin-editable; a full policy snapshot, not just a version number, is stored on the booking; whole-booking cancellation only):
 
@@ -99,7 +99,7 @@ Treat these as hard constraints. Any change that weakens one needs explicit user
 | 4–12 h | 50% |
 | < 4 h or started | 0%, not cancellable |
 
-At exactly 48 h or 12 h the refund is 75%; at exactly 4 h it is 50%. 100% automatic refund for admin/venue show cancellation or reschedule, and for payment taken but seats not confirmable. An admin may also cancel a single booking with a 100% refund (reason required, audited with the admin's identity, only if no ticket was scanned). Cancel flow ("save, then free"): Booking commits the cancel decision in one transaction (booking `CANCELLATION_PENDING`, ticket voided, refund request queued through the outbox), then immediately releases the seat through Seat (idempotent conditional delete on `booking_id` + `ownership_version`, history row written; retried and alerted while `CANCELLATION_PENDING`), then marks the booking `CANCELLED`. The refund never gates the release. The refund then runs as its own tracked state machine (ledger refund transaction platform revenue account -> user, retries, `UNKNOWN` reconciliation, escalation); the ledger settlement event moves it to `SETTLED` and notifies. A stuck refund never blocks inventory. Audit record stores slab, refund amount, fee, trigger.
+At exactly 48 h or 12 h the refund is 75%; at exactly 4 h it is 50%. 100% automatic refund for payment taken but seats not confirmable. Cancel flow ("save, then free"): Booking commits the cancel decision in one transaction (booking `CANCELLATION_PENDING`, ticket voided, refund request queued through the outbox), then immediately releases the seat through Seat (idempotent conditional delete on `booking_id` + `ownership_version`, history row written; retried and alerted while `CANCELLATION_PENDING`), then marks the booking `CANCELLED`. The refund never gates the release. The refund then runs as its own tracked state machine (ledger refund transaction platform revenue account -> user, retries, `UNKNOWN` reconciliation, escalation); the ledger settlement event moves it to `SETTLED` and notifies. A stuck refund never blocks inventory. Audit record stores slab, refund amount, fee, trigger.
 
 ## 5. Events
 
@@ -215,8 +215,8 @@ Per-language defaults: Go: `go test ./...`, `go vet ./...`, `golangci-lint run`,
 | Unit | refund slabs, seat Lua script, state machines | Go testing, JUnit |
 | Integration | each service with real Postgres/Redis/Kafka | Testcontainers |
 | Contract | event schemas, API compatibility | schema checks, shared fixture files replayed against the real service |
-| E2E | booking, cancellation, show-cancellation | Playwright, scripts |
-| Chaos | Redis loss, Kafka outage, payment timeout, crash mid-saga | Toxiproxy |
+| E2E | booking, cancellation | Playwright, scripts |
+| Chaos | Redis loss, Kafka outage, payment timeout, crash mid-saga (delivered in sub-project 8) | Toxiproxy |
 | Load | 10k VUs on one hot show, then invariant check | k6 |
 | Invariants | zero duplicate seats, ledger balanced, every CONFIRMED booking has a payment | reconciliation job, SQL |
 
@@ -248,13 +248,13 @@ SeatFlow's own fork of Ledger Platform V6 (separate from the owner's main Ledger
 
 1. Partial refunds referencing the original charge, capped so total refunds never exceed the payment.
 2. `bookingId` and `correlationId` in transaction metadata and in the webhook.
-3. Merchant payments API (create card or wallet payment, status, refund, wallet top-up and balance) with API-key auth, idempotent and keyed by booking ID, reusing the existing posting logic.
+3. Merchant payments API (create card payment, status, refund) with API-key auth, idempotent and keyed by booking ID, reusing the existing posting logic.
 4. Signed webhooks with retries, replacing the planned Kafka bridge. Payment republishes results onto SeatFlow's Kafka.
 5. No single-instance replication-slot processor on the path: webhooks are delivered by a `SKIP LOCKED` poller that scales horizontally.
 6. Dead-letter and escalation path for work stuck mid-compensation (void, refund, webhook).
 7. Resolve known money-flow issues from its `BUG_REPORT`. Run its chaos suite once on the untouched baseline, then write new, smaller failure tests for the kept payment path; they must pass before SeatFlow integrates with it.
-8. Standalone ledger load test; tune row-lock behavior. If the hot revenue account becomes a contention point, shard it by booking reference.
-9. Keep an admin view in the Ledger (transactions, accounts, reconciliation) with its own admin login; remove its customer web pages, `fx-service` and `holds-service`. Payment sends the customer's name and email on create requests and who cancelled on each refund. Invariant 11 applies there: masked by default, unmask needs the admin role and is recorded; never in logs, events or webhooks.
+8. Standalone ledger load test and revenue-account sharding: deferred (`docs/deferred-scope.md`); the checkout load run exercises the Ledger.
+9. No Ledger web app or admin view (deferred, `docs/deferred-scope.md`): the web app, `fx-service` and `holds-service` are removed, and no customer name or email is sent to the Ledger.
 
 The `gateway-simulator` gets card tokenization (the only public route), authorize/capture/void/refund and failure modes. Upstream demo credentials are removed before the folder is pushed. Changes to the fork are commits in this repo; say so when a change touches it, and ask before changing its public API or webhook contract.
 
@@ -264,7 +264,7 @@ Each sub-project gets its own plan and implementation cycle. Work in this order 
 
 1. Foundation: monorepo, Compose, Kafka, Redis, Postgres, Keycloak, shared event envelope, JSON Schema CI checks, CI skeleton.
 2. Seat Service + Waiting Room (Go) with an early k6 test. Gate: write the Seat Ownership and Concurrency RFC first (`docs/rfcs/`).
-3. Booking, Payment, Ledger integration (Java): checkout saga, refund saga, slab policy, ticket redemption. Gate: write the Booking and Payment Saga RFC first.
+3. Booking, Payment, Ledger integration (Java): checkout saga, refund saga, slab policy, ticket issuance. Gate: write the Booking and Payment Saga RFC first.
 4. Audit Service + operational logging (per-aggregate hash chains, checkpoints, Loki, Tempo, trace links).
 5. Catalog + TMDB seeding.
 6. Customer website.
