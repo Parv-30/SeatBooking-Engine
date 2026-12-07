@@ -19,7 +19,7 @@ A customer who holds seats must pay and receive a ticket, with these properties 
 
 | # | Decision |
 |---|---|
-| P | The Ledger is a **payment provider** ("Razorpay + bank"). SeatFlow uses it only through a public API with a secret API key; it reports results by **signed webhook**. No shared database, queue or topic. It is SeatFlow's own fork at `services/ledger` (import commit `26ac55f`, renumbered by the history rewrite of 9.8 step 5), separate from the owner's main Ledger. |
+| P | The Ledger is a **payment provider** ("Razorpay + bank"). SeatFlow uses it only through a public API with a secret API key; it reports results by **signed webhook**. No shared database, queue or topic. It is SeatFlow's own fork at `services/ledger` (import commit `c1d57b3`, after the history rewrite of 9.8 step 5), separate from the owner's main Ledger. |
 | P2 | The Ledger gets a merchant payments API (create, status, refund) reusing its posting logic. Customers pay by **card** (D19); refunds return to the card. SeatFlow Payment republishes provider results onto its own Kafka. There is no `ledger.events` topic and no Kafka bridge. |
 | D1 | Cancellation at exactly 48 h or 12 h before the show gives 75%; at exactly 4 h gives 50%. |
 | D4 | The browser tokenizes cards directly at the gateway-simulator (only that route is public; CORS allow-list, rate limit). No SeatFlow service sees a card number. |
@@ -394,7 +394,7 @@ The provider refund mirrors the original posting: the money goes back through th
 
 ## 9. Provider specification (`services/ledger`)
 
-All changes are in this repository's fork, as diffs on the Ledger import commit (`26ac55f` today). The rewrite of 9.8 step 5 gives that commit a new id and a pruned, parameterised tree; the untouched baseline then exists only in the local bundle made by that step.
+All changes are in this repository's fork, as diffs on the Ledger import commit (`c1d57b3`). The rewrite of 9.8 step 5 gave that commit its current id and a pruned, parameterised tree; the untouched baseline (pre-rewrite `26ac55f`, on which the baseline was measured) exists only in the local bundle made by that step.
 
 ### 9.0 Verified starting point
 
@@ -489,13 +489,13 @@ All are idempotent by key (`{objectId}:{operation}:{attemptNo}`, 6.8), and the k
 
 ### 9.8 Cleanup before the folder is pushed
 
-`26ac55f` is not on `origin` yet and contains upstream demo credentials (compose passwords, a Keycloak realm with client secrets and user passwords, logins in the README, secrets in `scripts/` and `chaos/lib`, a replication role password) and an end-of-life Spring Boot. After the baseline gate:
+The original import (pre-rewrite `26ac55f`, never pushed) contained upstream demo credentials (compose passwords, a Keycloak realm with client secrets and user passwords, logins in the README, secrets in `scripts/` and `chaos/lib`, a replication role password) and an end-of-life Spring Boot. After the baseline gate:
 
 1. Keep `ledger-service` and `gateway-simulator`. Delete the whole `web` app (D10, D19), `fx-service` and `holds-service` (D10), the old `chaos` scripts (D11), `transaction-processor`, `api-gateway` and monitoring (owner informed, D11), and then what only served those: `scripts`, the upstream Keycloak realm, Toxiproxy, the replication-role init script, and the upstream plans and specs in `services/ledger/docs`. Adjust the parent POM, Compose, Dockerfiles and Makefile, and switch the removed callees off by property (9.5). RabbitMQ stays only in the Ledger's standalone stack, for the simulator's legacy flows (9.6).
 2. Remove credential defaults (`${DB_PASSWORD}` with no fallback) and demo logins in docs; values come from `.env`.
 3. Move both modules to Spring Boot 4.1 (D13, 15), time-boxed; if the box is exceeded, a dated written scan exception.
 4. Pass a Trivy secret and vulnerability scan on `services/ledger`.
-5. **Before the first push of `main`** (D12): rewrite the unpushed commits so the literals are in no commit, then update the `26ac55f` references. The exact literals are listed only in an ignored local file, never in a tracked document or script; ordinary-word defaults are found by assignment patterns, and throwaway Testcontainers passwords in test code are allowed. Nothing on `origin` changes; no force-push. This is done separately, not as part of a document change.
+5. **Before the first push of `main`** (D12): rewrite the unpushed commits so the literals are in no commit, then update the commit references (rewrite done 2026-12-07; the import is now `c1d57b3`). The exact literals are listed only in an ignored local file, never in a tracked document or script; ordinary-word defaults are found by assignment patterns, and throwaway Testcontainers passwords in test code are allowed. Nothing on `origin` changes; no force-push. This is done separately, not as part of a document change.
 
 ### 9.9 (removed)
 
