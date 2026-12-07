@@ -81,7 +81,7 @@ Treat these as hard constraints. Any change that weakens one needs explicit user
 - Payment outcome unknown: reconcile by idempotency key; the expiry sweeper skips the reservation until resolved or the hard cap passes.
 - Reservation expired/lost and payment settles: automatic 100% refund, notify user.
 - Ledger webhook never arrives: timeout sweep queries the Ledger by booking reference, then confirms or cancels.
-- Transient `ReserveSeats` failure before commit: Seat keeps the hold with its original TTL (RFC 0001 amendment 1, not yet implemented).
+- Transient `ReserveSeats` failure before commit: Seat keeps the hold with its original TTL (RFC 0001 amendment 1).
 - Crash mid-saga: recovery sweep resumes from persisted `saga_state` (lease owner, retry count, next retry time).
 - Redis data loss, restart or failover: generation bump invalidates old holds; Postgres reservations are unaffected.
 - Show changes: cancel and reschedule are deferred (`docs/deferred-scope.md`); a show on sale is not changed. Seat still applies `show_version` to `show_state` and rejects an outdated `showVersion` in `ReserveSeats`.
