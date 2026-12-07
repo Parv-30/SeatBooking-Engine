@@ -43,6 +43,16 @@ sim:
     burst: ${SIM_TOKENIZE_BURST:10}
   card:
     enabled: ${SIM_CARD_ENABLED:true}
+  # Failure scenarios (see the module README). Test settings: the header lets any caller of the
+  # internal port choose the outcome, so it is off unless a test environment turns it on.
+  scenario-header:
+    enabled: ${SIM_SCENARIO_HEADER_ENABLED:false}
+  timeout-ms: ${SIM_TIMEOUT_MS:10000}
+  scenario:
+    authorize: ${SIM_SCENARIO_AUTHORIZE:}
+    capture: ${SIM_SCENARIO_CAPTURE:}
+    void: ${SIM_SCENARIO_VOID:}
+    refund: ${SIM_SCENARIO_REFUND:}
   # The upstream bank rail (deposits, withdrawals, RabbitMQ). SeatFlow turns it off.
   legacy:
     enabled: ${SIM_LEGACY_ENABLED:true}

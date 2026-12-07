@@ -36,6 +36,11 @@ class OperationStore {
             return new Outcome(SUCCEEDED, 200, body);
         }
 
+        /** A declined authorization is an answer about a charge (200), but nothing moved. */
+        static Outcome declined(Map<String, Object> body) {
+            return new Outcome(REFUSED, 200, body);
+        }
+
         static Outcome refused(int httpStatus, String code, String message) {
             return new Outcome(REFUSED, httpStatus, Map.of("code", code, "message", message));
         }
