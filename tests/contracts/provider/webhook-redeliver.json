@@ -1,0 +1,17 @@
+{
+  "name": "webhook-redeliver",
+  "request": {
+    "method": "POST",
+    "path": "/v1/webhook-events/6f1c2f3a-0000-4000-8000-000000000001/redeliver",
+    "headers": {
+      "Authorization": "<any>",
+      "Idempotency-Key": "<any>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 202,
+    "headers": {},
+    "body": null
+  }
+}

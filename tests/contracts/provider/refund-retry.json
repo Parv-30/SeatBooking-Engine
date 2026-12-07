@@ -1,0 +1,27 @@
+{
+  "name": "refund-retry",
+  "request": {
+    "method": "POST",
+    "path": "/v1/refunds/5c000000-0000-4000-8000-000000000001/retry",
+    "headers": {
+      "Authorization": "<any>",
+      "Idempotency-Key": "<any>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 202,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "refundId": "5c000000-0000-4000-8000-000000000001",
+      "paymentId": "9a000000-0000-4000-8000-000000000001",
+      "reference": "refund:b0000000-0000-4000-8000-000000000001",
+      "status": "processing",
+      "amountMinor": 33750,
+      "currency": "INR",
+      "attention": false
+    }
+  }
+}

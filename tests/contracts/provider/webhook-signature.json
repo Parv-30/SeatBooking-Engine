@@ -1,0 +1,8 @@
+{
+  "secret": "whsec_fixture_only_not_a_secret",
+  "secondSecret": "whsec_fixture_second",
+  "t": 1765000000,
+  "body": "{\"id\":\"6f1c2f3a-0000-4000-8000-000000000001\",\"type\":\"payment.succeeded\",\"createdAt\":\"2026-12-07T10:00:00Z\",\"data\":{\"objectId\":\"9a000000-0000-4000-8000-000000000001\",\"paymentId\":\"9a000000-0000-4000-8000-000000000001\",\"reference\":\"b0000000-0000-4000-8000-000000000001\",\"status\":\"succeeded\",\"attention\":false,\"amountMinor\":45000,\"currency\":\"INR\",\"method\":\"CARD\",\"ledgerTransactionId\":\"7e000000-0000-4000-8000-000000000001\",\"metadata\":{\"bookingId\":\"b0000000-0000-4000-8000-000000000001\"}}}",
+  "v1": "269b0f392fdc234f0e03213c9cca055a6b1f8f25cc2cd0479cb1de8eb828f8ad",
+  "secondV1": "fb5807d6bd2090bc158450d52dfd0c9f4f88ca185fd2596670b145261b23a239"
+}

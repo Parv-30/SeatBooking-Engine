@@ -1,0 +1,27 @@
+{
+  "name": "refund-status-by-reference",
+  "request": {
+    "method": "GET",
+    "path": "/v1/refunds/by-reference/refund:b0000000-0000-4000-8000-000000000001",
+    "headers": {
+      "Authorization": "<any>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "refundId": "5c000000-0000-4000-8000-000000000001",
+      "paymentId": "9a000000-0000-4000-8000-000000000001",
+      "reference": "refund:b0000000-0000-4000-8000-000000000001",
+      "status": "succeeded",
+      "amountMinor": 33750,
+      "currency": "INR",
+      "ledgerTransactionId": "7e000000-0000-4000-8000-000000000002",
+      "attention": false
+    }
+  }
+}

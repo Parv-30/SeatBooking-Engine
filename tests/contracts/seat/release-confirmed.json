@@ -1,0 +1,28 @@
+{
+  "name": "release-confirmed",
+  "request": {
+    "method": "DELETE",
+    "path": "/internal/v1/reservations/b0000000-0000-4000-8000-000000000001",
+    "headers": {
+      "Authorization": "<any>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "ownershipVersions": {
+        "A1": 101,
+        "A2": 102
+      },
+      "reason": "PAYMENT_FAILED"
+    }
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "code": "SEAT_CONFIRMED",
+      "message": "a confirmed seat can only be released with reason CANCELLED"
+    }
+  }
+}

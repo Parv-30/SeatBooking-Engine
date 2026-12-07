@@ -1,0 +1,22 @@
+{
+  "name": "resolve-tombstoned",
+  "request": {
+    "method": "POST",
+    "path": "/v1/payments/by-reference/b0000000-0000-4000-8000-000000000001/resolve",
+    "headers": {
+      "Authorization": "<any>",
+      "Idempotency-Key": "<any>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "code": "REFERENCE_TOMBSTONED",
+      "message": "<any>"
+    }
+  }
+}

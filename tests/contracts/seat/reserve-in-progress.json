@@ -1,0 +1,34 @@
+{
+  "name": "reserve-in-progress",
+  "request": {
+    "method": "POST",
+    "path": "/internal/v1/reservations",
+    "headers": {
+      "Authorization": "<any>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "bookingId": "b0000000-0000-4000-8000-000000000001",
+      "showId": "show-contract-1",
+      "holdId": "<any>",
+      "userId": "<any>",
+      "showVersion": 1,
+      "fencing": {
+        "generation": "<any>",
+        "counter": "<any>"
+      },
+      "deadline": "<any>"
+    }
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "Content-Type": "application/json",
+      "Retry-After": "1"
+    },
+    "body": {
+      "code": "RESERVE_IN_PROGRESS",
+      "message": "another reserve attempt for this hold is in flight, retry shortly"
+    }
+  }
+}

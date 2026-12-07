@@ -1,0 +1,37 @@
+{
+  "name": "refund-create",
+  "request": {
+    "method": "POST",
+    "path": "/v1/payments/9a000000-0000-4000-8000-000000000001/refunds",
+    "headers": {
+      "Authorization": "<any>",
+      "Idempotency-Key": "refund:b0000000-0000-4000-8000-000000000001",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "reference": "refund:b0000000-0000-4000-8000-000000000001",
+      "amountMinor": 33750,
+      "metadata": {
+        "bookingId": "b0000000-0000-4000-8000-000000000001",
+        "correlationId": "<any>",
+        "causationId": "<any>",
+        "traceId": "<any>"
+      }
+    }
+  },
+  "response": {
+    "status": 201,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "refundId": "5c000000-0000-4000-8000-000000000001",
+      "paymentId": "9a000000-0000-4000-8000-000000000001",
+      "reference": "refund:b0000000-0000-4000-8000-000000000001",
+      "status": "processing",
+      "amountMinor": 33750,
+      "currency": "INR",
+      "attention": false
+    }
+  }
+}

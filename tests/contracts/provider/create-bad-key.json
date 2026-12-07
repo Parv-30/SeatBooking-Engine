@@ -1,0 +1,38 @@
+{
+  "name": "create-bad-key",
+  "request": {
+    "method": "POST",
+    "path": "/v1/payments",
+    "headers": {
+      "Authorization": "<any>",
+      "Idempotency-Key": "booking:b0000000-0000-4000-8000-000000000001:charge",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "reference": "b0000000-0000-4000-8000-000000000001",
+      "amountMinor": 45000,
+      "currency": "INR",
+      "method": {
+        "type": "CARD",
+        "cardToken": "tok_0123456789abcdef"
+      },
+      "captureBy": "<any>",
+      "metadata": {
+        "bookingId": "b0000000-0000-4000-8000-000000000001",
+        "correlationId": "<any>",
+        "causationId": "<any>",
+        "traceId": "<any>"
+      }
+    }
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "code": "BAD_KEY",
+      "message": "<any>"
+    }
+  }
+}
