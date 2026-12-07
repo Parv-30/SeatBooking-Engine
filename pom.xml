@@ -25,6 +25,9 @@
   <modules>
     <module>libs/events/java</module>
     <module>libs/platform/java</module>
+    <module>services/booking</module>
+    <module>services/payment</module>
+    <module>services/notification</module>
   </modules>
 
   <properties>

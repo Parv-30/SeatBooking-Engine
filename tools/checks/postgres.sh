@@ -2,15 +2,6 @@
 . "$(dirname "$0")/../lib.sh"
 echo "postgres:"
 
-# pw <service> <OWNER|APP> -> password from the environment
-pw() { local v; v="$(echo "$1" | tr '[:lower:]' '[:upper:]')_$2_PASSWORD"; echo "${!v}"; }
-
-# sql_as <role> <password> <sql>: connects over the network, so password (scram) auth is exercised
-sql_as() {
-  compose exec -T -e PGPASSWORD="$2" postgres \
-    psql -h postgres -U "$1" -d "$POSTGRES_DB" -tA -v ON_ERROR_STOP=1 -c "$3" | tr -d '\r'
-}
-
 cleanup() {
   for s in audit booking; do
     sql_as "${s}_owner" "$(pw "$s" OWNER)" "DROP TABLE IF EXISTS ${s}.smoke_t" >/dev/null 2>&1 || true

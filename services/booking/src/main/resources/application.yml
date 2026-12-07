@@ -1,0 +1,61 @@
+spring:
+  application:
+    name: booking
+  main:
+    banner-mode: "off"
+  datasource:
+    # Runtime role: DML on its own schema only. Credentials are never part of the URL.
+    url: ${BOOKING_DB_URL}
+    username: ${BOOKING_DB_USER:booking_app}
+    password: ${BOOKING_DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 20   # RFC 0002 section 14.2
+      connection-timeout: 3000
+      data-source-properties:
+        connectTimeout: 3
+        socketTimeout: 30
+  flyway:
+    # Migrations run as the owner role on their own short-lived connection.
+    url: ${BOOKING_MIGRATE_DB_URL}
+    user: ${BOOKING_MIGRATE_DB_USER:booking_owner}
+    password: ${BOOKING_MIGRATE_DB_PASSWORD}
+    default-schema: booking
+    schemas: booking
+    create-schemas: false
+  kafka:
+    bootstrap-servers: ${KAFKA_BROKERS}
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+
+server:
+  shutdown: graceful
+
+seatflow:
+  security:
+    issuer: ${KEYCLOAK_ISSUER}
+    jwks-url: ${KEYCLOAK_JWKS_URL}
+    audience: seatflow-api
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+      discovery:
+        enabled: false
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        readiness:
+          # Postgres only: a Kafka, Keycloak or Ledger outage must not take the service out of rotation.
+          include: readinessState,db
+
+logging:
+  structured:
+    format:
+      console: logstash
+    json:
+      add:
+        service: booking

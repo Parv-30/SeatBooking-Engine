@@ -5,6 +5,7 @@ SHELL := bash
 COMPOSE := docker compose -f deploy/compose/docker-compose.yml
 RACE ?= -race
 GO_MODULES := libs/events libs/platform services/seat services/waiting-room loadtest tools/reconcile
+APP_SERVICES := seat waiting-room booking payment notification
 
 .PHONY: help env up down reset ps logs smoke seed-dev-users test test-go test-int test-java lint schema-compat loadtest reconcile
 
@@ -20,7 +21,7 @@ env: ## create deploy/compose/.env if missing; add generated dev keys/secrets th
 >  elif [ "$$p" = 0 ] || [ "$$b" = 0 ]; then echo "ERROR: $$f has only one of ADMISSION_PRIVATE_KEY_B64 / ADMISSION_PUBLIC_KEY_B64; delete both lines and re-run make env" >&2; exit 1; fi; \
 >  grep -q '^SVC_CLIENT_SECRET=' $$f || echo 'SVC_CLIENT_SECRET=change-me-dev-only-svc-secret' >> $$f
 
-up: env ## start the core profile (builds seat and waiting-room images), create topics and dev users
+up: env ## start the core profile (builds the service images), create topics and dev users
 > $(COMPOSE) --profile core up -d --build --wait
 > bash tools/keycloak/seed-dev-users.sh
 
@@ -39,21 +40,24 @@ ps: ## show container status
 logs: ## follow logs (use SVC=name for one service)
 > $(COMPOSE) --profile core logs -f $(SVC)
 
-smoke: ## run infrastructure checks against the running stack
+smoke: ## run infrastructure and service checks against the running stack
 > bash tools/checks/postgres.sh
 > bash tools/checks/redis.sh
 > bash tools/checks/kafka.sh
 > bash tools/checks/keycloak.sh
 > bash tools/checks/seat.sh
 > bash tools/checks/waiting-room.sh
+> bash tools/checks/booking.sh
+> bash tools/checks/payment.sh
+> bash tools/checks/notification.sh
 
 test: test-go test-java ## run unit tests in every module
 test-go:
 > set -e; for m in $(GO_MODULES); do test -f $$m/go.mod || continue; echo "== $$m"; (cd $$m && go test $(RACE) ./...); done
 
-test-int: ## integration tests against the running stack (make up first), then the Java ones (Testcontainers); Go packages run serially (-p 1) as they share one schema; seat and waiting-room containers are stopped meanwhile and restarted after
+test-int: ## integration tests against the running stack (make up first), then the Java ones (Testcontainers); Go packages run serially (-p 1) as they share one schema; the service containers are stopped meanwhile and restarted after
 > set -e; \
->  running="$$($(COMPOSE) --profile core ps --status running --services seat waiting-room | tr '\r\n' '  ')"; \
+>  running="$$($(COMPOSE) --profile core ps --status running --services $(APP_SERVICES) | tr '\r\n' '  ')"; \
 >  if [ -n "$$(echo $$running)" ]; then echo "stopping $$running during the run (their sweeper, generation manager and relay would race the tests on the same Postgres/Redis)"; $(COMPOSE) --profile core stop $$running; fi; \
 >  trap 'if [ -n "$$(echo $$running)" ]; then $(COMPOSE) --profile core up -d --wait $$running; fi' EXIT; \
 >  for m in $(GO_MODULES); do test -f $$m/go.mod || continue; echo "== $$m"; (cd $$m && go test -tags integration -p 1 $(RACE) ./...); done

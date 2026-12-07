@@ -59,6 +59,9 @@ js() { node -e "$@"; }
 KC_BASE="http://localhost:${KEYCLOAK_HOST_PORT:-8080}"
 SEAT_URL="http://127.0.0.1:${SEAT_HOST_PORT:-8090}"
 WAITING_ROOM_URL="http://127.0.0.1:${WAITING_ROOM_HOST_PORT:-8091}"
+BOOKING_URL="http://127.0.0.1:${BOOKING_HOST_PORT:-8092}"
+PAYMENT_URL="http://127.0.0.1:${PAYMENT_HOST_PORT:-8093}"
+NOTIFICATION_URL="http://127.0.0.1:${NOTIFICATION_HOST_PORT:-8094}"
 
 # jget <dot.path>: reads JSON on stdin, prints the value (arrays/objects as JSON, missing as empty)
 jget() {
@@ -105,6 +108,53 @@ http() {
   out="$(curl "${args[@]}" "$@" "$url" 2>/dev/null)" || out=$'\n000'
   HTTP_CODE="${out##*$'\n'}"
   HTTP_BODY="${out%$'\n'*}"
+}
+
+# ---- Postgres helpers ----
+# pw <service> <OWNER|APP> -> password from the environment
+pw() { local v; v="$(echo "$1" | tr '[:lower:]' '[:upper:]')_$2_PASSWORD"; echo "${!v}"; }
+
+# sql_as <role> <password> <sql>: connects over the network, so password (scram) auth is exercised
+sql_as() {
+  compose exec -T -e PGPASSWORD="$2" postgres \
+    psql -h postgres -U "$1" -d "$POSTGRES_DB" -tA -v ON_ERROR_STOP=1 -c "$3" | tr -d '\r'
+}
+
+# check_java_service <service> <base-url> <another-service>
+check_java_service() {
+  local svc="$1" url="$2" other="$3" c1 svc_token cid echoed table
+
+  http GET "$url/actuator/health/readiness"
+  assert_eq "readiness is 200" "200" "$HTTP_CODE"
+
+  c1="$(kc_user_token customer1)"
+  svc_token="$(kc_svc_token)"
+
+  http GET "$url/v1/probe"
+  assert_eq "no token on /v1/probe is 401" "401" "$HTTP_CODE"
+  http GET "$url/v1/probe" "$c1"
+  assert_eq "customer1 on /v1/probe is 404 (authenticated, no such route)" "404" "$HTTP_CODE"
+  http GET "$url/internal/v1/probe" "$c1"
+  assert_eq "customer1 on /internal/v1/probe is 403" "403" "$HTTP_CODE"
+  http GET "$url/internal/v1/probe" "$svc_token"
+  assert_eq "service token on /internal/v1/probe is 404" "404" "$HTTP_CODE"
+
+  cid="smoke-$(uuid)"
+  echoed="$(curl -sS -m 15 -o /dev/null -D - -H "X-Correlation-Id: $cid" "$url/v1/probe" 2>/dev/null \
+    | tr -d '\r' | sed -n 's/^[Xx]-[Cc]orrelation-[Ii][Dd]: *//p')" || echoed=""
+  assert_eq "response echoes X-Correlation-Id" "$cid" "$echoed"
+
+  for table in flyway_schema_history outbox processed_event; do
+    assert_eq "$svc.$table exists" "1" "$(sql_as "$POSTGRES_USER" "$POSTGRES_PASSWORD" \
+      "SELECT count(*) FROM information_schema.tables WHERE table_schema = '$svc' AND table_name = '$table'")"
+  done
+
+  assert_succeeds "${svc}_app can read its own outbox" \
+    sql_as "${svc}_app" "$(pw "$svc" APP)" "SELECT count(*) FROM outbox"
+  assert_fails_with "${svc}_app cannot CREATE TABLE" "permission denied" \
+    sql_as "${svc}_app" "$(pw "$svc" APP)" "CREATE TABLE smoke_forbidden (id int)"
+  assert_fails_with "${svc}_app cannot read the $other schema" "permission denied" \
+    sql_as "${svc}_app" "$(pw "$svc" APP)" "SELECT * FROM $other.outbox"
 }
 
 # wait_for <seconds> <command...>: retries once a second until the command succeeds
