@@ -142,6 +142,31 @@ func TestBookingConsumerIgnoresAndRejects(t *testing.T) {
 	}
 }
 
+// A newer Booking may add fields: the event is still processed and sets or
+// clears the flag (the booking schemas are open, card fields excluded).
+func TestBookingConsumerAcceptsExtraFields(t *testing.T) {
+	pool := dbtest.Pool(t)
+	c := inbox.NewBookingConsumer(pool, nil)
+	ctx := context.Background()
+	extended := func(typ string) []byte {
+		return envelope(t, uuid.New(), typ, "bk-1", map[string]any{"bookingId": "bk-1", "showId": "show-1", "note": "later field"})
+	}
+	for _, typ := range []string{"PaymentResolved", "BookingConfirmed", "BookingFailed"} {
+		if err := c.Handle(ctx, extended("PaymentUnknown")); err != nil {
+			t.Fatalf("PaymentUnknown: %v", err)
+		}
+		if v, ok := flag(t, pool, "bk-1"); !ok || !v {
+			t.Fatalf("flag after extended PaymentUnknown: %v %v", v, ok)
+		}
+		if err := c.Handle(ctx, extended(typ)); err != nil {
+			t.Fatalf("%s: %v", typ, err)
+		}
+		if _, ok := flag(t, pool, "bk-1"); ok {
+			t.Fatalf("flag row still present after extended %s", typ)
+		}
+	}
+}
+
 // Redis extension failing after the commit keeps the flag, reports ErrPostCommit,
 // and the redelivery (a duplicate) runs the extension again.
 func TestBookingConsumerRedisExtensionRetriesOnRedelivery(t *testing.T) {

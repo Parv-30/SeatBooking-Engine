@@ -30,8 +30,9 @@ type Extender interface {
 //
 // Every other event type is ignored. The flag change commits in the same
 // transaction as the processed_event row (inbox.Do, per consumer). Only the
-// bookingId of the payload is used; the Booking schema may grow fields later
-// but its events registered here stay minimal.
+// bookingId of the payload is used. The booking payload schemas are open, so
+// fields added by a newer producer are accepted and ignored; card fields are
+// forbidden by name and make the event invalid.
 type BookingConsumer struct {
 	pool *pgxpool.Pool
 	ext  Extender
