@@ -41,7 +41,7 @@ cards directly at its gateway-simulator; no SeatFlow service sees a card number.
 | Catalog | Java | movie, venue, screen, show, seat_template, search read model (Postgres FTS first) |
 | Waiting Room | Go | Hot-show queue, N users/sec admission, signed short-lived admission tokens |
 | Seat | Go | Redis holds, `redis_generation`, `show_state`, `seat_booking` (current ownership only: PENDING_PAYMENT/CONFIRMED), `seat_hold_history`, inbox, outbox, versioned live seat WebSocket feed (Redis pub/sub across replicas) |
-| Booking | Java | `booking`, `booking_seat`, `saga_state`, outbox, recovery sweeps |
+| Booking | Java | `booking`, `booking_seat`, `saga_state`, `ticket`, outbox, recovery sweeps |
 | Payment | Java | `payment`, `refund`, `refund_policy`, outbox, provider client and webhook receiver |
 | Audit | Go | `audit_event` (append-only, per-aggregate chains), `audit_checkpoint`, chain verifier, admin query API |
 | Notification | Java | Ticket and notice delivery |
@@ -145,7 +145,7 @@ Proposed layout; follow what actually exists in the repo if it differs and updat
 /loadtest           k6 scripts (hot-show.js, waiting-room.js), invariants.sql, tokens/ (Go module: JWT + admission token minter), README.md, results/ (real runs only)
 /tools              seed scripts, TMDB importer, reconcile/ (Go module: post-load-test invariants + Redis-vs-Postgres check)
                     checks/ (infrastructure + seat + waiting-room smoke checks), keycloak/ (dev user seeding), devkeys/ (admission key pair), schema-compat.sh
-/docs               spec, plans, ADRs
+/docs               spec, plans, ADRs, rfcs/, ledger/ (Ledger verification records), deferred-scope.md
 ```
 
 ## 7. Local environment
@@ -153,7 +153,7 @@ Proposed layout; follow what actually exists in the repo if it differs and updat
 - **Docker Compose profiles:** `core` (Postgres, Redis, Kafka + topics, Keycloak, seat, waiting-room, later the other services), `obs` (Prometheus, Grafana, Loki, Tempo, OTel collector), `ledger` (the payment provider: ledger-service, gateway-simulator, its own Postgres and network; not yet added). k6 runs outside Compose.
 - **Memory budget is 16 GB total.** Do not start `obs` and `ledger` together with everything else unless needed. One Postgres container with a separate schema per service (the Ledger provider has its own Postgres container). If Kafka is too heavy, switch to Redpanda rather than trimming other services.
 - **Database per service** means separate schemas and separate DB roles. Services must never query another service's schema.
-- **Service images:** multi-stage Dockerfiles (`services/<svc>/Dockerfile`, build context = repo root because of the `replace` directives into `libs/`), `CGO_ENABLED=0 -trimpath -ldflags "-s -w"`, `golang:1.26-bookworm` and `gcr.io/distroless/static-debian12:nonroot`, both pinned by digest. Distroless has no shell or curl, so each binary has a `-healthcheck` flag (GET `/readyz` on `LISTEN_ADDR`) used by the Compose healthcheck. Seat migrates as `seat_owner` on start (`SEAT_RUN_MIGRATIONS=1`, `SEAT_MIGRATE_DB_URL`) and then runs as `seat_app`. Host ports (bound to 127.0.0.1): `SEAT_HOST_PORT` 8090, `WAITING_ROOM_HOST_PORT` 8091; the Ledger's own default 8090 is overridden in Compose so it never clashes with Seat (Keycloak/Postgres overrides: `KEYCLOAK_HOST_PORT`, `POSTGRES_HOST_PORT`). Services get explicit `environment:` entries, never the whole `.env`.
+- **Service images:** multi-stage Dockerfiles (`services/<svc>/Dockerfile`, build context = repo root because of the `replace` directives into `libs/`), `CGO_ENABLED=0 -trimpath -ldflags "-s -w"`, `golang:1.26-bookworm` and `gcr.io/distroless/static-debian12:nonroot`, both pinned by digest. Distroless has no shell or curl, so each binary has a `-healthcheck` flag (GET `/readyz` on `LISTEN_ADDR`) used by the Compose healthcheck. Seat migrates as `seat_owner` on start (`SEAT_RUN_MIGRATIONS=1`, `SEAT_MIGRATE_DB_URL`) and then runs as `seat_app`. Host ports (bound to 127.0.0.1): `SEAT_HOST_PORT` 8090, `WAITING_ROOM_HOST_PORT` 8091; the Ledger's standalone stack publishes 8090 by default, which clashes with Seat: set `LEDGER_HOST_PORT` or do not run both (Keycloak/Postgres overrides: `KEYCLOAK_HOST_PORT`, `POSTGRES_HOST_PORT`). Services get explicit `environment:` entries, never the whole `.env`.
 - `make test-int` stops the seat and waiting-room containers while it runs and restarts them: their sweeper, generation manager and relay would otherwise race the integration tests on the same Postgres/Redis.
 - Secrets come from environment variables or Kubernetes secrets. Never commit secrets, TMDB API keys, or Keycloak admin credentials.
 
@@ -174,7 +174,7 @@ make loadtest      # k6 (outside Compose) on the hot show: SCRIPT=hot-show.js|wa
 make reconcile     # loadtest/invariants.sql + Redis-vs-Postgres comparison (Postgres wins, nothing repaired); exit 1 on any discrepancy; SHOW=id limits the Redis comparison
 ```
 
-Targets `up-obs`, `up-ledger`, `seed` are added by later sub-projects; do not stub them earlier.
+Targets `up-obs`, `up-ledger`, `seed` are added by later sub-projects; do not stub them earlier. The Ledger's standalone stack has its own targets: `make -C services/ledger env up smoke-test`, then `make -C services/ledger down` (also deletes its data volumes).
 
 Makefile recipes use `.RECIPEPREFIX := >` (not tabs); run `make` from Git Bash.
 
@@ -239,7 +239,7 @@ Rules:
 - Keycloak OIDC + PKCE. Roles: `customer`, `admin`, `support`.
 - Admin console is an unlinked `/admin` route with a separate bundle, short sessions, and re-auth for sensitive actions. Hiding is not the control; RBAC is. Every admin action is audited.
 - Signed admission tokens for hot shows; Seat Service rejects holds without a valid one.
-- CI scans: Trivy, govulncheck, OWASP dependency-check. Do not suppress findings without a written reason.
+- CI scans: Trivy, govulncheck; OWASP dependency-check is not in CI yet (sub-project 3, Task A7). Do not suppress findings without a written reason.
 - mTLS between services on Kubernetes only if time allows; do not block other work on it.
 
 ## 12. Ledger payment provider (`services/ledger`)
@@ -275,7 +275,7 @@ The hot path comes first on purpose: a slip in UI work must not undermine the co
 
 ## 14. CI/CD
 
-GitHub Actions free tier: lint, test, build, scan, push images to GHCR, kind smoke test. Keep jobs fast and cache dependencies. Kubernetes deploys use Helm with probes, resource requests/limits, ConfigMaps/Secrets, and rolling updates.
+GitHub Actions free tier: lint, test, build, scan. Pushing images to GHCR and a kind smoke test are not in CI yet. Keep jobs fast and cache dependencies. Kubernetes deploys use Helm with probes, resource requests/limits, ConfigMaps/Secrets, and rolling updates.
 
 ## 15. External data
 
