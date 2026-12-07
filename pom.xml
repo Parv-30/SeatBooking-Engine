@@ -34,4 +34,24 @@
     <java.version>21</java.version>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
   </properties>
+
+  <dependencyManagement>
+    <dependencies>
+      <!--
+        Trivy HIGH findings in the versions kafka-clients brings (CVE-2026-106451 lz4-java,
+        CVE-2026-108106 and CVE-2026-93451 snappy-java). Remove each once Spring Boot's kafka-clients
+        depends on at least this version.
+      -->
+      <dependency>
+        <groupId>at.yawk.lz4</groupId>
+        <artifactId>lz4-java</artifactId>
+        <version>1.11.4</version>
+      </dependency>
+      <dependency>
+        <groupId>org.xerial.snappy</groupId>
+        <artifactId>snappy-java</artifactId>
+        <version>1.1.10.9</version>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
 </project>
