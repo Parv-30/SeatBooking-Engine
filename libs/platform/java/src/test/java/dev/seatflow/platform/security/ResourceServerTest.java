@@ -32,8 +32,14 @@ class ResourceServerTest {
         }
 
         @Bean
-        AccessRule adminOnly() {
-            return AccessRule.roles(null, "/admin/**", "admin");
+        AccessRule supportReports() {
+            return AccessRule.roles(HttpMethod.GET, "/v1/reports", "support");
+        }
+
+        /** Tries to widen /admin/**; it must have no such effect. */
+        @Bean
+        AccessRule wideningAdmin() {
+            return AccessRule.roles(null, "/admin/**", "customer", "admin");
         }
 
         /** Tries to widen /internal/**; it must have no such effect. */
@@ -126,8 +132,53 @@ class ResourceServerTest {
 
     @Test
     void anAddedRoleRuleNarrows() {
+        assertThat(status("/v1/reports", issuer.token("customer"))).isEqualTo(403);
+        assertThat(status("/v1/reports", issuer.token("support"))).isEqualTo(200);
+    }
+
+    @Test
+    void adminPathsNeedTheAdminRoleByDefault() {
         assertThat(status("/admin/v1/probe", issuer.token("customer"))).isEqualTo(403);
+        assertThat(status("/admin/v1/probe", issuer.token("support"))).isEqualTo(403);
         assertThat(status("/admin/v1/probe", issuer.token("admin"))).isEqualTo(200);
+        // Without any rule at all.
+        try (var plain = TestWebApp.start(new Class<?>[0], issuer.securityProperties())) {
+            assertThat(send(plain, "GET", "/admin/v1/probe", null,
+                    "Authorization", "Bearer " + issuer.token("customer")).statusCode()).isEqualTo(403);
+        }
+    }
+
+    /** Spring MVC answers HEAD with the GET handler. */
+    @Test
+    void aGetRuleAlsoCoversHead() {
+        assertThat(head("/v1/reports", issuer.token("customer"))).isEqualTo(403);
+        assertThat(head("/v1/reports", issuer.token("support"))).isEqualTo(200);
+        String wrong = issuer.token(c -> c.claim("azp", "seatflow-notification"), "service");
+        String right = issuer.token(c -> c.claim("azp", "seatflow-booking"), "service");
+        assertThat(head("/internal/v1/booking-only", wrong)).isEqualTo(403);
+        assertThat(head("/internal/v1/booking-only", right)).isEqualTo(200);
+    }
+
+    private static int head(String path, String token) {
+        return send(app, "HEAD", path, null, "Authorization", "Bearer " + token).statusCode();
+    }
+
+    @Test
+    void unknownKeyIdsDoNotDriveTheKeyServer() {
+        try (var other = new TestIssuer();
+                var fresh = TestWebApp.start(new Class<?>[0], other.securityProperties())) {
+            String good = other.token("customer");
+            assertThat(send(fresh, "GET", "/v1/things/1", null, "Authorization", "Bearer " + good).statusCode())
+                    .isEqualTo(200);
+            for (int i = 0; i < 20; i++) {
+                String token = other.rs256(TestIssuer.claims("customer").build(), "random-" + i);
+                assertThat(send(fresh, "GET", "/v1/things/1", null, "Authorization", "Bearer " + token)
+                        .statusCode()).as("request " + i).isEqualTo(401);
+            }
+            assertThat(other.jwksFetches()).isLessThanOrEqualTo(4);
+            assertThat(send(fresh, "GET", "/v1/things/1", null, "Authorization", "Bearer " + good).statusCode())
+                    .isEqualTo(200);
+        }
     }
 
     @Test
@@ -155,6 +206,19 @@ class ResourceServerTest {
             assertThat(signed("POST", path, "{}", SIGNATURE)).as(path).isEqualTo(401);
         }
         assertThat(signed("PUT", "/v1/provider/webhooks", "{}", SIGNATURE)).isEqualTo(401);
+    }
+
+    @Test
+    void unreachableSigningKeysStay503WhileRateLimited() {
+        try (var down = TestWebApp.start(new Class<?>[0],
+                "seatflow.security.issuer=" + TestIssuer.ISSUER,
+                "seatflow.security.jwks-url=http://127.0.0.1:1/jwks",
+                "seatflow.security.audience=" + TestIssuer.AUDIENCE)) {
+            for (int i = 0; i < 5; i++) {
+                assertThat(send(down, "GET", "/v1/things/1", null,
+                        "Authorization", "Bearer " + issuer.token("customer")).statusCode()).isEqualTo(503);
+            }
+        }
     }
 
     @Test

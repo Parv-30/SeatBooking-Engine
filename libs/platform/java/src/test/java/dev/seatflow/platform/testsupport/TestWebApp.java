@@ -61,6 +61,11 @@ public class TestWebApp {
             return Map.of("ok", "booking");
         }
 
+        @GetMapping("/v1/reports")
+        Map<String, String> reports() {
+            return Map.of("ok", "reports");
+        }
+
         @GetMapping("/admin/v1/probe")
         Map<String, String> adminProbe() {
             return Map.of("ok", "admin");

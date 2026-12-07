@@ -27,6 +27,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 /** A real JWKS endpoint on localhost with generated RSA and EC keys, and a token minter. */
@@ -36,6 +37,7 @@ public final class TestIssuer implements AutoCloseable {
     public static final String AUDIENCE = "seatflow-api";
 
     private final HttpServer server;
+    private final AtomicInteger jwksFetches = new AtomicInteger();
     private final RSAKey rsa;
     private final ECKey ec;
 
@@ -47,6 +49,7 @@ public final class TestIssuer implements AutoCloseable {
                     .getBytes(StandardCharsets.UTF_8);
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.createContext("/jwks", exchange -> {
+                jwksFetches.incrementAndGet();
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
                 exchange.sendResponseHeaders(200, jwks.length);
                 exchange.getResponseBody().write(jwks);
@@ -62,6 +65,10 @@ public final class TestIssuer implements AutoCloseable {
 
     public String jwksUrl() {
         return "http://127.0.0.1:" + server.getAddress().getPort() + "/jwks";
+    }
+
+    public int jwksFetches() {
+        return jwksFetches.get();
     }
 
     public String[] securityProperties() {

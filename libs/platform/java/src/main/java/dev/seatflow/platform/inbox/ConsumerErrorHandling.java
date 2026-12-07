@@ -2,7 +2,6 @@ package dev.seatflow.platform.inbox;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import dev.seatflow.events.InvalidEnvelopeException;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -58,9 +57,9 @@ final class ConsumerErrorHandling {
         recoverer.setFailIfSendResultIsError(true);
 
         var handler = new DefaultErrorHandler(recoverer, transientBackOff(initial, max));
-        // Replaces Spring Kafka's own list of "fatal" exceptions: only these skip the retries.
-        handler.setClassifications(
-                Map.of(InvalidMessageException.class, false, InvalidEnvelopeException.class, false), true);
+        // Replaces Spring Kafka's own list of "fatal" exceptions: only this one skips the retries.
+        // EventReader raises it for incoming bytes; an invalid outgoing event is our bug and is retried.
+        handler.setClassifications(Map.of(InvalidMessageException.class, false), true);
         handler.setBackOffFunction((record, error) ->
                 causedBy(error, ImpossibleEventException.class)
                         ? new FixedBackOff(impossibleInterval.toMillis(), 2)

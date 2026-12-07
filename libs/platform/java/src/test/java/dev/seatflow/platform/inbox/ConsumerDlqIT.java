@@ -4,6 +4,9 @@ import static dev.seatflow.platform.testsupport.MessagingSupport.await;
 import static dev.seatflow.platform.testsupport.MessagingSupport.header;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import dev.seatflow.events.Actor;
+import dev.seatflow.platform.outbox.EventDraft;
+import dev.seatflow.platform.outbox.OutboxWriter;
 import dev.seatflow.platform.testsupport.MessagingSupport;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -14,17 +17,23 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.AlterConfigOp;
+import org.apache.kafka.clients.admin.ConfigEntry;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.admin.OffsetSpec;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.slf4j.MDC;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.annotation.KafkaListener;
@@ -32,11 +41,15 @@ import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /** RFC 0002 section 10 and M4, with a real listener, broker and database. */
+@ExtendWith(OutputCaptureExtension.class)
 class ConsumerDlqIT {
 
     private static final String GROUP = "booking-service-test";
     private static final String TOPIC = "dlq-it.events";
     private static final String DLQ = GROUP + ".dlq";
+    private static final int FAILURES = 15;
+    /** Published before the consumer group exists. */
+    private static final UUID EARLIER = UUID.randomUUID();
 
     private static final PostgreSQLContainer POSTGRES = MessagingSupport.postgres();
     private static final KafkaContainer KAFKA = MessagingSupport.kafka();
@@ -49,10 +62,12 @@ class ConsumerDlqIT {
         final Map<String, String> correlationIds = new ConcurrentHashMap<>();
         private final InboxGuard inbox;
         private final JdbcTemplate jdbc;
+        private final OutboxWriter outbox;
 
-        Listener(InboxGuard inbox, JdbcTemplate jdbc) {
+        Listener(InboxGuard inbox, JdbcTemplate jdbc, OutboxWriter outbox) {
             this.inbox = inbox;
             this.jdbc = jdbc;
+            this.outbox = outbox;
         }
 
         @KafkaListener(topics = TOPIC, groupId = GROUP)
@@ -65,11 +80,19 @@ class ConsumerDlqIT {
                 throw new ImpossibleEventException("cannot happen in this state");
             }
             // Fatal by default in Spring Kafka; here it is just another failure to retry.
-            if (bookingId.startsWith("bug") && attempt <= 5) {
+            // More attempts than Spring Kafka's default limit of 10.
+            if (bookingId.startsWith("bug") && attempt <= FAILURES) {
                 throw new ClassCastException("bug");
             }
-            inbox.once(GROUP, event.eventId(),
-                    () -> jdbc.update("INSERT INTO effect (event_id) VALUES (?)", event.eventId()));
+            inbox.once(GROUP, event.eventId(), () -> {
+                jdbc.update("INSERT INTO effect (event_id) VALUES (?)", event.eventId());
+                if (bookingId.startsWith("badwrite")) {
+                    // Our own bug in an outgoing event: "service" is not an actor role.
+                    String role = attempt <= FAILURES ? "service" : "system";
+                    outbox.add(new EventDraft("BookingConfirmed", bookingId, new Actor("x", role), null,
+                            "{\"bookingId\":\"" + bookingId + "\"}"), "dlq-it.out", bookingId);
+                }
+            });
         }
     }
 
@@ -82,9 +105,9 @@ class ConsumerDlqIT {
             admin.createTopics(List.of(new NewTopic(TOPIC, 1, (short) 1), new NewTopic(DLQ, 1, (short) 1)))
                     .all().get();
         }
+        send("earlier", good(EARLIER, "ok-earlier"));
         app = MessagingSupport.start(POSTGRES, List.of(Listener.class),
                 "spring.kafka.bootstrap-servers=" + KAFKA.getBootstrapServers(),
-                "spring.kafka.consumer.auto-offset-reset=earliest",
                 "seatflow.outbox.relay.enabled=false",
                 "seatflow.inbox.retry.initial-interval=100ms",
                 "seatflow.inbox.retry.max-interval=500ms",
@@ -182,6 +205,63 @@ class ConsumerDlqIT {
         assertThat(listener().correlationIds).containsEntry("ok-good", "corr-1");
     }
 
+    /** auto.offset.reset: a new group must not skip what was published before it started. */
+    @Test
+    void anEventPublishedBeforeTheListenerStartedIsProcessed() {
+        await("the earlier event", Duration.ofSeconds(30), () -> effects(EARLIER) == 1);
+    }
+
+    @Test
+    void anInvalidOutgoingEventIsRetriedNotDeadLettered() {
+        UUID id = UUID.randomUUID();
+        send("badwrite", good(id, "badwrite-1"));
+        await("the handler to be fixed", Duration.ofSeconds(60), () -> effects(id) == 1);
+        assertThat(listener().attempts.get("badwrite")).isEqualTo(FAILURES + 1);
+        assertThat(deadLetters("badwrite", Duration.ZERO)).isEmpty();
+    }
+
+    @Test
+    void aFailedDeadLetterSendKeepsTheOffsetAndIsTriedAgain(CapturedOutput output) {
+        awaitProgress();
+        long poisonOffset = endOffset();
+        dlqMaxMessageBytes("10");
+        String poison = "not an envelope, marker-9f3a";
+        try {
+            send("dlq-down", poison);
+            await("redelivery", Duration.ofSeconds(60),
+                    () -> listener().attempts.getOrDefault("dlq-down", 0) >= 3);
+            assertThat(committed()).isLessThanOrEqualTo(poisonOffset);
+            assertThat(deadLetters("dlq-down", Duration.ZERO)).isEmpty();
+            // Not a hot loop.
+            int before = listener().attempts.get("dlq-down");
+            pause(Duration.ofSeconds(2));
+            assertThat(listener().attempts.get("dlq-down") - before).isLessThanOrEqualTo(20);
+        } finally {
+            dlqMaxMessageBytes("1048588");
+        }
+        assertThat(deadLetters("dlq-down", Duration.ofSeconds(30))).hasSize(1);
+        await("the offset to be committed", Duration.ofSeconds(30), () -> committed() == endOffset());
+        assertThat(output.getAll()).doesNotContain("marker-9f3a");
+    }
+
+    private static void pause(Duration duration) {
+        try {
+            Thread.sleep(duration);
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static void dlqMaxMessageBytes(String bytes) {
+        var resource = new ConfigResource(ConfigResource.Type.TOPIC, DLQ);
+        var change = new AlterConfigOp(new ConfigEntry("max.message.bytes", bytes), AlterConfigOp.OpType.SET);
+        try (Admin admin = Admin.create(Map.of("bootstrap.servers", KAFKA.getBootstrapServers()))) {
+            admin.incrementalAlterConfigs(Map.of(resource, List.of(change))).all().get();
+        } catch (InterruptedException | ExecutionException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     @Test
     void aPoisonMessageIsDeadLetteredWithItsEventId() {
         UUID id = UUID.randomUUID();
@@ -218,7 +298,7 @@ class ConsumerDlqIT {
         UUID id = UUID.randomUUID();
         send("bug", good(id, "bug-1"));
         await("the retried message to succeed", Duration.ofSeconds(30), () -> effects(id) == 1);
-        assertThat(listener().attempts.get("bug")).isEqualTo(6);
+        assertThat(listener().attempts.get("bug")).isEqualTo(FAILURES + 1);
         assertThat(deadLetters("bug", Duration.ZERO)).isEmpty();
     }
 
@@ -230,8 +310,8 @@ class ConsumerDlqIT {
         docker.pauseContainerCmd(POSTGRES.getContainerId()).exec();
         try {
             send("outage", good(id, "ok-outage"));
-            await("many failed attempts", Duration.ofSeconds(90),
-                    () -> listener().attempts.getOrDefault("outage", 0) >= 6);
+            await("many failed attempts", Duration.ofSeconds(150),
+                    () -> listener().attempts.getOrDefault("outage", 0) >= FAILURES);
             assertThat(deadLetters("outage", Duration.ZERO)).isEmpty();
         } finally {
             docker.unpauseContainerCmd(POSTGRES.getContainerId()).exec();

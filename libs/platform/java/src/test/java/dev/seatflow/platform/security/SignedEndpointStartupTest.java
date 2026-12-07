@@ -9,7 +9,12 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpMethod;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configuration.WebSecurityCustomizer;
+import org.springframework.security.web.SecurityFilterChain;
 
 class SignedEndpointStartupTest {
 
@@ -32,6 +37,35 @@ class SignedEndpointStartupTest {
         SignedEndpoint second() {
             return new SignedEndpoint(HttpMethod.POST, "/v1/provider/other", (r, b) -> true);
         }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class SecondChain {
+        @Bean
+        @Order(Ordered.HIGHEST_PRECEDENCE)
+        SecurityFilterChain open(HttpSecurity http) throws Exception {
+            return http.securityMatcher("/v1/**")
+                    .authorizeHttpRequests(a -> a.anyRequest().permitAll())
+                    .build();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class Ignoring {
+        @Bean
+        WebSecurityCustomizer ignore() {
+            return web -> web.ignoring().requestMatchers("/internal/**");
+        }
+    }
+
+    @Test
+    void aServiceCannotAddAFilterChain() {
+        assertStartupFails(SecondChain.class, "may not declare its own SecurityFilterChain");
+    }
+
+    @Test
+    void aServiceCannotSwitchSecurityOffForAPath() {
+        assertStartupFails(Ignoring.class, "may not declare its own SecurityFilterChain");
     }
 
     private static void assertStartupFails(Class<?> config, String message) {

@@ -1,21 +1,23 @@
 package dev.seatflow.platform.security;
 
 import dev.seatflow.platform.web.ErrorBody;
-import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.http.HttpMethod;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.authorization.AuthorizationManager;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
+import org.springframework.security.config.annotation.web.configuration.WebSecurityCustomizer;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.Authentication;
@@ -37,12 +39,12 @@ import org.springframework.security.web.access.intercept.AuthorizationFilter;
 import org.springframework.security.web.access.intercept.RequestAuthorizationContext;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.security.web.util.matcher.RequestMatcher;
-import org.springframework.web.client.RestTemplate;
 
 /**
  * Every service validates tokens itself (CLAUDE.md invariant 12): RS256 or ES256, issuer, audience,
  * expiry. Default rules: health is open, {@code /internal/**} needs the {@code service} role,
- * everything else needs a token. Services add {@link AccessRule} beans, which only narrow.
+ * {@code /admin/**} needs {@code admin}, everything else needs a token. Services add
+ * {@link AccessRule} beans, which only narrow, and may not add filter chains of their own.
  */
 @AutoConfiguration(beforeName = {
     "org.springframework.boot.security.autoconfigure.UserDetailsServiceAutoConfiguration",
@@ -57,15 +59,11 @@ public class ResourceServerAutoConfiguration {
     @Bean
     JwtDecoder jwtDecoder(SecurityProperties properties) {
         properties.check();
-        var http = new SimpleClientHttpRequestFactory();
-        http.setConnectTimeout(Duration.ofSeconds(2));
-        http.setReadTimeout(Duration.ofSeconds(3));
-        NimbusJwtDecoder decoder = NimbusJwtDecoder.withJwkSetUri(properties.jwksUrl())
+        NimbusJwtDecoder decoder = NimbusJwtDecoder.withJwkSource(SigningKeys.from(properties.jwksUrl()))
                 .jwsAlgorithms(algorithms -> {
                     algorithms.add(SignatureAlgorithm.RS256);
                     algorithms.add(SignatureAlgorithm.ES256);
                 })
-                .restOperations(new RestTemplate(http))
                 .build();
         decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(
                 JwtValidators.createDefaultWithIssuer(properties.issuer()),
@@ -123,10 +121,9 @@ public class ResourceServerAutoConfiguration {
         RequestMatcher health = paths.matcher(HttpMethod.GET, "/actuator/health");
         RequestMatcher healthGroups = paths.matcher(HttpMethod.GET, "/actuator/health/**");
         RequestMatcher internal = paths.matcher("/internal/**");
+        RequestMatcher admin = paths.matcher("/admin/**");
         List<Matched> narrowing = rules.stream()
-                .map(rule -> new Matched(rule.method() == null
-                        ? paths.matcher(rule.path())
-                        : paths.matcher(rule.method(), rule.path()), rule))
+                .map(rule -> new Matched(ruleMatcher(paths, rule), rule))
                 .toList();
         return (authentication, context) -> {
             var request = context.getRequest();
@@ -138,13 +135,44 @@ public class ResourceServerAutoConfiguration {
             if (!(caller instanceof JwtAuthenticationToken token) || !token.isAuthenticated()) {
                 return new AuthorizationDecision(false);
             }
-            boolean allowed = !internal.matches(request) || hasRole(token, "service");
+            boolean allowed = (!internal.matches(request) || hasRole(token, "service"))
+                    && (!admin.matches(request) || hasRole(token, "admin"));
             for (Matched matched : narrowing) {
                 if (allowed && matched.matcher().matches(request)) {
                     allowed = satisfies(token, matched.rule());
                 }
             }
             return new AuthorizationDecision(allowed);
+        };
+    }
+
+    private static RequestMatcher ruleMatcher(PathPatternRequestMatcher.Builder paths, AccessRule rule) {
+        if (rule.method() == null) {
+            return paths.matcher(rule.path());
+        }
+        RequestMatcher declared = paths.matcher(rule.method(), rule.path());
+        if (!HttpMethod.GET.equals(rule.method())) {
+            return declared;
+        }
+        // Spring MVC answers HEAD with the GET handler.
+        RequestMatcher head = paths.matcher(HttpMethod.HEAD, rule.path());
+        return request -> declared.matches(request) || head.matches(request);
+    }
+
+    /**
+     * The platform chain is the only one: another chain, or web.ignoring(), could widen the rules.
+     * Nothing needs one, because the signed webhook is handled inside this chain.
+     */
+    @Bean
+    SmartInitializingSingleton onlyThePlatformSecurityChain(ListableBeanFactory beans) {
+        return () -> {
+            List<String> others = new ArrayList<>(List.of(beans.getBeanNamesForType(SecurityFilterChain.class)));
+            others.remove("platformSecurityFilterChain");
+            others.addAll(List.of(beans.getBeanNamesForType(WebSecurityCustomizer.class)));
+            if (!others.isEmpty()) {
+                throw new IllegalStateException("a service may not declare its own SecurityFilterChain or "
+                        + "WebSecurityCustomizer (use AccessRule or SignedEndpoint): " + others);
+            }
         };
     }
 

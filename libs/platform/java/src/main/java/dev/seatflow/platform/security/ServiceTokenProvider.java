@@ -14,7 +14,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,6 +30,7 @@ public class ServiceTokenProvider implements AutoCloseable {
 
     private static final Logger LOG = LoggerFactory.getLogger(ServiceTokenProvider.class);
     private static final Duration EARLY_REFRESH = Duration.ofSeconds(30);
+    private static final Duration WAIT_MARGIN = Duration.ofSeconds(1);
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private record Cached(String value, Instant refreshAt, Instant expiresAt) {}
@@ -71,14 +74,23 @@ public class ServiceTokenProvider implements AutoCloseable {
             return current.value(); // someone is refreshing; do not wait for it
         }
         try {
-            return running.join().value();
-        } catch (CompletionException e) {
-            Cached fallback = cached;
-            if (stillValid(fallback)) {
-                return fallback.value();
-            }
-            throw new TokenUnavailableException("service token unavailable", e.getCause());
+            return running.get(readTimeout.plus(WAIT_MARGIN).toNanos(), TimeUnit.NANOSECONDS).value();
+        } catch (ExecutionException e) {
+            return fallbackOr(e.getCause());
+        } catch (TimeoutException e) {
+            return fallbackOr(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return fallbackOr(e);
         }
+    }
+
+    private String fallbackOr(Throwable cause) {
+        Cached fallback = cached;
+        if (stillValid(fallback)) {
+            return fallback.value();
+        }
+        throw new TokenUnavailableException("service token unavailable", cause);
     }
 
     private boolean stillValid(Cached token) {
@@ -94,18 +106,21 @@ public class ServiceTokenProvider implements AutoCloseable {
                 cached = current;
             }
             result.complete(current);
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | TimeoutException | RuntimeException e) {
             LOG.atWarn().addKeyValue("exceptionType", e.getClass().getName()).log("service token request failed");
             result.completeExceptionally(e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             result.completeExceptionally(e);
+        } catch (Error e) {
+            result.completeExceptionally(e); // waiting callers must not hang
+            throw e;
         } finally {
-            inFlight.set(null);
+            inFlight.compareAndSet(result, null);
         }
     }
 
-    private Cached fetch() throws IOException, InterruptedException {
+    private Cached fetch() throws IOException, InterruptedException, TimeoutException {
         Instant requestedAt = clock.instant();
         HttpRequest request = HttpRequest.newBuilder(tokenUrl)
                 .timeout(readTimeout)
@@ -113,7 +128,7 @@ public class ServiceTokenProvider implements AutoCloseable {
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .POST(HttpRequest.BodyPublishers.ofString("grant_type=client_credentials"))
                 .build();
-        HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = send(request);
         if (response.statusCode() != 200) {
             throw new IOException("token endpoint answered " + response.statusCode());
         }
@@ -131,6 +146,19 @@ public class ServiceTokenProvider implements AutoCloseable {
         }
         Instant expiresAt = requestedAt.plusSeconds(lifetime);
         return new Cached(token, expiresAt.minus(EARLY_REFRESH), expiresAt);
+    }
+
+    /** {@code HttpRequest.timeout} ends at the response headers; this bounds the body too. */
+    private HttpResponse<String> send(HttpRequest request)
+            throws IOException, InterruptedException, TimeoutException {
+        var exchange = http.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+        try {
+            return exchange.get(readTimeout.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (ExecutionException e) {
+            throw new IOException("token request failed", e.getCause());
+        } finally {
+            exchange.cancel(true); // no effect once it completed
+        }
     }
 
     @Override
