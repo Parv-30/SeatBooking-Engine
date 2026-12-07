@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://seatflow.dev/schemas/payloads/payment.payment-mismatched.v1.json",
+  "title": "PaymentMismatched payload v1 (payment.events; open to added fields, card data and PII forbidden by name)",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["paymentId", "bookingId", "expectedPaise", "expectedCurrency", "postedPaise", "postedCurrency", "ledgerTransactionId"],
+  "properties": {
+    "paymentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$" },
+    "bookingId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$" },
+    "expectedPaise": { "type": "integer", "minimum": 0 },
+    "expectedCurrency": { "enum": ["INR"] },
+    "postedPaise": { "type": "integer", "minimum": 0 },
+    "postedCurrency": { "type": "string", "pattern": "^[A-Z]{3}$" },
+    "ledgerTransactionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$" },
+    "cardNumber": false,
+    "pan": false,
+    "cvv": false,
+    "cvc": false,
+    "cardToken": false,
+    "email": false,
+    "name": false,
+    "contactEmail": false,
+    "contactName": false,
+    "token": false
+  }
+}

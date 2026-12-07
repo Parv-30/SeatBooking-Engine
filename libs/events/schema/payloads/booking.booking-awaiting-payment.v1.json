@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://seatflow.dev/schemas/payloads/booking.booking-awaiting-payment.v1.json",
+  "title": "BookingAwaitingPayment payload v1 (booking.events; open to added fields, card data and PII forbidden by name)",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["bookingId", "showId", "reservedUntil", "payBy"],
+  "properties": {
+    "bookingId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$" },
+    "showId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$" },
+    "reservedUntil": { "type": "string", "format": "date-time", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$" },
+    "payBy": { "type": "string", "format": "date-time", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$" },
+    "cardNumber": false,
+    "pan": false,
+    "cvv": false,
+    "cvc": false,
+    "cardToken": false,
+    "email": false,
+    "name": false,
+    "contactEmail": false,
+    "contactName": false,
+    "token": false
+  }
+}

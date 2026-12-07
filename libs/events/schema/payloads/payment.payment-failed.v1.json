@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://seatflow.dev/schemas/payloads/payment.payment-failed.v1.json",
+  "title": "PaymentFailed payload v1 (payment.events; open to added fields, card data and PII forbidden by name)",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["paymentId", "bookingId", "failureCode"],
+  "properties": {
+    "paymentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$" },
+    "bookingId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$" },
+    "failureCode": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$" },
+    "cardNumber": false,
+    "pan": false,
+    "cvv": false,
+    "cvc": false,
+    "cardToken": false,
+    "email": false,
+    "name": false,
+    "contactEmail": false,
+    "contactName": false,
+    "token": false
+  }
+}

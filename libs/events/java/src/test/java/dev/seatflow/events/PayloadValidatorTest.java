@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -80,6 +81,31 @@ class PayloadValidatorTest {
                         type, json("{\"bookingId\":\"bk-1\",\"" + field + "\":\"4111111111111111\"}"));
                 assertFalse(errors.isEmpty(), type + " accepted " + field);
                 // Errors end up in logs and must never repeat the rejected value (invariant 11).
+                assertFalse(String.join(" ", errors).contains("4111111111111111"), errors.toString());
+            }
+        }
+    }
+
+    /** Every type but the four opened ones refuses card data and PII by name (invariant 11). */
+    @Test
+    void newContractsRefuseCardDataAndPii() throws Exception {
+        List<String> types = PayloadValidator.SCHEMA_FILES.entrySet().stream()
+                .filter(e -> e.getValue().matches("(booking|payment|admin)\\..*"))
+                .map(Map.Entry::getKey)
+                .filter(type -> !BOOKING_TYPES.contains(type))
+                .sorted()
+                .toList();
+        assertEquals(26, types.size(), types.toString());
+        Path valid = Path.of(PayloadValidatorTest.class.getResource("/fixtures/payloads/valid").toURI());
+        for (String type : types) {
+            String fixture = Files.readString(valid.resolve(type + ".json"));
+            assertEquals(List.of(), PayloadValidator.validate(type, json(fixture)), type);
+            for (String field : List.of("cardNumber", "pan", "cvv", "cvc", "cardToken", "email", "name",
+                    "contactEmail", "contactName", "token")) {
+                ObjectNode payload = (ObjectNode) json(fixture);
+                payload.put(field, "4111111111111111");
+                List<String> errors = PayloadValidator.validate(type, payload);
+                assertFalse(errors.isEmpty(), type + " accepted " + field);
                 assertFalse(String.join(" ", errors).contains("4111111111111111"), errors.toString());
             }
         }
