@@ -93,6 +93,7 @@ abstract class ProviderITBase {
     @BeforeEach
     void emptyTheProviderTables() {
         jdbc.update("DELETE FROM webhook_event");
+        jdbc.update("DELETE FROM provider_refund");
         jdbc.update("DELETE FROM provider_payment");
         jdbc.update("DELETE FROM reference_tombstone");
         jdbc.update("UPDATE accounts SET status = 'ACTIVE' WHERE account_ref IN (?, ?)", CLEARING, REVENUE);
@@ -137,6 +138,7 @@ abstract class ProviderITBase {
     /** Ends every claim and back-off, as time would. */
     void makeAllDue() {
         jdbc.update("UPDATE provider_payment SET next_attempt_at = now() - interval '1 second'");
+        jdbc.update("UPDATE provider_refund SET next_attempt_at = now() - interval '1 second'");
     }
 
     /** The card step works from now on. */
@@ -241,6 +243,60 @@ abstract class ProviderITBase {
     int webhooksOfType(UUID paymentId, String type) {
         return count("SELECT COUNT(*) FROM webhook_event WHERE type = ? AND body LIKE ?", type,
                 "%\"objectId\":\"" + paymentId + "\"%");
+    }
+
+    /** A payment taken all the way: authorized, captured and posted. */
+    UUID succeededPayment(String reference) {
+        gatewayWorks();
+        UUID id = newPayment(reference);
+        while (driver.advance(id)) {
+            // authorize, capture, post
+        }
+        assertThat(status(id)).isEqualTo("SUCCEEDED");
+        return id;
+    }
+
+    static String refundBody(String reference, long amountMinor) {
+        return """
+                {"reference":"%s","amountMinor":%d,"metadata":{"bookingId":"b1","correlationId":"c1"}}"""
+                .formatted(reference, amountMinor);
+    }
+
+    HttpResponse<String> refund(Object paymentId, String idempotencyKey, String body) {
+        return send("POST", "/v1/payments/" + paymentId + "/refunds", merchantHeaders(idempotencyKey), body);
+    }
+
+    HttpResponse<String> retryRefund(Object refundId, String idempotencyKey) {
+        return send("POST", "/v1/refunds/" + refundId + "/retry", merchantHeaders(idempotencyKey), null);
+    }
+
+    /** A refund accepted with 201; the reference is also the key, as SeatFlow sends it. */
+    UUID newRefund(UUID paymentId, String reference, long amountMinor) {
+        HttpResponse<String> created = refund(paymentId, reference, refundBody(reference, amountMinor));
+        assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+        return UUID.fromString(field(created, "refundId"));
+    }
+
+    String refundColumn(UUID refundId, String column) {
+        return jdbc.queryForObject("SELECT " + column + "::text FROM provider_refund WHERE refund_id = ?",
+                String.class, refundId);
+    }
+
+    /** {@code reserved/refunded} of the payment: what counts against its cap. */
+    String cap(UUID paymentId) {
+        return jdbc.queryForObject("SELECT refund_reserved_minor || '/' || refunded_minor FROM provider_payment "
+                + "WHERE payment_id = ?", String.class, paymentId);
+    }
+
+    /** What the ledger itself has counted against the payment's charge. */
+    long chargeRefundedMinor(UUID paymentId) {
+        return jdbc.queryForObject("SELECT refunded_minor FROM transactions WHERE idempotency_key = ?", Long.class,
+                "pay:" + paymentId);
+    }
+
+    int refundPostings(UUID paymentId) {
+        return count("SELECT COUNT(*) FROM transactions r JOIN transactions c ON c.id = r.refund_of_transaction_id "
+                + "WHERE c.idempotency_key = ?", "pay:" + paymentId);
     }
 
     static String field(HttpResponse<String> response, String name) {

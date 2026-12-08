@@ -70,6 +70,23 @@ replayed: `409 NOT_ESCALATED`) starts again; `REFUND` returns the money by a ful
 ledger posting. A left-over authorization of a `failed` payment that was escalated has no API: it is
 released by hand at the card gateway.
 
+### Refunds
+
+`POST /v1/payments/{paymentId}/refunds {reference, amountMinor, metadata}`, `GET /v1/refunds/{id}`,
+`GET /v1/refunds/by-reference/{reference}` and `POST /v1/refunds/{id}/retry`. Create and retry need
+an `Idempotency-Key`; the shapes of `reference`, `amountMinor` and `metadata` are those of a payment.
+Refunds are partial or full, of a `succeeded` payment only (`422 PAYMENT_NOT_SUCCEEDED`), and together
+never exceed it (`422 REFUND_EXCEEDS_PAYMENT {remainingMinor}`). One refund per reference
+(`409 REFERENCE_ALREADY_USED`).
+
+The card network is asked first, then the refund is posted as the mirror of the payment's charge
+(revenue to external clearing). An unanswered card call is repeated under the same key. A refused one
+makes the refund `failed` and frees its amount; `retry` then uses a new gateway key. A refund that
+cannot be posted, or got 20 tries with no result, shows `processing` with `attention: true`, keeps its
+amount reserved and sends `refund.attention`; `retry` starts it again. `retry` of a `processing` or
+`succeeded` refund changes nothing (`202`). Alerts: `REFUND_ESCALATED`, `CARD_REFUNDED_AFTER_FAILED`,
+`LEDGER_KEY_CONFLICT`.
+
 ### Webhooks
 
 Results are posted to `LEDGER_WEBHOOK_URL` with `X-Ledger-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`
@@ -114,7 +131,7 @@ Tests: `mvn -B verify` (needs Docker).
 
 - The simulator's withdrawal flow relied on the removed Transaction Processor's events. The plan
   does not revive it; SeatFlow's deployment will switch the legacy flows off.
-- The merchant API has payments and voids but no refunds or reports yet (Part B Tasks 12 and 14).
+- The merchant API has payments, voids and refunds but no reports yet (Part B Task 14).
 
 `BUG_REPORT.md` is the upstream audit of the previous version and still names removed parts.
 Task numbers refer to `docs/superpowers/plans/2026-12-07-booking-payment-ledger-part-b.md`.
