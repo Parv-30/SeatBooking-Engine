@@ -32,7 +32,7 @@ stack keeps the defaults.
 
 Results are posted to `LEDGER_WEBHOOK_URL` with `X-Ledger-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`
 (two `v1` values while two secrets are listed). Delivery is at least once and in no order; only a 2xx
-acknowledges. Failures back off from 1 s to 5 min; after 24 hours the event is `DEAD`
+acknowledges. Failures back off from 1 s to 5 min (less up to 25% jitter); after 24 hours the event is `DEAD`
 (`seatflow_alert_total{code="WEBHOOK_DEAD"}`) until `POST /v1/webhook-events/{id}/redeliver`.
 Every replica delivers. To rotate a secret, add the new one at the receiver first, then here, then
 remove the old one on both sides.
