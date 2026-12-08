@@ -102,8 +102,12 @@ public class CardPaymentDriver {
     }
 
     private boolean authorize(Card card) {
-        GatewayResult result = gateway.authorize(key(card, Operation.AUTHORIZE), card.token(), card.amountMinor(),
-                card.currency(), card.captureBy());
+        String key = key(card, Operation.AUTHORIZE);
+        // After the deadline a new hold could never be captured. The key is settled instead: it
+        // yields the authorization that exists, or rules one out for good.
+        GatewayResult result = store.now().isBefore(card.captureBy())
+                ? gateway.authorize(key, card.token(), card.amountMinor(), card.currency(), card.captureBy())
+                : gateway.resolve(key);
         hooks.at("after-authorize", card.paymentId());
         if (result instanceof GatewayResult.Ok ok) {
             authorized(card.paymentId(), ok.chargeId());
