@@ -11,13 +11,15 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Stream;
 
@@ -39,11 +41,9 @@ class ProviderContractIT extends ProviderITBase {
     private static final String EVENT_ID = "6f1c2f3a-0000-4000-8000-000000000001";
     private static final String ANY = "<any>";
     private static final String CHARGE_KEY = "booking:" + REFERENCE + ":charge";
-
-    /** Not built yet. Every fixture is here or replayed; the last provider task leaves this empty. */
-    private static final Set<String> NOT_BUILT = Set.of(
-            // reports (Task 14)
-            "report-integrity", "report-transactions");
+    private static final String RUN_ID = "1d000000-0000-4000-8000-000000000001";
+    private static final String CREATED_AT = "2026-12-07T10:00:00Z";
+    private static final String FINISHED_AT = "2026-12-07T10:05:00Z";
 
     /** The example ids of one replay and what stands for them. */
     private final Map<String, String> ids = new LinkedHashMap<>();
@@ -95,6 +95,11 @@ class ProviderContractIT extends ProviderITBase {
                 aRefund(Scenario.ERROR_500_NOT_APPLIED)));
         map.put("refund-status-by-id", () -> aRefund(Scenario.SUCCESS));
         map.put("refund-status-by-reference", () -> aRefund(Scenario.SUCCESS));
+        map.put("report-transactions", this::twoOldPostings);
+        map.put("report-integrity", () -> {
+            ids.put(RUN_ID, ANY);
+            ids.put(FINISHED_AT, ANY);
+        });
         return map;
     }
 
@@ -131,6 +136,23 @@ class ProviderContractIT extends ProviderITBase {
                 "SELECT ledger_transaction_id::text FROM provider_payment WHERE payment_id = ?", String.class, id));
     }
 
+    /** Two charges past the five seconds in which a posting is withheld: one page of one, and more. */
+    private void twoOldPostings() {
+        aSucceededPayment();
+        succeededPayment("second");
+        jdbc.update("UPDATE transactions SET created_at = created_at - interval '1 minute'");
+        String transaction = ids.get(TRANSACTION_ID);
+        String createdAt = jdbc.queryForObject("SELECT created_at FROM transactions WHERE id = ?::uuid",
+                OffsetDateTime.class, transaction).toInstant().toString();
+        ids.put(cursor(CREATED_AT, TRANSACTION_ID), cursor(createdAt, transaction));
+        ids.put(CREATED_AT, createdAt);
+    }
+
+    private static String cursor(String createdAt, String transactionId) {
+        return Base64.getUrlEncoder().withoutPadding()
+                .encodeToString((createdAt + "|" + transactionId).getBytes(StandardCharsets.UTF_8));
+    }
+
     private static List<String> fixtureNames() {
         try (Stream<Path> files = Files.list(FIXTURES)) {
             return files.map(f -> f.getFileName().toString()).filter(n -> n.endsWith(".json"))
@@ -142,18 +164,13 @@ class ProviderContractIT extends ProviderITBase {
         }
     }
 
-    static Stream<String> replayed() {
-        return fixtureNames().stream().filter(name -> !NOT_BUILT.contains(name));
-    }
-
     @Test
-    void everyFixtureIsReplayedOrListedAsNotBuilt() {
-        assertThat(fixtureNames()).containsAll(NOT_BUILT);
-        assertThat(replayed().toList()).containsExactlyInAnyOrderElementsOf(arrangements().keySet());
+    void everyFixtureIsReplayed() {
+        assertThat(fixtureNames()).containsExactlyInAnyOrderElementsOf(arrangements().keySet());
     }
 
     @ParameterizedTest(name = "{0}")
-    @MethodSource("replayed")
+    @MethodSource("fixtureNames")
     void answersAsTheFixtureSays(String name) {
         JsonNode fixture = JSON.readTree(FIXTURES.resolve(name + ".json").toFile());
         assertThat(arrangements()).as("no arrangement for %s", name).containsKey(name);
@@ -221,6 +238,12 @@ class ProviderContractIT extends ProviderITBase {
             assertThat(actual.propertyNames()).as(at).containsExactlyInAnyOrderElementsOf(expected.propertyNames());
             expected.properties().forEach(
                     f -> assertMatches(at + "." + f.getKey(), f.getValue(), actual.get(f.getKey())));
+        } else if (expected.isArray()) {
+            assertThat(actual.isArray()).as(at).isTrue();
+            assertThat(actual.size()).as(at).isEqualTo(expected.size());
+            for (int i = 0; i < expected.size(); i++) {
+                assertMatches(at + "[" + i + "]", expected.get(i), actual.get(i));
+            }
         } else if (expected.isString()) {
             String value = substitute(expected.asString());
             // A payment or posting the request itself creates has an id nobody knew beforehand.

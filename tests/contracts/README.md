@@ -66,7 +66,7 @@ Provider:
 | `refund-not-succeeded` | a payment that is not `SUCCEEDED` |
 | `refund-retry`, `refund-status-failed` | a `FAILED` refund (card refund refused) |
 | `refund-status-attention` | refund status `ESCALATED` (set by SQL) |
-| `report-transactions` | postings older than 5 s; younger rows are withheld. `next` is present only when more rows follow |
+| `report-transactions` | two postings older than 5 s; younger rows are withheld. It asks for `limit=1` because `next` is present only when more rows follow; the cursor is base64url (no padding) of `<createdAt>\|<ledgerTransactionId>` of the last item |
 | `webhook-redeliver` | the id of an existing webhook event |
 
 ## `provider/webhook-signature.json`

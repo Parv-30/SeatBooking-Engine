@@ -88,6 +88,21 @@ amount reserved and sends `refund.attention`; `retry` starts it again. `retry` o
 `succeeded` refund changes nothing (`202`). Alerts: `REFUND_ESCALATED`, `CARD_REFUNDED_AFTER_FAILED`,
 `LEDGER_KEY_CONFLICT`.
 
+### Reports
+
+`GET /v1/reports/transactions?after=<cursor>&limit=<1..500, default 200>` lists the merchant's ledger
+postings, oldest first: `{items: [{ledgerTransactionId, type, reference, amountMinor, currency,
+createdAt, objectId, paymentId}], next}`. `type` is `CHARGE` or `REFUND`, `objectId` the payment or
+refund. Pass `next` back as `after`; the last page has no `next`. A posting appears once it is 5 seconds
+old.
+
+`GET /v1/reports/integrity?fresh=true|false` returns the last finished reconciliation run, or runs one
+first with `fresh=true`: `{runId, finishedAt, status, entriesImbalanceCount, accountBalanceMismatchCount,
+currencyMismatchCount, deadWebhookCount, overdueObjectCount}`. The first three counts cover the whole
+ledger and are present only when `status` is `COMPLETED`; read `status` before the counts. The last two
+are the merchant's own: webhooks in `DEAD`, and payments and refunds unfinished 30 minutes after they were
+created. `404 NOT_FOUND` if no run has finished yet. A malformed parameter is `400 INVALID_REQUEST`.
+
 ### Webhooks
 
 Results are posted to `LEDGER_WEBHOOK_URL` with `X-Ledger-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`
@@ -132,7 +147,5 @@ Tests: `mvn -B verify` (needs Docker).
 
 - The simulator's withdrawal flow relied on the removed Transaction Processor's events. The plan
   does not revive it; SeatFlow's deployment will switch the legacy flows off.
-- The merchant API has payments, voids and refunds but no reports yet (Part B Task 14).
-
 `BUG_REPORT.md` is the upstream audit of the previous version and still names removed parts.
 Task numbers refer to `docs/superpowers/plans/2026-12-07-booking-payment-ledger-part-b.md`.
