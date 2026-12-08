@@ -28,14 +28,15 @@ import java.util.concurrent.ThreadLocalRandom;
  * <li>{@code VOID_PENDING}: money may have been taken. The capture key is settled first; a capture
  * is then voided, or refunded in full if a person chose that. The payment is {@code FAILED} only
  * once that is confirmed, or the capture is ruled out.
- * <li>{@code FAILED} with {@code auth_void_status=PENDING}: nothing was taken but the
- * authorization is still held. It is voided; the payment stays {@code FAILED}.
+ * <li>{@code FAILED} with {@code auth_void_status} {@code PENDING} or {@code ESCALATED}: nothing was
+ * taken but the authorization is still held. It is voided; the payment stays {@code FAILED}.
  * </ul>
  * Nothing is posted to the ledger. As in {@link CardPaymentDriver}, any number of callers may work
  * on one payment: gateway calls are idempotent by key and made without a transaction, and every
  * answer is recorded under the row lock only if the state still allows it. A new key is used only
  * after the last one was definitively refused. After twenty calls that got nowhere the void is
- * escalated to a person.
+ * escalated to a person. A held authorization is still tried about once an hour after that, because
+ * no API can ask for it and an outage of the gateway alone must not leave it on the card.
  */
 @Component
 @ConditionalOnProperty(name = "ledger.merchant.enabled", havingValue = "true")
@@ -47,6 +48,7 @@ public class VoidDriver {
     private static final Logger log = LoggerFactory.getLogger(VoidDriver.class);
     private static final int MAX_ATTEMPTS = 20;
     private static final Duration RETRY_CAP = Duration.ofMinutes(5);
+    private static final Duration ESCALATED_RETRY_CAP = Duration.ofHours(1);
 
     private final PaymentStore store;
     private final CardGatewayClient gateway;
@@ -148,7 +150,8 @@ public class VoidDriver {
 
     private static boolean owed(Card card) {
         return card.status() == Status.VOID_PENDING
-                || (card.status() == Status.FAILED && "PENDING".equals(card.authVoidStatus()));
+                || (card.status() == Status.FAILED
+                && ("PENDING".equals(card.authVoidStatus()) || "ESCALATED".equals(card.authVoidStatus())));
     }
 
     private static String voidKey(Card card, String mode) {
@@ -214,7 +217,9 @@ public class VoidDriver {
                     || !now.voidMode().equals(asked.voidMode())) {
                 return;
             }
-            int attempts = store.backOff(paymentId, now.status(), RETRY_CAP, ThreadLocalRandom.current().nextDouble());
+            boolean escalated = "ESCALATED".equals(now.authVoidStatus());
+            int attempts = store.backOff(paymentId, now.status(), escalated ? ESCALATED_RETRY_CAP : RETRY_CAP,
+                    ThreadLocalRandom.current().nextDouble());
             // A refused authorize or capture does not come here, so this is a refused void or refund.
             if (result instanceof GatewayResult.Refused refused) {
                 log.warn("The void of payment {} was refused: {}", paymentId, refused.code());
@@ -222,7 +227,8 @@ public class VoidDriver {
                     store.nextVoidAttempt(paymentId);
                 }
             }
-            if (attempts >= MAX_ATTEMPTS) {
+            // Once only: the later tries of an escalated authorization tell nobody anything new.
+            if (attempts >= MAX_ATTEMPTS && !escalated) {
                 escalate(payment);
             }
         });

@@ -256,7 +256,7 @@ States: `PROCESSING` (outcome unknown or not yet captured), `CAPTURED` (card cap
 
 | Trigger \ state | PROCESSING | CAPTURED | SUCCEEDED | FAILED | VOID_PENDING | VOID_ESCALATED |
 |---|---|---|---|---|---|---|
-| card captured | -> CAPTURED | - | - | -> VOID_PENDING, alert | - | - |
+| card captured | -> CAPTURED | - | - | -> VOID_PENDING, alert (ignored with a warning if `LEDGER_UNRECOVERABLE`) | - | - |
 | card declined, or gateway confirms never captured (capture key tombstoned) | -> FAILED | ! | ! | - | -> FAILED | -> FAILED |
 | card unknown | - | - | - | - | - | - |
 | posting committed | ! | -> SUCCEEDED | - | ! | ! | ! |
@@ -269,7 +269,11 @@ States: `PROCESSING` (outcome unknown or not yet captured), `CAPTURED` (card cap
 
 A card payment is `FAILED` only after a confirmed void or a confirmed "never captured" (tombstoned gateway key); otherwise it is `VOID_PENDING`, which first settles the capture key and then voids. A tombstoned capture key is terminal for **every** attempt number of that capture; if an authorization was left behind on that path it is still voided, tracked like any void. `retry-void {mode: "VOID"|"REFUND"}`: if the card network definitively refuses the void, the operator chooses `REFUND`, a full card refund of the unposted capture, tracked and escalated like a void, with no ledger posting.
 
-Webhooks: `payment.succeeded` on `SUCCEEDED`, `payment.failed` on `FAILED`, `payment.attention` on `VOID_ESCALATED`.
+A payment that a void ended (`LEDGER_UNRECOVERABLE`) has had its capture settled for good: the money is back, or the gateway ruled the capture out. A capture success reported to it later is the one already dealt with, so it is logged and changes nothing.
+
+**Left-over authorization of a `FAILED` payment.** It is voided with the same keys and retry rules. After 20 tries it is `ESCALATED`: `attention=true`, one `payment.attention` webhook and one alert. `retry-void` does not apply (`409 NOT_ESCALATED`), so the recovery sweep keeps trying, backed off to 1 hour less up to 25% jitter, with no further webhook or alert. A release sets it `DONE` and clears `attention`. The payment stays `FAILED` throughout.
+
+Webhooks: `payment.succeeded` on `SUCCEEDED`, `payment.failed` on `FAILED`, `payment.attention` on `VOID_ESCALATED` and on an escalated left-over authorization.
 
 ### 5.6 Provider refund
 

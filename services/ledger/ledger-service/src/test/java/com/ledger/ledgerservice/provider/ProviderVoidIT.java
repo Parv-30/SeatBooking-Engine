@@ -2,9 +2,12 @@ package com.ledger.ledgerservice.provider;
 
 import com.ledger.ledgerservice.testsupport.StubCardGateway.Scenario;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import java.net.http.HttpResponse;
 import java.util.ArrayList;
@@ -258,8 +261,64 @@ class ProviderVoidIT extends ProviderITBase {
                 + "AND body LIKE '%\"attention\":true%' AND body LIKE '%\"status\":\"failed\"%'")).isEqualTo(1);
         assertThat(get("/v1/payments/" + id).body()).contains("\"attention\":true", "\"status\":\"failed\"");
         assertThat(field(retryVoid(id, "k", "{\"mode\":\"VOID\"}"), "code")).isEqualTo("NOT_ESCALATED");
+    }
+
+    /** A gateway outage long enough to escalate must not leave the hold on the card for good. */
+    @Test
+    void anEscalatedAuthorizationIsStillRetriedSlowlyAndReleased() {
+        UUID id = escalatedHold(() -> GATEWAY.down(true));
+        double alerts = alerts("VOID_ESCALATED");
+
+        sweepAgain();
+
+        assertThat(column(id, "auth_void_status")).isEqualTo("ESCALATED");
+        // An hour, less up to a quarter of jitter.
+        assertThat(count("SELECT COUNT(*) FROM provider_payment WHERE next_attempt_at "
+                + "BETWEEN now() + interval '44 minutes' AND now() + interval '60 minutes'")).isEqualTo(1);
+        assertThat(sweep.sweepDue()).isZero();
+        GATEWAY.down(false);
+        sweepAgain();
+
+        assertThat(status(id)).isEqualTo("FAILED");
+        assertThat(column(id, "auth_void_status")).isEqualTo("DONE");
+        assertThat(GATEWAY.chargeStatuses(id)).containsExactly("VOIDED");
+        assertThat(get("/v1/payments/" + id).body()).contains("\"attention\":false", "\"status\":\"failed\"");
+        // Escalated once: no second webhook or alert, whatever happened afterwards.
+        assertThat(webhooksOfType(id, "payment.attention")).isEqualTo(1);
+        assertThat(webhooksFor(id)).isEqualTo(2);
+        assertThat(alerts("VOID_ESCALATED")).isEqualTo(alerts);
         makeAllDue();
         assertThat(sweep.sweepDue()).isZero();
+    }
+
+    @Test
+    void anEscalatedAuthorizationKeepsTheKeyRules() {
+        UUID id = escalatedHold(() -> GATEWAY.scenario("void", Scenario.DECLINE));
+        double alerts = alerts("VOID_ESCALATED");
+
+        sweepAgain();
+        sweepAgain();
+        GATEWAY.scenario("void", Scenario.ERROR_500_NOT_APPLIED);
+        sweepAgain();
+        GATEWAY.scenario("void", Scenario.SUCCESS);
+        sweepAgain();
+
+        assertThat(sent(id + ":void:22")).hasSize(1);
+        assertThat(sent(id + ":void:23")).hasSize(2);
+        assertThat(column(id, "auth_void_status")).isEqualTo("DONE");
+        assertThat(webhooksOfType(id, "payment.attention")).isEqualTo(1);
+        assertThat(alerts("VOID_ESCALATED")).isEqualTo(alerts);
+    }
+
+    /** A failed payment whose authorization could not be voided in twenty tries. */
+    private UUID escalatedHold(Runnable fault) {
+        gatewayWorks();
+        GATEWAY.scenario("capture", Scenario.DECLINE);
+        UUID id = UUID.fromString(field(create("k", createBody(REFERENCE, 45000)), "paymentId"));
+        fault.run();
+        IntStream.range(0, 20).forEach(i -> sweepAgain());
+        assertThat(column(id, "auth_void_status")).isEqualTo("ESCALATED");
+        return id;
     }
 
     /** Resolve got no answer before the authorize was known: there is no charge id yet. */
@@ -388,7 +447,8 @@ class ProviderVoidIT extends ProviderITBase {
 
     /** The answer of the capture arrives after the money it took has already gone back. */
     @Test
-    void aLateCaptureAnswerDoesNotReopenAVoidedPayment() throws Exception {
+    @ExtendWith(OutputCaptureExtension.class)
+    void aLateCaptureAnswerDoesNotReopenAVoidedPayment(CapturedOutput output) throws Exception {
         gatewayWorks();
         jdbc.update("UPDATE accounts SET status = 'FROZEN' WHERE account_ref = ?", REVENUE);
         UUID id = newPayment(REFERENCE);
@@ -414,6 +474,8 @@ class ProviderVoidIT extends ProviderITBase {
 
         assertReturned(id);
         assertThat(alerts("CAPTURED_AFTER_FAILED")).isEqualTo(alerts);
+        assertThat(output.getAll().lines()).anyMatch(line -> line.contains("WARN")
+                && line.contains("capture of payment " + id) && line.contains("ignored"));
     }
 
     @Test
