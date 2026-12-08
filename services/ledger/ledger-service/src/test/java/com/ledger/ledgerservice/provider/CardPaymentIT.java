@@ -362,6 +362,68 @@ class CardPaymentIT extends ProviderITBase {
         assertThat(locked).isEmpty();
     }
 
+    /** A hold placed after the deadline could never be captured: the key is settled instead. */
+    @ParameterizedTest
+    @CsvSource({"ERROR_500_NOT_APPLIED, NEVER_CAPTURED", "DECLINE, DECLINED"})
+    void noNewAuthorizationIsPlacedAfterTheCaptureDeadline(Scenario first, String failureCode) {
+        gatewayWorks();
+        GATEWAY.scenario("authorize", first);
+        UUID id = newPayment(REFERENCE);
+        if (first == Scenario.DECLINE) {
+            // Recorded by the gateway, but the answer is lost.
+            GATEWAY.beforeAnswer(key -> {
+                throw new IllegalStateException("connection lost");
+            });
+        }
+        driver.advance(id);
+        GATEWAY.scenario("authorize", Scenario.SUCCESS);
+        deadlinePassed(id);
+
+        makeAllDue();
+        sweep.sweepDue();
+
+        assertThat(GATEWAY.requests()).filteredOn(r -> r.startsWith("POST /v1/charges ")).hasSize(1);
+        assertThat(GATEWAY.performed()).isEmpty();
+        assertFailed(id, failureCode, null);
+    }
+
+    @Test
+    void anAuthorizationFoundAfterTheCaptureDeadlineIsStillReleased() {
+        gatewayWorks();
+        GATEWAY.scenario("authorize", Scenario.ERROR_500_APPLIED);
+        GATEWAY.answer("capture", 409, Map.of("code", "CAPTURE_DEADLINE_PASSED"));
+        UUID id = newPayment(REFERENCE);
+        driver.advance(id);
+        deadlinePassed(id);
+
+        makeAllDue();
+        sweep.sweepDue();
+        assertFailed(id, "CAPTURE_DEADLINE_PASSED", "PENDING");
+        makeAllDue();
+        sweep.sweepDue();
+
+        assertThat(GATEWAY.requests()).filteredOn(r -> r.startsWith("POST /v1/charges ")).hasSize(1);
+        assertThat(GATEWAY.chargeStatuses(id)).containsExactly("VOIDED");
+        assertThat(column(id, "auth_void_status")).isEqualTo("DONE");
+    }
+
+    /** Never failed without asking: the authorization may exist. */
+    @Test
+    void anUnansweredAuthorizationStaysProcessingAfterTheCaptureDeadline() {
+        UUID id = newPayment(REFERENCE);
+        deadlinePassed(id);
+        GATEWAY.down(true);
+
+        driver.advance(id);
+
+        assertThat(status(id)).isEqualTo("PROCESSING");
+        assertThat(GATEWAY.requests()).containsExactly("POST /v1/operations/by-key/" + id + ":authorize:1/resolve");
+    }
+
+    private void deadlinePassed(UUID id) {
+        jdbc.update("UPDATE provider_payment SET capture_by = now() - interval '1 second' WHERE payment_id = ?", id);
+    }
+
     @Test
     void aStatusIsOnlyWrittenInATransaction() {
         UUID id = newPayment(REFERENCE);
