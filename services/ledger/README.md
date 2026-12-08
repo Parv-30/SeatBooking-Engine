@@ -24,10 +24,22 @@ Transaction Processor integrations stay in the code, switched off by `HOLDS_ENAB
 | `LEDGER_WEBHOOK_SECRETS` | none | one or two webhook signing secrets |
 | `LEDGER_WEBHOOK_URL` | none | where the merchant receives webhooks |
 
-The last three are required when the merchant API is on. Rotating an API key means a new key id:
-an id that is no longer listed is revoked for good, and a known id with another value stops the
-start. The legacy API has no real authentication, so SeatFlow runs with it off. The standalone
+The last three are required when the merchant API is on. The legacy API has no real
+authentication, so SeatFlow runs with it off (a start with both on logs a warning). The standalone
 stack keeps the defaults.
+
+### Rotating an API key
+
+A new value needs a new key id. An id that is no longer listed is revoked for good, and a known id
+with another value stops the start. In this order:
+
+1. Add the new key here, next to the old one, and roll that list out to every replica.
+2. Switch the merchant (SeatFlow Payment) to the new key.
+3. Remove the old key here and roll out.
+
+Finish one key-list rollout before starting the next, and never roll back past an added key: a
+replica starting with an older list revokes the newer id. A start whose list has no active id
+fails and revokes nothing; give it a key with a new id.
 
 ## Run
 

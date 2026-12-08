@@ -60,6 +60,8 @@ class LegacyApiGateIT {
     private void assertNotFound(String method, String path, Map<String, String> headers, String body) {
         HttpResponse<String> response = send(port, method, path, headers, body);
         assertThat(response.statusCode()).as(method + " " + path).isEqualTo(404);
+        // The gate's 404, not one from a controller that was reached.
+        assertThat(response.body()).as(method + " " + path).doesNotContain("Account not found");
     }
 
     @Test
@@ -86,6 +88,17 @@ class LegacyApiGateIT {
                 "/./accounts", "/accounts/", "/reconciliation;a=b/runs", "/%72econciliation/runs")) {
             assertNotFound("GET", path, Map.of(), null);
         }
+    }
+
+    @Test
+    void dotSegmentsDoNotCarryARequestAroundTheGate() {
+        // Tomcat resolves these away from the legacy root; Spring still routes them to it.
+        for (String path : List.of("/accounts/%2e%2e", "/accounts/%2e%2e/lookup", "/accounts/..;/lookup",
+                "/accounts/..;", "/%61ccounts/%2E%2E/lookup", "/wallets/%2e%2e/accounts",
+                "/transactions/%2e%2e", "/transactions/..;")) {
+            assertNotFound("GET", path, Map.of(), null);
+        }
+        assertNotFound("POST", "/transactions/%2e%2e/reverse", INTERNAL, null);
     }
 
     @Test

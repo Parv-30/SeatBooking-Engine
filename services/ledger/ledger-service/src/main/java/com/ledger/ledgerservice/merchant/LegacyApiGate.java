@@ -36,10 +36,7 @@ public class LegacyApiGate extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
-        // Servlet path, not the request URI: the container has decoded and normalized it.
-        String path = request.getServletPath() + (request.getPathInfo() == null ? "" : request.getPathInfo());
-        String[] segments = path.split("/", 3);
-        if (segments.length > 1 && LEGACY_ROOTS.contains(segments[1])) {
+        if (RequestRoots.isUnder(request, LEGACY_ROOTS)) {
             response.sendError(HttpServletResponse.SC_NOT_FOUND);
             return;
         }

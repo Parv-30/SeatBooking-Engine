@@ -17,6 +17,12 @@ class TestProbeController {
         return Map.of("merchantId", merchant.merchantId());
     }
 
+    /** Two variables, so dot segments here can normalize to a path outside /v1. */
+    @GetMapping("/v1/test-probe/{a}/{b}")
+    Map<String, String> twoVariables() {
+        return Map.of("reached", "two-variables");
+    }
+
     @GetMapping("/v1/test-probe/error")
     Map<String, String> error() {
         throw new ProviderError(409, "SOME_CODE").with("paymentId", "p-1");

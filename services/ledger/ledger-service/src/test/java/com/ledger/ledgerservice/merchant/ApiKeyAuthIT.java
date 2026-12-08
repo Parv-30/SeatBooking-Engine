@@ -103,6 +103,18 @@ class ApiKeyAuthIT {
     }
 
     @Test
+    void dotSegmentsDoNotCarryARequestAroundTheKey() {
+        // Tomcat resolves these away from /v1; Spring still routes them to the /v1 mapping.
+        for (String path : List.of("/v1/test-probe/%2e%2e/%2e%2e", "/v1/test-probe/%2E%2E/%2E%2E",
+                "/v1/test-probe/.%2e/%2e.", "/v1/test-probe/..;/..;", "/v1/test-probe/..;a=b/%2e%2e",
+                "/%761/test-probe/%2e%2e/%2e%2e", "/v1;a=b/test-probe/%2e%2e/%2e%2e")) {
+            HttpResponse<String> response = send(port, "GET", path, Map.of(), null);
+            assertThat(response.body()).as(path).doesNotContain("reached");
+            assertThat(response.statusCode()).as(path).isEqualTo(401);
+        }
+    }
+
+    @Test
     void aProviderErrorIsRenderedWithCodeMessageAndExtraFields() {
         HttpResponse<String> response = send(port, "GET", "/v1/test-probe/error",
                 Map.of("Authorization", "Bearer " + KEY_1), null);

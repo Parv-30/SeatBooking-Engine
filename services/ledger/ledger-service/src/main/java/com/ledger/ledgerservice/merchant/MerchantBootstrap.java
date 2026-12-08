@@ -21,7 +21,8 @@ import java.util.regex.Pattern;
 /**
  * Brings the merchant and its API keys in line with the environment, in one transaction, before the
  * web server accepts a request: a new key id is added, an id no longer listed is revoked for good,
- * and a known id with another secret stops the start. Only hashes of API keys are stored. Webhook
+ * and a known id with another secret stops the start, as does a list with no active id (nothing is
+ * then revoked). Only hashes of API keys are stored. Webhook
  * secrets stay in the environment; their number is only checked here. No message carries a value.
  */
 @Component
@@ -40,7 +41,8 @@ public class MerchantBootstrap implements SmartInitializingSingleton {
     public MerchantBootstrap(JdbcTemplate jdbc, PlatformTransactionManager transactionManager,
                              @Value("${ledger.merchant.secret-keys}") String secretKeys,
                              @Value("${ledger.merchant.webhook-secrets}") String webhookSecrets,
-                             @Value("${ledger.merchant.webhook-url}") String webhookUrl) {
+                             @Value("${ledger.merchant.webhook-url}") String webhookUrl,
+                             @Value("${ledger.api.legacy.enabled:true}") boolean legacyEnabled) {
         this.jdbc = jdbc;
         this.transaction = new TransactionTemplate(transactionManager);
         this.keyHashes = hashesById(oneOrTwo(secretKeys, "LEDGER_MERCHANT_SECRET_KEYS"));
@@ -49,6 +51,10 @@ public class MerchantBootstrap implements SmartInitializingSingleton {
             throw new IllegalStateException("LEDGER_WEBHOOK_URL must not be blank");
         }
         this.merchant = new Merchant(Merchant.SEATFLOW_ID, webhookUrl.trim());
+        if (legacyEnabled) {
+            log.warn("The merchant API is on and the legacy API is also on: anyone who reaches this port can "
+                    + "move money without a key. Set LEDGER_API_LEGACY_ENABLED=false");
+        }
     }
 
     @Override
@@ -67,6 +73,15 @@ public class MerchantBootstrap implements SmartInitializingSingleton {
 
         List<String> listed = List.copyOf(keyHashes.keySet());
         String second = listed.size() > 1 ? listed.get(1) : listed.get(0);
+        // Throwing rolls everything back, so the key still in use is not revoked.
+        Integer active = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM merchant_api_key
+                WHERE merchant_id = ? AND status = 'ACTIVE' AND key_id IN (?, ?)
+                """, Integer.class, merchant.merchantId(), listed.get(0), second);
+        if (active == null || active == 0) {
+            throw new IllegalStateException(
+                    "LEDGER_MERCHANT_SECRET_KEYS: no listed key id is active; add a key with a new id");
+        }
         int revoked = jdbc.update("""
                 UPDATE merchant_api_key SET status = 'REVOKED'
                 WHERE merchant_id = ? AND status = 'ACTIVE' AND key_id NOT IN (?, ?)

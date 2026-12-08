@@ -5,7 +5,6 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.boot.web.servlet.FilterRegistration;
 import org.springframework.http.HttpHeaders;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -17,15 +16,15 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Authenticates {@code /v1/**} with {@code Authorization: Bearer sk_test_<keyId>_<secret>}.
- * The servlet container matches the URL pattern on the decoded, normalized path, so no other
- * spelling of a {@code /v1} path gets past it. Neither the header nor the key is ever logged.
+ * What counts as {@code /v1} is decided by {@link RequestRoots}, on the path Spring routes on as
+ * well as the container's. Neither the header nor the key is ever logged.
  */
 @Component
 @ConditionalOnProperty(name = "ledger.merchant.enabled", havingValue = "true")
-@FilterRegistration(urlPatterns = "/v1/*")
 public class ApiKeyFilter extends OncePerRequestFilter {
 
     private static final String BEARER_PREFIX = "Bearer ";
@@ -39,6 +38,11 @@ public class ApiKeyFilter extends OncePerRequestFilter {
 
     public ApiKeyFilter(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
+    }
+
+    @Override
+    protected boolean shouldNotFilter(HttpServletRequest request) {
+        return !RequestRoots.isUnder(request, Set.of("v1"));
     }
 
     @Override
