@@ -7,3 +7,12 @@ fx:
   transfer-sweep:
     # Keep the FX recovery sweep timer from firing during unrelated integration tests.
     enabled: false
+ledger:
+  gateway:
+    # A test value. Tests that drive card payments point the url at StubCardGateway.
+    service-key: test-only-gateway-service-key
+    url: http://127.0.0.1:1
+  provider:
+    sweep:
+      # The tests call the sweep themselves.
+      enabled: false
