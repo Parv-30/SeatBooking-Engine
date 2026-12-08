@@ -25,7 +25,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: did the Ledger change? (always yes on main)
+      - name: did the Ledger or its contract fixtures change? (always yes on main)
         id: ledger
         env:
           EVENT: ${{ github.event_name }}
@@ -33,7 +33,7 @@ jobs:
         run: |
           changed=true
           if [ "$EVENT" = pull_request ]; then
-            files=$(git diff --name-only "origin/$BASE_REF...HEAD" -- services/ledger .github/workflows/ci.yml)
+            files=$(git diff --name-only "origin/$BASE_REF...HEAD" -- services/ledger tests/contracts/provider .github/workflows/ci.yml)
             [ -n "$files" ] || changed=false
           fi
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
@@ -110,7 +110,7 @@ jobs:
             **/target/failsafe-reports/
           if-no-files-found: ignore
 
-  # SeatFlow's fork of the Ledger is a separate Maven build.
+  # SeatFlow's fork of the Ledger is a separate Maven build. Its tests read tests/contracts/provider.
   ledger:
     needs: gates
     if: needs.gates.outputs.ledger == 'true'
