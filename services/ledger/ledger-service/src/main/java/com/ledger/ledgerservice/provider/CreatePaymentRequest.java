@@ -53,13 +53,17 @@ public record CreatePaymentRequest(String reference, long amountMinor, String cu
         return new ProviderError(400, "INVALID_REQUEST");
     }
 
-    static CreatePaymentRequest parse(String body) {
-        JsonNode root;
+    /** The body as JSON, read as strictly as every request of this API. */
+    static JsonNode json(String body) {
         try {
-            root = JSON.readTree(body == null ? "" : body);
+            return JSON.readTree(body == null ? "" : body);
         } catch (JacksonException e) {
             throw invalid();
         }
+    }
+
+    static CreatePaymentRequest parse(String body) {
+        JsonNode root = json(body);
         String reference = text(root, "reference");
         JsonNode amount = root.path("amountMinor");
         JsonNode method = root.path("method");

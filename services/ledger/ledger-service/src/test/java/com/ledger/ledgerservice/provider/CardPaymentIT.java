@@ -252,7 +252,10 @@ class CardPaymentIT extends ProviderITBase {
         makeAllDue();
         sweep.sweepDue();
         driver.advance(id);
-        assertThat(GATEWAY.requests()).hasSize(requests);
+        assertThat(GATEWAY.requests().subList(requests, GATEWAY.requests().size()))
+                .noneMatch(r -> r.startsWith("POST /v1/charges ") || r.contains("/capture "));
+        assertThat(status(id)).isEqualTo("FAILED");
+        assertThat(GATEWAY.performed("capture")).isZero();
     }
 
     @ParameterizedTest

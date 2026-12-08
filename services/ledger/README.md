@@ -54,10 +54,21 @@ payment to an end (`processing` with the capture in doubt afterwards means a voi
 | `LEDGER_PROVIDER_SWEEP_ENABLED`, `LEDGER_PROVIDER_SWEEP_INTERVAL_MS` | true, 1000 |
 
 Failure codes of a `failed` card payment: `DECLINED`, `INSUFFICIENT_FUNDS`, `INVALID_TOKEN`,
-`CAPTURE_DEADLINE_PASSED` and `NEVER_CAPTURED` (ruled out by `resolve`). Alerts
-(`seatflow_alert_total{code}`): `GATEWAY_REQUEST_REJECTED`, `CAPTURED_AFTER_FAILED`,
-`CAPTURE_GIVEN_UP`, `LEDGER_KEY_CONFLICT`. Voids are not built yet (Part B Task 11): a payment owing
-one stays `VOID_PENDING`, or `failed` with the authorization still held.
+`CAPTURE_DEADLINE_PASSED`, `NEVER_CAPTURED` (ruled out by `resolve`) and `LEDGER_UNRECOVERABLE`
+(ended by a void). Alerts (`seatflow_alert_total{code}`): `GATEWAY_REQUEST_REJECTED`,
+`CAPTURED_AFTER_FAILED`, `CAPTURE_GIVEN_UP`, `LEDGER_KEY_CONFLICT`, `VOID_ESCALATED`.
+
+### Voids
+
+A captured payment that cannot be posted is voided by the same sweep and then `failed`; so is the
+authorization left behind by a refused capture (the payment is `failed` already). A definitively
+refused void is tried again under a new gateway key, an unanswered one under the same key, with a
+back-off up to 5 minutes. After 20 tries the payment shows `attention: true` and a
+`payment.attention` webhook is sent. For a payment that is still `processing`,
+`POST /v1/payments/{paymentId}/retry-void {"mode":"VOID"|"REFUND"}` (`Idempotency-Key` required, not
+replayed: `409 NOT_ESCALATED`) starts again; `REFUND` returns the money by a full card refund, with no
+ledger posting. A left-over authorization of a `failed` payment that was escalated has no API: it is
+released by hand at the card gateway.
 
 ### Webhooks
 
@@ -103,7 +114,7 @@ Tests: `mvn -B verify` (needs Docker).
 
 - The simulator's withdrawal flow relied on the removed Transaction Processor's events. The plan
   does not revive it; SeatFlow's deployment will switch the legacy flows off.
-- The merchant API has payments but no voids, refunds or reports yet (Part B Tasks 11 to 14).
+- The merchant API has payments and voids but no refunds or reports yet (Part B Tasks 12 and 14).
 
 `BUG_REPORT.md` is the upstream audit of the previous version and still names removed parts.
 Task numbers refer to `docs/superpowers/plans/2026-12-07-booking-payment-ledger-part-b.md`.

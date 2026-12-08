@@ -26,11 +26,17 @@ public class PaymentStore {
                                   long amountMinor, String currency, Status status, String failureCode,
                                   UUID ledgerTransactionId, String authVoidStatus, long refundedMinor,
                                   String metadataJson) {
+
+        /** A void was given up on and waits for a person. */
+        public boolean attention() {
+            return status == Status.VOID_ESCALATED || "ESCALATED".equals(authVoidStatus);
+        }
     }
 
-    /** What the card step of a payment works from. */
+    /** What the card and void steps of a payment work from. */
     record Card(UUID paymentId, Status status, String token, long amountMinor, String currency, Instant captureBy,
-                UUID chargeId, int authorizeAttempt, int captureAttempt, String authVoidStatus) {
+                UUID chargeId, int authorizeAttempt, int captureAttempt, String authVoidStatus, String voidMode,
+                int voidAttempt) {
 
         /** The token is not for logs. */
         @Override
@@ -124,13 +130,15 @@ public class PaymentStore {
 
     Card card(UUID paymentId) {
         return jdbc.queryForObject("SELECT payment_id, status, card_token, amount_minor, currency, capture_by, "
-                        + "gateway_charge_id, authorize_attempt, capture_attempt, auth_void_status "
+                        + "gateway_charge_id, authorize_attempt, capture_attempt, auth_void_status, void_mode, "
+                        + "void_attempt "
                         + "FROM provider_payment WHERE payment_id = ?",
                 (rs, row) -> new Card(rs.getObject("payment_id", UUID.class), Status.valueOf(rs.getString("status")),
                         rs.getString("card_token"), rs.getLong("amount_minor"), rs.getString("currency"),
                         rs.getObject("capture_by", OffsetDateTime.class).toInstant(),
                         rs.getObject("gateway_charge_id", UUID.class), rs.getInt("authorize_attempt"),
-                        rs.getInt("capture_attempt"), rs.getString("auth_void_status")),
+                        rs.getInt("capture_attempt"), rs.getString("auth_void_status"), rs.getString("void_mode"),
+                        rs.getInt("void_attempt")),
                 paymentId);
     }
 
@@ -143,6 +151,18 @@ public class PaymentStore {
     void authVoid(UUID paymentId, String authVoidStatus) {
         jdbc.update("UPDATE provider_payment SET auth_void_status = ?, updated_at = now() WHERE payment_id = ?",
                 authVoidStatus, paymentId);
+    }
+
+    /** The next void or void-refund goes under a new key. Only after the last one was refused. */
+    void nextVoidAttempt(UUID paymentId) {
+        jdbc.update("UPDATE provider_payment SET void_attempt = void_attempt + 1, updated_at = now() "
+                + "WHERE payment_id = ?", paymentId);
+    }
+
+    /** How the money of a reopened void goes back; it is due at once. */
+    void voidMode(UUID paymentId, String mode) {
+        jdbc.update("UPDATE provider_payment SET void_mode = ?, next_attempt_at = now(), updated_at = now() "
+                + "WHERE payment_id = ?", mode, paymentId);
     }
 
     /**
@@ -164,7 +184,7 @@ public class PaymentStore {
     }
 
     /**
-     * Takes unfinished card payments that are due. A claim puts the next one 30 seconds ahead (the
+     * Takes unfinished card payments and owed voids that are due. A claim puts the next one 30 seconds ahead (the
      * lease), so a worker that dies leaves the payment to be claimed again.
      */
     List<UUID> claimDue(int limit) {
@@ -172,7 +192,10 @@ public class PaymentStore {
         return jdbc.queryForList("""
                 WITH due AS MATERIALIZED (
                     SELECT payment_id FROM provider_payment
-                     WHERE status IN ('PROCESSING', 'CAPTURED') AND next_attempt_at <= now()
+                     -- the predicate of provider_payment_due_idx
+                     WHERE (status IN ('PROCESSING', 'CAPTURED', 'VOID_PENDING')
+                            OR (status = 'FAILED' AND auth_void_status = 'PENDING'))
+                       AND next_attempt_at <= now()
                      ORDER BY next_attempt_at LIMIT ? FOR UPDATE SKIP LOCKED)
                 UPDATE provider_payment p SET next_attempt_at = now() + interval '30 seconds'
                   FROM due WHERE p.payment_id = due.payment_id

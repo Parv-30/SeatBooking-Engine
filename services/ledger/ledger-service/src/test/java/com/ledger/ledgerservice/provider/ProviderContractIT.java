@@ -39,8 +39,6 @@ class ProviderContractIT extends ProviderITBase {
 
     /** Not built yet. Every fixture is here or replayed; the last provider task leaves this empty. */
     private static final Set<String> NOT_BUILT = Set.of(
-            // voids (Task 11)
-            "retry-void-accepted", "retry-void-not-escalated",
             // refunds (Task 12)
             "refund-by-reference-not-found", "refund-create", "refund-exceeds", "refund-idempotency-conflict",
             "refund-not-succeeded", "refund-replay", "refund-retry", "refund-status-attention",
@@ -79,6 +77,8 @@ class ProviderContractIT extends ProviderITBase {
         map.put("status-by-id", this::aSucceededPayment);
         map.put("status-by-reference", this::aSucceededPayment);
         map.put("status-attention", () -> setStatus(aPayment(), "VOID_ESCALATED"));
+        map.put("retry-void-accepted", () -> setStatus(aPayment(), "VOID_ESCALATED"));
+        map.put("retry-void-not-escalated", this::aPayment);
         map.put("webhook-redeliver", () -> {
             aSucceededPayment();
             ids.put(EVENT_ID, jdbc.queryForObject("SELECT id::text FROM webhook_event", String.class));
