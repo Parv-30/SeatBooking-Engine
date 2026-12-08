@@ -68,6 +68,29 @@ class ProviderReplayBeforeValidationIT extends ProviderITBase {
     }
 
     @Test
+    void anAmountAboveTheMaximumIsRefused() {
+        String future = Instant.now().plusSeconds(600).toString();
+        for (String amount : List.of("10000000001", Long.toString(Long.MAX_VALUE))) {
+            assertError(create("k", createBody(REFERENCE, amount, TOKEN, future)), 400, "INVALID_REQUEST");
+        }
+        assertThat(count("SELECT COUNT(*) FROM provider_payment")).isZero();
+        assertThat(create("k", createBody(REFERENCE, "10000000000", TOKEN, future)).statusCode()).isEqualTo(201);
+    }
+
+    /** A second value would silently win over the first. */
+    @Test
+    void duplicateJsonKeysAreRefused() {
+        String good = createBody(REFERENCE, 45000);
+        for (String body : List.of(
+                good.replace("\"currency\"", "\"amountMinor\":1,\"currency\""),
+                good.replace("\"type\":\"CARD\"", "\"type\":\"CARD\",\"type\":\"CARD\""),
+                good.replace("\"bookingId\":", "\"bookingId\":\"x\",\"bookingId\":"))) {
+            assertError(create("k", body), 400, "INVALID_REQUEST");
+        }
+        assertThat(count("SELECT COUNT(*) FROM provider_payment")).isZero();
+    }
+
+    @Test
     void metadataIsBoundedSoTheWebhookStaysSmall() {
         String good = createBody(REFERENCE, 45000);
         String entry = "{\"bookingId\":\"" + REFERENCE + "\"}";

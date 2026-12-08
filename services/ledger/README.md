@@ -34,8 +34,9 @@ stack keeps the defaults.
 `POST /v1/payments/by-reference/{reference}/resolve`; shapes in RFC 0002 section 9.2 and
 `tests/contracts/provider`. Create and resolve need an `Idempotency-Key` of at most 255 characters.
 `reference` is 1 to 255 of `A-Z a-z 0-9 . _ : -`, starting with a letter or digit; `amountMinor` is a
-positive whole number; `currency` is `INR`; `metadata` is an object of text values, at most 4 KB as
-JSON, and never holds customer data. A request that breaks these shapes is `400 INVALID_REQUEST`.
+positive whole number of at most 10000000000; `currency` is `INR`; `metadata` is an object of text
+values, at most 4 KB as JSON, and never holds customer data. A request that breaks these shapes or
+repeats a JSON key is `400 INVALID_REQUEST`.
 Card processing is not wired up yet: a new payment stays `processing`.
 
 ### Webhooks
