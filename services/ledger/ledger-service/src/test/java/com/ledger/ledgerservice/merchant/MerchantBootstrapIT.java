@@ -3,7 +3,10 @@ package com.ledger.ledgerservice.merchant;
 import com.ledger.ledgerservice.LedgerServiceApplication;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -24,6 +27,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 /** Real application starts against one database, as successive deployments would be. */
 @Testcontainers
+@ExtendWith(OutputCaptureExtension.class)
 class MerchantBootstrapIT {
 
     @Container
@@ -31,6 +35,8 @@ class MerchantBootstrapIT {
             .withDatabaseName("ledger_db")
             .withUsername("ledger")
             .withPassword("ledger");
+
+    private static final String LEGACY_WARNING = "legacy API is also on";
 
     JdbcTemplate jdbc;
 
@@ -43,7 +49,8 @@ class MerchantBootstrapIT {
     }
 
     /** A null argument leaves that property unset, so only application.yml's placeholder remains. */
-    private static ConfigurableApplicationContext start(String keys, String webhookValues, String webhookUrl) {
+    private static ConfigurableApplicationContext start(String keys, String webhookValues, String webhookUrl,
+                                                        String... extraArgs) {
         List<String> args = new ArrayList<>(List.of(
                 "--server.port=0",
                 "--spring.datasource.url=" + postgres.getJdbcUrl(),
@@ -61,6 +68,7 @@ class MerchantBootstrapIT {
         if (webhookUrl != null) {
             args.add("--ledger.merchant.webhook-url=" + webhookUrl);
         }
+        args.addAll(List.of(extraArgs));
         return new SpringApplicationBuilder(LedgerServiceApplication.class)
                 .profiles("test")
                 .run(args.toArray(String[]::new));
@@ -114,6 +122,32 @@ class MerchantBootstrapIT {
             assertThat(status(app, KEY_1)).isEqualTo(401);
         }
         assertThat(statusOf("k1")).isEqualTo("REVOKED");
+    }
+
+    @Test
+    void aListWithNoActiveKeyStopsTheStartAndRevokesNothing() {
+        start(KEY_1 + "," + KEY_2).close();
+        start(KEY_1).close(); // an out-of-date replica restarts during the rotation
+        List<String> before = storedKeys();
+
+        Throwable failure = catchThrowable(() -> start(KEY_2).close());
+
+        assertThat(failure).hasStackTraceContaining("no listed key id is active");
+        assertThat(stackTrace(failure)).doesNotContain("b2".repeat(32));
+        assertThat(storedKeys()).isEqualTo(before);
+        assertThat(statusOf("k1")).isEqualTo("ACTIVE");
+        assertThat(statusOf("k2")).isEqualTo("REVOKED");
+    }
+
+    @Test
+    void aStartWithTheLegacyApiAlsoOnIsWarnedAbout(CapturedOutput output) {
+        start(KEY_1, MerchantTestSupport.WEBHOOK_VALUE, MerchantTestSupport.WEBHOOK_URL,
+                "--ledger.api.legacy.enabled=false").close();
+        assertThat(output.getAll()).doesNotContain(LEGACY_WARNING);
+
+        start(KEY_1).close();
+        assertThat(output.getAll().lines().filter(line -> line.contains(LEGACY_WARNING)))
+                .singleElement().asString().contains("WARN");
     }
 
     @Test
