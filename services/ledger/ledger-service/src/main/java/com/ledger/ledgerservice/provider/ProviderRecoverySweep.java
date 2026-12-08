@@ -13,9 +13,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Finishes card payments that no request is driving: an unknown outcome, a crash, a failed posting,
- * an owed void.
- * Runs in any number of replicas; a payment is claimed for 30 seconds (see {@link PaymentStore}).
+ * Finishes card payments and refunds that no request is driving: an unknown outcome, a crash, a
+ * failed posting, an owed void.
+ * Runs in any number of replicas; an object is claimed for 30 seconds (see {@link PaymentStore}).
  */
 @Component
 @ConditionalOnProperty(name = "ledger.merchant.enabled", havingValue = "true")
@@ -27,13 +27,18 @@ public class ProviderRecoverySweep {
     private final PaymentStore store;
     private final CardPaymentDriver driver;
     private final VoidDriver voids;
+    private final RefundStore refundStore;
+    private final RefundDriver refunds;
     private final boolean scheduleEnabled;
 
     public ProviderRecoverySweep(PaymentStore store, CardPaymentDriver driver, VoidDriver voids,
+                                 RefundStore refundStore, RefundDriver refunds,
                                  @Value("${ledger.provider.sweep.enabled:true}") boolean scheduleEnabled) {
         this.store = store;
         this.driver = driver;
         this.voids = voids;
+        this.refundStore = refundStore;
+        this.refunds = refunds;
         this.scheduleEnabled = scheduleEnabled;
     }
 
@@ -45,17 +50,30 @@ public class ProviderRecoverySweep {
     }
 
     /**
-     * Claims one batch and drives it. The payments run concurrently, so the batch ends well inside the
-     * claim even if every gateway call times out.
+     * Claims one batch of payments and one of refunds and drives them. They run concurrently, so the
+     * batch ends well inside the claim even if every gateway call times out.
      *
-     * @return the number of payments claimed
+     * @return the number of payments and refunds claimed
      */
     public int sweepDue() {
         List<UUID> claimed = store.claimDue(BATCH);
+        List<UUID> claimedRefunds = refundStore.claimDue(BATCH);
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             claimed.forEach(id -> executor.execute(() -> drive(id)));
+            claimedRefunds.forEach(id -> executor.execute(() -> driveRefund(id)));
         }
-        return claimed.size();
+        return claimed.size() + claimedRefunds.size();
+    }
+
+    private void driveRefund(UUID refundId) {
+        try {
+            while (refunds.advance(refundId)) {
+                // card refund, post
+            }
+        } catch (RuntimeException e) {
+            // The refund keeps its claim and is taken up again when it runs out.
+            log.error("Recovering refund {} failed", refundId, e);
+        }
     }
 
     private void drive(UUID paymentId) {

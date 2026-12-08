@@ -33,16 +33,15 @@ class ProviderContractIT extends ProviderITBase {
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final String PAYMENT_ID = "9a000000-0000-4000-8000-000000000001";
     private static final String TRANSACTION_ID = "7e000000-0000-4000-8000-000000000001";
+    private static final String REFUND_ID = "5c000000-0000-4000-8000-000000000001";
+    private static final String REFUND_TRANSACTION_ID = "7e000000-0000-4000-8000-000000000002";
+    private static final String REFUND_REFERENCE = "refund:" + REFERENCE;
     private static final String EVENT_ID = "6f1c2f3a-0000-4000-8000-000000000001";
     private static final String ANY = "<any>";
     private static final String CHARGE_KEY = "booking:" + REFERENCE + ":charge";
 
     /** Not built yet. Every fixture is here or replayed; the last provider task leaves this empty. */
     private static final Set<String> NOT_BUILT = Set.of(
-            // refunds (Task 12)
-            "refund-by-reference-not-found", "refund-create", "refund-exceeds", "refund-idempotency-conflict",
-            "refund-not-succeeded", "refund-replay", "refund-retry", "refund-status-attention",
-            "refund-status-by-id", "refund-status-by-reference", "refund-status-failed",
             // reports (Task 14)
             "report-integrity", "report-transactions");
 
@@ -83,7 +82,37 @@ class ProviderContractIT extends ProviderITBase {
             aSucceededPayment();
             ids.put(EVENT_ID, jdbc.queryForObject("SELECT id::text FROM webhook_event", String.class));
         });
+        map.put("refund-create", () -> aCardRefundThatIs(Scenario.ERROR_500_NOT_APPLIED));
+        map.put("refund-replay", () -> aRefund(Scenario.ERROR_500_NOT_APPLIED));
+        map.put("refund-idempotency-conflict", () -> aRefund(Scenario.ERROR_500_NOT_APPLIED));
+        map.put("refund-exceeds", () -> aCardRefundThatIs(Scenario.SUCCESS));
+        map.put("refund-not-succeeded", this::aPayment);
+        map.put("refund-by-reference-not-found", nothing);
+        map.put("refund-retry", () -> aRefund(Scenario.DECLINE));
+        map.put("refund-status-failed", () -> aRefund(Scenario.DECLINE));
+        map.put("refund-status-attention", () -> jdbc.update(
+                "UPDATE provider_refund SET status = 'ESCALATED' WHERE refund_id = ?",
+                aRefund(Scenario.ERROR_500_NOT_APPLIED)));
+        map.put("refund-status-by-id", () -> aRefund(Scenario.SUCCESS));
+        map.put("refund-status-by-reference", () -> aRefund(Scenario.SUCCESS));
         return map;
+    }
+
+    /** A succeeded payment with a real card charge, and what a card refund of it will meet. */
+    private UUID aCardRefundThatIs(Scenario scenario) {
+        UUID payment = succeededPayment(REFERENCE);
+        GATEWAY.scenario("refund", scenario);
+        ids.put(PAYMENT_ID, payment.toString());
+        return payment;
+    }
+
+    private UUID aRefund(Scenario scenario) {
+        UUID refund = newRefund(aCardRefundThatIs(scenario), REFUND_REFERENCE, 33750);
+        ids.put(REFUND_ID, refund.toString());
+        if (scenario == Scenario.SUCCESS) {
+            ids.put(REFUND_TRANSACTION_ID, refundColumn(refund, "ledger_transaction_id"));
+        }
+        return refund;
     }
 
     private UUID aPayment() {
@@ -195,7 +224,7 @@ class ProviderContractIT extends ProviderITBase {
         } else if (expected.isString()) {
             String value = substitute(expected.asString());
             // A payment or posting the request itself creates has an id nobody knew beforehand.
-            if (!value.equals(PAYMENT_ID) && !value.equals(ANY)) {
+            if (!value.equals(PAYMENT_ID) && !value.equals(REFUND_ID) && !value.equals(ANY)) {
                 assertThat(actual.asString()).as(at).isEqualTo(value);
             }
         } else {

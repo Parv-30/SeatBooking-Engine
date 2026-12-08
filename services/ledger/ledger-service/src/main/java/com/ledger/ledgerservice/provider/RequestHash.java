@@ -4,6 +4,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.UUID;
 
 /**
  * What makes two requests under one idempotency key the same. The card token and the metadata are
@@ -17,6 +18,10 @@ final class RequestHash {
     static String payment(CreatePaymentRequest r) {
         return sha256Hex(String.join("\n", "payment", r.reference(), Long.toString(r.amountMinor()),
                 r.currency(), r.method().type()));
+    }
+
+    static String refund(String reference, long amountMinor, UUID paymentId) {
+        return sha256Hex(String.join("\n", "refund", reference, Long.toString(amountMinor), paymentId.toString()));
     }
 
     private static String sha256Hex(String value) {
