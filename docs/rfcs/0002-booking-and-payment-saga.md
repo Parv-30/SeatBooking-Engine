@@ -414,6 +414,8 @@ From code and the survey (nothing executed): Java 21, Spring Boot 3.3.4; `POST /
 
 Mutating calls require `Idempotency-Key`; same key and body replays (`200`, `X-Idempotent-Replay: true`), different body `409 IDEMPOTENCY_CONFLICT`. The hash covers reference, amount, currency and method type; not the token or metadata. **The key is looked up and the stored object returned before any deadline, token or state check**, so a resend of an applied create never answers `422`. Create and `resolve` take the same `pg_advisory_xact_lock` on `(merchant, reference)` around lookup, tombstone check and insert.
 
+A request that is not of this shape (missing or malformed field, repeated JSON key, `amountMinor` not a positive whole number of at most 10000000000, currency other than `INR`, over-long `Idempotency-Key`, metadata that is not an object of text values of at most 4 KB) is `400 INVALID_REQUEST`. It is **not** on the closed list below.
+
 **Closed list of "no money moved" answers** for a payment: an object with `status=failed`, `422 CAPTURE_DEADLINE_PASSED`, `422 INVALID_TOKEN`, `409 REFERENCE_TOMBSTONED` (also what `resolve` reports for a reference it tombstones). A caller treats every other answer as unknown.
 
 | Call | Notes |

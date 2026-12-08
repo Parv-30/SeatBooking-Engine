@@ -2,6 +2,7 @@ package com.ledger.ledgerservice.provider;
 
 import com.ledger.ledgerservice.merchant.ProviderError;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.StreamReadFeature;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -36,9 +37,13 @@ public record CreatePaymentRequest(String reference, long amountMinor, String cu
 
     /** Path safe, so that every payment can be read and resolved by its reference. */
     private static final Pattern REFERENCE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,254}");
+    /** Ten crore rupees: far above any booking, far below what would overflow a balance. */
+    static final long MAX_AMOUNT_MINOR = 10_000_000_000L;
     private static final Instant LATEST_CAPTURE_BY = Instant.parse("9999-12-31T00:00:00Z");
     private static final JsonMapper JSON = JsonMapper.builder()
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            // A repeated key is refused: the last value would silently replace the first.
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build();
 
     static boolean isReference(String value) {
         return value != null && REFERENCE.matcher(value).matches();
@@ -60,7 +65,7 @@ public record CreatePaymentRequest(String reference, long amountMinor, String cu
         JsonNode method = root.path("method");
         // A whole number as written: 1.5, 1.0, 1e3 and "1" are refused, never rounded.
         if (!isReference(reference) || !amount.isIntegralNumber() || !amount.canConvertToLong()
-                || amount.longValue() <= 0 || !"INR".equals(text(root, "currency"))
+                || amount.longValue() <= 0 || amount.longValue() > MAX_AMOUNT_MINOR || !"INR".equals(text(root, "currency"))
                 || !"CARD".equals(text(method, "type"))) {
             throw invalid();
         }
