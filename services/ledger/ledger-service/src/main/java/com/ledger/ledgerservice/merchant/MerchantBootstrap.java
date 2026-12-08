@@ -106,7 +106,8 @@ public class MerchantBootstrap implements SmartInitializingSingleton {
         }, keyId);
     }
 
-    private static List<String> oneOrTwo(String commaList, String variable) {
+    /** The one or two values of a comma separated setting. The error names the variable, never a value. */
+    public static List<String> oneOrTwo(String commaList, String variable) {
         List<String> values = Arrays.stream(commaList.split(",")).map(String::trim)
                 .filter(value -> !value.isEmpty()).toList();
         if (values.isEmpty() || values.size() > 2) {

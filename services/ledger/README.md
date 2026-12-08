@@ -28,6 +28,15 @@ The last three are required when the merchant API is on. The legacy API has no r
 authentication, so SeatFlow runs with it off (a start with both on logs a warning). The standalone
 stack keeps the defaults.
 
+### Webhooks
+
+Results are posted to `LEDGER_WEBHOOK_URL` with `X-Ledger-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`
+(two `v1` values while two secrets are listed). Delivery is at least once and in no order; only a 2xx
+acknowledges. Failures back off from 1 s to 5 min; after 24 hours the event is `DEAD`
+(`seatflow_alert_total{code="WEBHOOK_DEAD"}`) until `POST /v1/webhook-events/{id}/redeliver`.
+Every replica delivers. To rotate a secret, add the new one at the receiver first, then here, then
+remove the old one on both sides.
+
 ### Rotating an API key
 
 A new value needs a new key id. An id that is no longer listed is revoked for good, and a known id
