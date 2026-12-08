@@ -1,0 +1,198 @@
+package com.ledger.ledgerservice.provider;
+
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.junit.jupiter.api.BeforeEach;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.containers.PostgreSQLContainer;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/** The provider API on a real Postgres. One container and one context for all provider ITs. */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "holds.enabled=false", "ledger.outbox.enabled=false", "ledger.merchant.enabled=true",
+        "ledger.webhook.dispatch.enabled=false"})
+@ActiveProfiles("test")
+abstract class ProviderITBase {
+
+    static final String API_KEY = "sk_test_k1_" + "a1".repeat(32);
+    static final String REFERENCE = "b0000000-0000-4000-8000-000000000001";
+    static final String TOKEN = "tok_0123456789abcdef";
+    static final String CLEARING = "external-clearing-INR";
+    static final String REVENUE = "merchant-seatflow-revenue-INR";
+
+    static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16.4")
+            .withDatabaseName("ledger_db")
+            .withUsername("ledger")
+            .withPassword("ledger");
+
+    static {
+        POSTGRES.start();
+    }
+
+    @DynamicPropertySource
+    static void registerProps(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
+        registry.add("spring.datasource.username", POSTGRES::getUsername);
+        registry.add("spring.datasource.password", POSTGRES::getPassword);
+        registry.add("ledger.merchant.secret-keys", () -> API_KEY);
+        registry.add("ledger.merchant.webhook-secrets", () -> "whsec_test_only");
+        registry.add("ledger.merchant.webhook-url", () -> "http://127.0.0.1:1/webhooks");
+    }
+
+    private static final HttpClient HTTP = HttpClient.newHttpClient();
+
+    @Autowired JdbcTemplate jdbc;
+    @Autowired MeterRegistry meters;
+    @Autowired PaymentService payments;
+    @Autowired PaymentPostingService posting;
+    @LocalServerPort int port;
+
+    @BeforeEach
+    void emptyTheProviderTables() {
+        jdbc.update("DELETE FROM webhook_event");
+        jdbc.update("DELETE FROM provider_payment");
+        jdbc.update("DELETE FROM reference_tombstone");
+        jdbc.update("UPDATE accounts SET status = 'ACTIVE' WHERE account_ref IN (?, ?)", CLEARING, REVENUE);
+    }
+
+    static CreatePaymentRequest request(String reference, long amountMinor) {
+        return new CreatePaymentRequest(reference, amountMinor, "INR", new CreatePaymentRequest.Method("CARD", TOKEN),
+                Instant.now().plus(1, ChronoUnit.HOURS), Map.of("bookingId", reference));
+    }
+
+    static String createBody(String reference, String amount, String token, String captureBy) {
+        return """
+                {"reference":"%s","amountMinor":%s,"currency":"INR","method":{"type":"CARD","cardToken":"%s"},
+                 "captureBy":"%s","metadata":{"bookingId":"%s"}}"""
+                .formatted(reference, amount, token, captureBy, reference);
+    }
+
+    static String createBody(String reference, long amountMinor) {
+        return createBody(reference, Long.toString(amountMinor), TOKEN,
+                Instant.now().plus(1, ChronoUnit.HOURS).toString());
+    }
+
+    /** A new payment, moved to CAPTURED as the card step would. */
+    UUID capturedPayment(String reference) {
+        UUID id = payments.insertOrReplay("seatflow", "key-" + reference, request(reference, 45000))
+                .payment().paymentId();
+        setStatus(id, "CAPTURED");
+        return id;
+    }
+
+    void setStatus(UUID id, String status) {
+        jdbc.update("UPDATE provider_payment SET status = ? WHERE payment_id = ?", status, id);
+    }
+
+    String status(UUID id) {
+        return jdbc.queryForObject("SELECT status FROM provider_payment WHERE payment_id = ?", String.class, id);
+    }
+
+    int count(String sql, Object... args) {
+        return jdbc.queryForObject(sql, Integer.class, args);
+    }
+
+    int postingsUnder(UUID paymentId) {
+        return count("SELECT COUNT(*) FROM transactions WHERE idempotency_key = ?", "pay:" + paymentId);
+    }
+
+    int webhooksFor(UUID paymentId) {
+        return count("SELECT COUNT(*) FROM webhook_event WHERE body LIKE ?",
+                "%\"objectId\":\"" + paymentId + "\"%");
+    }
+
+    double alerts(String code) {
+        Counter counter = meters.find("seatflow_alert_total").tag("code", code).counter();
+        return counter == null ? 0 : counter.count();
+    }
+
+    HttpResponse<String> send(String method, String path, Map<String, String> headers, String body) {
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                .method(method, body == null
+                        ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body));
+        headers.forEach(request::header);
+        try {
+            return HTTP.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static Map<String, String> merchantHeaders(String idempotencyKey) {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Authorization", "Bearer " + API_KEY);
+        if (idempotencyKey != null) {
+            headers.put("Idempotency-Key", idempotencyKey);
+        }
+        return headers;
+    }
+
+    HttpResponse<String> create(String idempotencyKey, String body) {
+        return send("POST", "/v1/payments", merchantHeaders(idempotencyKey), body);
+    }
+
+    HttpResponse<String> get(String path) {
+        return send("GET", path, merchantHeaders(null), null);
+    }
+
+    HttpResponse<String> resolve(String reference, String idempotencyKey) {
+        return send("POST", "/v1/payments/by-reference/" + reference + "/resolve",
+                merchantHeaders(idempotencyKey), null);
+    }
+
+    static String field(HttpResponse<String> response, String name) {
+        Matcher matcher = Pattern.compile("\"" + name + "\":\"([^\"]*)\"").matcher(response.body());
+        assertThat(matcher.find()).as("%s in %s", name, response.body()).isTrue();
+        return matcher.group(1);
+    }
+
+    /** Runs the tasks at the same moment; an exception is returned in the task's place. */
+    static List<Object> race(List<Callable<?>> tasks) {
+        CyclicBarrier start = new CyclicBarrier(tasks.size());
+        try (ExecutorService executor = Executors.newFixedThreadPool(tasks.size())) {
+            List<CompletableFuture<Object>> running = new ArrayList<>();
+            for (Callable<?> task : tasks) {
+                running.add(CompletableFuture.supplyAsync(() -> {
+                    try {
+                        start.await();
+                        return task.call();
+                    } catch (Exception e) {
+                        return e;
+                    }
+                }, executor));
+            }
+            return running.stream().map(CompletableFuture::join).toList();
+        }
+    }
+}

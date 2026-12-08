@@ -1,0 +1,196 @@
+package com.ledger.ledgerservice.provider;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Stream;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Replays the shared HTTP fixtures SeatFlow's stubs serve, with the state tests/contracts/README.md
+ * describes. The fixtures' example ids are replaced by the ones this run produced.
+ */
+class ProviderContractIT extends ProviderITBase {
+
+    private static final Path FIXTURES = Path.of("../../../tests/contracts/provider");
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final String PAYMENT_ID = "9a000000-0000-4000-8000-000000000001";
+    private static final String TRANSACTION_ID = "7e000000-0000-4000-8000-000000000001";
+    private static final String EVENT_ID = "6f1c2f3a-0000-4000-8000-000000000001";
+    private static final String ANY = "<any>";
+    private static final String CHARGE_KEY = "booking:" + REFERENCE + ":charge";
+
+    /** Not built yet. Every fixture is here or replayed; the last provider task leaves this empty. */
+    private static final Set<String> NOT_BUILT = Set.of(
+            // card outcomes (Task 10)
+            "create-succeeded", "create-failed", "resolve-failed",
+            // voids (Task 11)
+            "retry-void-accepted", "retry-void-not-escalated",
+            // refunds (Task 12)
+            "refund-by-reference-not-found", "refund-create", "refund-exceeds", "refund-idempotency-conflict",
+            "refund-not-succeeded", "refund-replay", "refund-retry", "refund-status-attention",
+            "refund-status-by-id", "refund-status-by-reference", "refund-status-failed",
+            // reports (Task 14)
+            "report-integrity", "report-transactions");
+
+    /** The example ids of one replay and what stands for them. */
+    private final Map<String, String> ids = new LinkedHashMap<>();
+
+    private Map<String, Runnable> arrangements() {
+        Runnable nothing = () -> {
+        };
+        Map<String, Runnable> map = new LinkedHashMap<>();
+        map.put("create-bad-key", nothing);
+        map.put("create-capture-deadline-passed", nothing);
+        map.put("create-invalid-token", nothing);
+        map.put("create-processing", nothing);
+        map.put("create-idempotency-conflict", this::aPayment);
+        map.put("create-reference-already-used", this::aPayment);
+        map.put("create-replay", this::aSucceededPayment);
+        map.put("create-reference-tombstoned",
+                () -> assertThat(resolve(REFERENCE, "k").statusCode()).isEqualTo(409));
+        map.put("resolve-tombstoned", nothing);
+        map.put("by-reference-not-found", nothing);
+        map.put("status-by-id", this::aSucceededPayment);
+        map.put("status-by-reference", this::aSucceededPayment);
+        map.put("status-attention", () -> setStatus(aPayment(), "VOID_ESCALATED"));
+        map.put("webhook-redeliver", () -> {
+            aSucceededPayment();
+            ids.put(EVENT_ID, jdbc.queryForObject("SELECT id::text FROM webhook_event", String.class));
+        });
+        return map;
+    }
+
+    private UUID aPayment() {
+        HttpResponse<String> created = create(CHARGE_KEY, createBody(REFERENCE, 45000));
+        assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+        UUID id = UUID.fromString(field(created, "paymentId"));
+        ids.put(PAYMENT_ID, id.toString());
+        return id;
+    }
+
+    private void aSucceededPayment() {
+        UUID id = aPayment();
+        setStatus(id, "CAPTURED");
+        assertThat(posting.post(id)).isEqualTo(PaymentPostingService.PostOutcome.POSTED);
+        ids.put(TRANSACTION_ID, jdbc.queryForObject(
+                "SELECT ledger_transaction_id::text FROM provider_payment WHERE payment_id = ?", String.class, id));
+    }
+
+    private static List<String> fixtureNames() {
+        try (Stream<Path> files = Files.list(FIXTURES)) {
+            return files.map(f -> f.getFileName().toString()).filter(n -> n.endsWith(".json"))
+                    .map(n -> n.substring(0, n.length() - ".json".length()))
+                    // not an HTTP exchange: WebhookSignerTest reads it
+                    .filter(n -> !n.equals("webhook-signature")).sorted().toList();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    static Stream<String> replayed() {
+        return fixtureNames().stream().filter(name -> !NOT_BUILT.contains(name));
+    }
+
+    @Test
+    void everyFixtureIsReplayedOrListedAsNotBuilt() {
+        assertThat(fixtureNames()).containsAll(NOT_BUILT);
+        assertThat(replayed().toList()).containsExactlyInAnyOrderElementsOf(arrangements().keySet());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("replayed")
+    void answersAsTheFixtureSays(String name) {
+        JsonNode fixture = JSON.readTree(FIXTURES.resolve(name + ".json").toFile());
+        assertThat(arrangements()).as("no arrangement for %s", name).containsKey(name);
+        ids.clear();
+        arrangements().get(name).run();
+
+        JsonNode request = fixture.get("request");
+        Map<String, String> headers = new LinkedHashMap<>();
+        request.get("headers").properties().forEach(header -> {
+            String value = header.getValue().asString();
+            if (value.equals(ANY)) {
+                value = header.getKey().equals("Authorization") ? "Bearer " + API_KEY : "contract-" + UUID.randomUUID();
+            }
+            headers.put(header.getKey(), value);
+        });
+        JsonNode body = request.get("body");
+        if (body.isObject()) {
+            fill((ObjectNode) body);
+        }
+
+        HttpResponse<String> response = send(request.get("method").asString(),
+                substitute(request.get("path").asString()), headers,
+                body.isNull() ? null : JSON.writeValueAsString(body));
+
+        JsonNode expected = fixture.get("response");
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(expected.get("status").asInt());
+        expected.get("headers").properties().forEach(header ->
+                assertThat(response.headers().firstValue(header.getKey())).as(header.getKey())
+                        .contains(header.getValue().asString()));
+        // Only a replay says so.
+        assertThat(response.headers().firstValue("X-Idempotent-Replay").isPresent())
+                .isEqualTo(expected.get("headers").has("X-Idempotent-Replay"));
+        if (expected.get("body").isNull()) {
+            assertThat(response.body()).isEmpty();
+        } else {
+            assertMatches("body", expected.get("body"), JSON.readTree(response.body()));
+        }
+    }
+
+    /** Request placeholders: a deadline ahead, and any text elsewhere. */
+    private static void fill(ObjectNode node) {
+        List.copyOf(node.propertyNames()).forEach(name -> {
+            JsonNode value = node.get(name);
+            if (value.isObject()) {
+                fill((ObjectNode) value);
+            } else if (value.isString() && value.asString().equals(ANY)) {
+                node.put(name, name.equals("captureBy") ? Instant.now().plusSeconds(3600).toString() : "contract");
+            }
+        });
+    }
+
+    private String substitute(String text) {
+        for (Map.Entry<String, String> id : ids.entrySet()) {
+            text = text.replace(id.getKey(), id.getValue());
+        }
+        return text;
+    }
+
+    private void assertMatches(String at, JsonNode expected, JsonNode actual) {
+        if (expected.isString() && expected.asString().equals(ANY)) {
+            return;
+        }
+        if (expected.isObject()) {
+            assertThat(actual.isObject()).as(at).isTrue();
+            assertThat(actual.propertyNames()).as(at).containsExactlyInAnyOrderElementsOf(expected.propertyNames());
+            expected.properties().forEach(
+                    f -> assertMatches(at + "." + f.getKey(), f.getValue(), actual.get(f.getKey())));
+        } else if (expected.isString()) {
+            String value = substitute(expected.asString());
+            // A payment the request itself creates has an id nobody knew beforehand.
+            if (!value.equals(PAYMENT_ID)) {
+                assertThat(actual.asString()).as(at).isEqualTo(value);
+            }
+        } else {
+            assertThat(actual).as(at).isEqualTo(expected);
+        }
+    }
+}
