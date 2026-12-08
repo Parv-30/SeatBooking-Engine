@@ -72,6 +72,11 @@ ledger:
     # One or two, comma separated. Never stored.
     webhook-secrets: ${LEDGER_WEBHOOK_SECRETS}
     webhook-url: ${LEDGER_WEBHOOK_URL}
+  webhook:
+    dispatch:
+      # false turns off only the delivery timer (redeliver still sends).
+      enabled: ${LEDGER_WEBHOOK_DISPATCH_ENABLED:true}
+      interval-ms: ${LEDGER_WEBHOOK_DISPATCH_INTERVAL_MS:1000}
   outbox:
     # false: postings write no outbox row and reconciliation skips the outbox checks.
     enabled: ${LEDGER_OUTBOX_ENABLED:true}
