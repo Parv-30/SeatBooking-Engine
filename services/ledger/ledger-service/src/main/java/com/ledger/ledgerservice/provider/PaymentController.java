@@ -29,9 +29,12 @@ public class PaymentController {
 
     private final CardPaymentDriver driver;
 
-    public PaymentController(PaymentService payments, CardPaymentDriver driver) {
+    private final VoidDriver voids;
+
+    public PaymentController(PaymentService payments, CardPaymentDriver driver, VoidDriver voids) {
         this.payments = payments;
         this.driver = driver;
+        this.voids = voids;
     }
 
     @PostMapping("/v1/payments")
@@ -56,13 +59,7 @@ public class PaymentController {
     @GetMapping("/v1/payments/{paymentId}")
     public PaymentView byId(@RequestAttribute(MerchantContext.REQUEST_ATTRIBUTE) MerchantContext merchant,
                             @PathVariable("paymentId") String paymentId) {
-        UUID id;
-        try {
-            id = UUID.fromString(paymentId);
-        } catch (IllegalArgumentException e) {
-            throw notFound();
-        }
-        return view(payments.find(merchant.merchantId(), id));
+        return view(payments.find(merchant.merchantId(), id(paymentId)));
     }
 
     @GetMapping("/v1/payments/by-reference/{reference}")
@@ -89,6 +86,32 @@ public class PaymentController {
             payment = payments.find(merchant.merchantId(), payment.paymentId()).orElseThrow();
         }
         return PaymentView.of(payment);
+    }
+
+    /**
+     * Reopens an escalated void, as a void or as a refund of the unposted capture. The key is
+     * required but not stored: a repeat finds the payment no longer escalated.
+     */
+    @PostMapping("/v1/payments/{paymentId}/retry-void")
+    public ResponseEntity<PaymentView> retryVoid(
+            @RequestAttribute(MerchantContext.REQUEST_ATTRIBUTE) MerchantContext merchant,
+            @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
+            @PathVariable("paymentId") String paymentId,
+            @RequestBody(required = false) String body) {
+        requireKey(idempotencyKey);
+        UUID id = id(paymentId);
+        String mode = RetryVoidRequest.mode(body);
+        ProviderPayment payment = payments.find(merchant.merchantId(), id).orElseThrow(PaymentController::notFound);
+        voids.retry(payment, mode);
+        return ResponseEntity.accepted().body(view(payments.find(merchant.merchantId(), id)));
+    }
+
+    private static UUID id(String paymentId) {
+        try {
+            return UUID.fromString(paymentId);
+        } catch (IllegalArgumentException e) {
+            throw notFound();
+        }
     }
 
     private static void requireKey(String idempotencyKey) {

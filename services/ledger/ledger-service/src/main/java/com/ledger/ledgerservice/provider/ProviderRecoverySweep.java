@@ -13,7 +13,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Finishes card payments that no request is driving: an unknown outcome, a crash, a failed posting.
+ * Finishes card payments that no request is driving: an unknown outcome, a crash, a failed posting,
+ * an owed void.
  * Runs in any number of replicas; a payment is claimed for 30 seconds (see {@link PaymentStore}).
  */
 @Component
@@ -25,12 +26,14 @@ public class ProviderRecoverySweep {
 
     private final PaymentStore store;
     private final CardPaymentDriver driver;
+    private final VoidDriver voids;
     private final boolean scheduleEnabled;
 
-    public ProviderRecoverySweep(PaymentStore store, CardPaymentDriver driver,
+    public ProviderRecoverySweep(PaymentStore store, CardPaymentDriver driver, VoidDriver voids,
                                  @Value("${ledger.provider.sweep.enabled:true}") boolean scheduleEnabled) {
         this.store = store;
         this.driver = driver;
+        this.voids = voids;
         this.scheduleEnabled = scheduleEnabled;
     }
 
@@ -57,6 +60,8 @@ public class ProviderRecoverySweep {
 
     private void drive(UUID paymentId) {
         try {
+            // Only one of the two has work. A void that the card step now owes waits for its own claim.
+            voids.advance(paymentId);
             while (driver.advance(paymentId)) {
                 // authorize, capture, post
             }

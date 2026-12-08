@@ -160,6 +160,12 @@ public final class StubCardGateway {
         return statuses;
     }
 
+    /** What was refunded to the cards of this object. */
+    public synchronized long refundedMinor(UUID objectId) {
+        return charges.values().stream().filter(c -> c.objectId.equals(objectId.toString()))
+                .mapToLong(c -> c.refunded).sum();
+    }
+
     private void handle(HttpExchange exchange) throws IOException {
         String method = exchange.getRequestMethod();
         String path = exchange.getRequestURI().getPath();

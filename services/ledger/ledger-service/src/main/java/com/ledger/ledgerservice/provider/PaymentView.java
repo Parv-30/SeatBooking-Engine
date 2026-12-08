@@ -2,7 +2,6 @@ package com.ledger.ledgerservice.provider;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.ledger.ledgerservice.provider.PaymentStore.ProviderPayment;
-import com.ledger.ledgerservice.provider.ProviderPaymentMachine.Status;
 
 import java.util.UUID;
 
@@ -24,8 +23,7 @@ public record PaymentView(UUID paymentId, String reference, String status, long 
             case FAILED -> "failed";
             case PROCESSING, CAPTURED, VOID_PENDING, VOID_ESCALATED -> "processing";
         };
-        boolean attention = p.status() == Status.VOID_ESCALATED || "ESCALATED".equals(p.authVoidStatus());
         return new PaymentView(p.paymentId(), p.reference(), status, p.amountMinor(), p.currency(),
-                new MethodView("CARD"), p.ledgerTransactionId(), p.failureCode(), p.refundedMinor(), attention);
+                new MethodView("CARD"), p.ledgerTransactionId(), p.failureCode(), p.refundedMinor(), p.attention());
     }
 }

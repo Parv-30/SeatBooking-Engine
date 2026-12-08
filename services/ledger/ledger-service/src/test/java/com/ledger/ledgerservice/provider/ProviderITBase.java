@@ -85,6 +85,7 @@ abstract class ProviderITBase {
     @Autowired PaymentStore store;
     @Autowired CardPaymentDriver driver;
     @Autowired ProviderRecoverySweep sweep;
+    @Autowired VoidDriver voids;
     /** Throws where a test wants the process to stop. Reset after every test. */
     @MockitoBean CrashHooks crashHooks;
     @LocalServerPort int port;
@@ -208,6 +209,38 @@ abstract class ProviderITBase {
     HttpResponse<String> resolve(String reference, String idempotencyKey) {
         return send("POST", "/v1/payments/by-reference/" + reference + "/resolve",
                 merchantHeaders(idempotencyKey), null);
+    }
+
+    HttpResponse<String> retryVoid(Object paymentId, String idempotencyKey, String body) {
+        return send("POST", "/v1/payments/" + paymentId + "/retry-void", merchantHeaders(idempotencyKey), body);
+    }
+
+    /** A captured payment that the ledger cannot take, so the money has to go back. */
+    UUID voidPending(String reference) {
+        gatewayWorks();
+        jdbc.update("UPDATE accounts SET status = 'FROZEN' WHERE account_ref = ?", REVENUE);
+        UUID id = newPayment(reference);
+        driver.advance(id);
+        driver.advance(id);
+        driver.advance(id);
+        assertThat(status(id)).isEqualTo("VOID_PENDING");
+        return id;
+    }
+
+    /** One pass of the sweep, with every claim and back-off over. */
+    void sweepAgain() {
+        makeAllDue();
+        sweep.sweepDue();
+    }
+
+    /** The gateway requests that name this key or end with it. */
+    static List<String> sent(String key) {
+        return GATEWAY.requests().stream().filter(r -> r.endsWith(" " + key)).toList();
+    }
+
+    int webhooksOfType(UUID paymentId, String type) {
+        return count("SELECT COUNT(*) FROM webhook_event WHERE type = ? AND body LIKE ?", type,
+                "%\"objectId\":\"" + paymentId + "\"%");
     }
 
     static String field(HttpResponse<String> response, String name) {

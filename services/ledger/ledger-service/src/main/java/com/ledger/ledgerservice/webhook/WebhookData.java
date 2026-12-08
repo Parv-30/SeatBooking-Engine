@@ -24,11 +24,12 @@ public record WebhookData(UUID objectId, UUID paymentId, String reference, Strin
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     /**
-     * The data of a webhook about a payment. The failure code is the one on the record, so after a
-     * move to {@code FAILED} pass the payment as read again.
+     * The data of a webhook about a payment. The failure code and the attention flag are those of
+     * the record, so after a change of either pass the payment as read again.
      */
     public static WebhookData of(ProviderPayment payment, String status, UUID ledgerTransactionId) {
-        return new WebhookData(payment.paymentId(), payment.paymentId(), payment.reference(), status, false,
+        return new WebhookData(payment.paymentId(), payment.paymentId(), payment.reference(), status,
+                payment.attention(),
                 payment.amountMinor(), payment.currency(), "CARD", ledgerTransactionId, payment.failureCode(),
                 JSON.readValue(payment.metadataJson(), new TypeReference<Map<String, String>>() {
                 }));

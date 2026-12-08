@@ -206,6 +206,10 @@ public class CardPaymentDriver {
     private void captured(UUID paymentId, Trigger trigger) {
         transaction.executeWithoutResult(tx -> {
             ProviderPayment payment = store.lock(paymentId);
+            // The void settled this capture and gave the money back: this is its answer coming late.
+            if (VoidDriver.UNRECOVERABLE.equals(payment.failureCode())) {
+                return;
+            }
             ProviderPaymentMachine.next(payment.status(), trigger).ifPresent(next -> {
                 store.move(paymentId, payment.status(), next, null, null);
                 if (payment.status() == Status.FAILED) {
