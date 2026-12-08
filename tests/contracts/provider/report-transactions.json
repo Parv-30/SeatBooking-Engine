@@ -2,7 +2,7 @@
   "name": "report-transactions",
   "request": {
     "method": "GET",
-    "path": "/v1/reports/transactions",
+    "path": "/v1/reports/transactions?limit=1",
     "headers": {
       "Authorization": "<any>"
     },
