@@ -61,8 +61,9 @@ public class CardGatewayClient {
     }
 
     CardGatewayClient(String baseUrl, String serviceKey, Duration connect, Duration read, MeterRegistry meters) {
-        if (serviceKey.isBlank()) {
-            throw new IllegalStateException("LEDGER_GATEWAY_SERVICE_KEY must not be blank");
+        // Checked here: the HTTP client would quote a bad value in its exception.
+        if (!serviceKey.matches("[!-~]+")) {
+            throw new IllegalStateException("LEDGER_GATEWAY_SERVICE_KEY must be printable ASCII without spaces");
         }
         this.baseUrl = baseUrl.replaceAll("/+$", "");
         this.serviceKey = serviceKey;

@@ -143,8 +143,8 @@ class ProviderReplayBeforeValidationIT extends ProviderITBase {
         assertThat(count("SELECT COUNT(*) FROM reference_tombstone")).isEqualTo(1);
 
         create("k2", createBody(REFERENCE, 45000));
-        // PROCESSING stays as it is until the card step can be resolved at the gateway.
-        for (String stored : List.of("PROCESSING", "CAPTURED", "VOID_PENDING")) {
+        // A PROCESSING payment is forced at the gateway (CardPaymentIT); the others are only reported.
+        for (String stored : List.of("CAPTURED", "VOID_PENDING")) {
             jdbc.update("UPDATE provider_payment SET status = ?", stored);
             HttpResponse<String> response = resolve(REFERENCE, "k");
             assertThat(response.statusCode()).as(response.body()).isEqualTo(200);

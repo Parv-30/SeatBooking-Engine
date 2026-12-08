@@ -37,7 +37,27 @@ stack keeps the defaults.
 positive whole number of at most 10000000000; `currency` is `INR`; `metadata` is an object of text
 values, at most 4 KB as JSON, and never holds customer data. A request that breaks these shapes or
 repeats a JSON key is `400 INVALID_REQUEST`.
-Card processing is not wired up yet: a new payment stays `processing`.
+
+### Card payments
+
+Create authorizes and captures at the card gateway and posts the charge, for up to about 5 seconds,
+and answers with the payment as it then is. What is left over (`processing`) is finished by a sweep
+that every replica runs each second. A gateway call that is not answered definitively is repeated
+under the same key and never fails a payment; `resolve` settles it at the gateway and forces the
+payment to an end (`processing` with the capture in doubt afterwards means a void is owed).
+
+| Setting | Default |
+|---|---|
+| `LEDGER_GATEWAY_URL` | `http://localhost:8084` (the simulator's internal connector) |
+| `LEDGER_GATEWAY_SERVICE_KEY` | none; the simulator's `SIM_SERVICE_KEY` |
+| `LEDGER_GATEWAY_CONNECT_TIMEOUT_MS`, `LEDGER_GATEWAY_READ_TIMEOUT_MS` | 500, 3000 |
+| `LEDGER_PROVIDER_SWEEP_ENABLED`, `LEDGER_PROVIDER_SWEEP_INTERVAL_MS` | true, 1000 |
+
+Failure codes of a `failed` card payment: `DECLINED`, `INSUFFICIENT_FUNDS`, `INVALID_TOKEN`,
+`CAPTURE_DEADLINE_PASSED` and `NEVER_CAPTURED` (ruled out by `resolve`). Alerts
+(`seatflow_alert_total{code}`): `GATEWAY_REQUEST_REJECTED`, `CAPTURED_AFTER_FAILED`,
+`CAPTURE_GIVEN_UP`, `LEDGER_KEY_CONFLICT`. Voids are not built yet (Part B Task 11): a payment owing
+one stays `VOID_PENDING`, or `failed` with the authorization still held.
 
 ### Webhooks
 
@@ -83,7 +103,7 @@ Tests: `mvn -B verify` (needs Docker).
 
 - The simulator's withdrawal flow relied on the removed Transaction Processor's events. The plan
   does not revive it; SeatFlow's deployment will switch the legacy flows off.
-- The merchant API has authentication but no payment endpoints yet (Part B Tasks 9 to 14).
+- The merchant API has payments but no voids, refunds or reports yet (Part B Tasks 11 to 14).
 
 `BUG_REPORT.md` is the upstream audit of the previous version and still names removed parts.
 Task numbers refer to `docs/superpowers/plans/2026-12-07-booking-payment-ledger-part-b.md`.

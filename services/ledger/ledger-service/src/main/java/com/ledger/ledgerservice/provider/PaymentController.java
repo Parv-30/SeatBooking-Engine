@@ -3,6 +3,7 @@ package com.ledger.ledgerservice.provider;
 import com.ledger.ledgerservice.merchant.MerchantContext;
 import com.ledger.ledgerservice.merchant.ProviderError;
 import com.ledger.ledgerservice.provider.PaymentStore.ProviderPayment;
+import com.ledger.ledgerservice.provider.ProviderPaymentMachine.Status;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -26,8 +27,11 @@ public class PaymentController {
 
     private final PaymentService payments;
 
-    public PaymentController(PaymentService payments) {
+    private final CardPaymentDriver driver;
+
+    public PaymentController(PaymentService payments, CardPaymentDriver driver) {
         this.payments = payments;
+        this.driver = driver;
     }
 
     @PostMapping("/v1/payments")
@@ -38,7 +42,12 @@ public class PaymentController {
         requireKey(idempotencyKey);
         PaymentService.Created created = payments.insertOrReplay(merchant.merchantId(), idempotencyKey,
                 CreatePaymentRequest.parse(body));
-        PaymentView view = PaymentView.of(created.payment());
+        ProviderPayment payment = created.payment();
+        if (!created.replayed()) {
+            driver.driveNew(payment.paymentId());
+            payment = payments.find(merchant.merchantId(), payment.paymentId()).orElseThrow();
+        }
+        PaymentView view = PaymentView.of(payment);
         return created.replayed()
                 ? ResponseEntity.ok().header("X-Idempotent-Replay", "true").body(view)
                 : ResponseEntity.status(HttpStatus.CREATED).body(view);
@@ -72,8 +81,14 @@ public class PaymentController {
             throw CreatePaymentRequest.invalid();
         }
         // Thrown here, after the service's transaction, so that the tombstone is committed.
-        return PaymentView.of(payments.resolve(merchant.merchantId(), reference)
-                .orElseThrow(() -> new ProviderError(409, "REFERENCE_TOMBSTONED")));
+        ProviderPayment payment = payments.resolve(merchant.merchantId(), reference)
+                .orElseThrow(() -> new ProviderError(409, "REFERENCE_TOMBSTONED"));
+        if (payment.status() == Status.PROCESSING) {
+            // The gateway is asked after that transaction, so no row is locked during the call.
+            driver.resolve(payment.paymentId());
+            payment = payments.find(merchant.merchantId(), payment.paymentId()).orElseThrow();
+        }
+        return PaymentView.of(payment);
     }
 
     private static void requireKey(String idempotencyKey) {

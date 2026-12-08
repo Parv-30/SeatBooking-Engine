@@ -78,7 +78,8 @@ public class PaymentPostingService {
         try {
             return transaction.execute(tx -> postLocked(paymentId));
         } catch (AccountNotActiveException | CurrencyMismatchException impossible) {
-            return payments.postingExhausted(paymentId) ? PostOutcome.IMPOSSIBLE : PostOutcome.NOT_ALLOWED;
+            return giveUp(paymentId, impossible.getClass().getSimpleName())
+                    ? PostOutcome.IMPOSSIBLE : PostOutcome.NOT_ALLOWED;
         } catch (DataIntegrityViolationException | IdempotencyConflictException taken) {
             return transaction.execute(tx -> {
                 ProviderPayment payment = store.lock(paymentId);
@@ -92,6 +93,20 @@ public class PaymentPostingService {
                 return settle(payment, posting.get());
             });
         }
+    }
+
+    /**
+     * {@link PaymentService#postingExhausted} with the alert: money was taken and will be given back,
+     * and a cause such as a frozen account would do the same to every payment.
+     */
+    boolean giveUp(UUID paymentId, String cause) {
+        boolean moved = payments.postingExhausted(paymentId);
+        if (moved) {
+            meters.counter("seatflow_alert_total", "code", "CAPTURE_GIVEN_UP").increment();
+            log.error("alert=CAPTURE_GIVEN_UP the captured payment {} cannot be posted ({}); it will be voided",
+                    paymentId, cause);
+        }
+        return moved;
     }
 
     private PostOutcome postLocked(UUID paymentId) {

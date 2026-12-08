@@ -194,6 +194,7 @@ public final class StubCardGateway {
             if (forced.containsKey(suffix)) {
                 return forced.get(suffix);
             }
+            beforeApply.accept(byKey.group(1));
             return byKey.group(2) == null ? lookup(byKey.group(1)) : resolve(byKey.group(1));
         }
         Matcher action = CHARGE_ACTION.matcher(path);

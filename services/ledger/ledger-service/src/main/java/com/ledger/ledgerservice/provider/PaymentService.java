@@ -14,7 +14,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
-/** The merchant's payments. Nothing here calls out of the process. */
+/** The merchant's payments. Nothing here calls out of the process; see {@link CardPaymentDriver}. */
 @Service
 @ConditionalOnProperty(name = "ledger.merchant.enabled", havingValue = "true")
 public class PaymentService {
@@ -114,7 +114,7 @@ public class PaymentService {
             store.tombstone(merchant, KIND, reference);
             return Optional.empty();
         }
-        // A PROCESSING payment is reported unchanged: forcing it needs the card gateway's answer.
+        // A PROCESSING payment is forced by the card driver, which has to ask the gateway first.
         return Optional.of(store.lock(found.get().paymentId()));
     }
 

@@ -1,5 +1,7 @@
 package com.ledger.ledgerservice.provider;
 
+import com.ledger.ledgerservice.testsupport.StubCardGateway;
+import com.ledger.ledgerservice.testsupport.StubCardGateway.Scenario;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
@@ -10,6 +12,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.io.IOException;
@@ -53,6 +56,8 @@ abstract class ProviderITBase {
             .withUsername("ledger")
             .withPassword("ledger");
 
+    static final StubCardGateway GATEWAY = new StubCardGateway();
+
     static {
         POSTGRES.start();
     }
@@ -65,6 +70,10 @@ abstract class ProviderITBase {
         registry.add("ledger.merchant.secret-keys", () -> API_KEY);
         registry.add("ledger.merchant.webhook-secrets", () -> "whsec_test_only");
         registry.add("ledger.merchant.webhook-url", () -> "http://127.0.0.1:1/webhooks");
+        registry.add("ledger.gateway.url", GATEWAY::url);
+        registry.add("ledger.gateway.service-key", () -> StubCardGateway.SERVICE_KEY);
+        // Shorter than the stub's stall, so a timeout scenario is one.
+        registry.add("ledger.gateway.read-timeout-ms", () -> "1500");
     }
 
     private static final HttpClient HTTP = HttpClient.newHttpClient();
@@ -73,6 +82,11 @@ abstract class ProviderITBase {
     @Autowired MeterRegistry meters;
     @Autowired PaymentService payments;
     @Autowired PaymentPostingService posting;
+    @Autowired PaymentStore store;
+    @Autowired CardPaymentDriver driver;
+    @Autowired ProviderRecoverySweep sweep;
+    /** Throws where a test wants the process to stop. Reset after every test. */
+    @MockitoBean CrashHooks crashHooks;
     @LocalServerPort int port;
 
     @BeforeEach
@@ -81,6 +95,9 @@ abstract class ProviderITBase {
         jdbc.update("DELETE FROM provider_payment");
         jdbc.update("DELETE FROM reference_tombstone");
         jdbc.update("UPDATE accounts SET status = 'ACTIVE' WHERE account_ref IN (?, ?)", CLEARING, REVENUE);
+        GATEWAY.reset();
+        // Unless a test says otherwise the card step gets no answer: a new payment stays processing.
+        GATEWAY.scenario("authorize", Scenario.ERROR_500_NOT_APPLIED);
     }
 
     static CreatePaymentRequest request(String reference, long amountMinor) {
@@ -114,6 +131,28 @@ abstract class ProviderITBase {
 
     String status(UUID id) {
         return jdbc.queryForObject("SELECT status FROM provider_payment WHERE payment_id = ?", String.class, id);
+    }
+
+    /** Ends every claim and back-off, as time would. */
+    void makeAllDue() {
+        jdbc.update("UPDATE provider_payment SET next_attempt_at = now() - interval '1 second'");
+    }
+
+    /** The card step works from now on. */
+    static void gatewayWorks() {
+        GATEWAY.scenario("authorize", Scenario.SUCCESS);
+        GATEWAY.scenario("capture", Scenario.SUCCESS);
+    }
+
+    String column(UUID id, String column) {
+        return jdbc.queryForObject("SELECT " + column + "::text FROM provider_payment WHERE payment_id = ?",
+                String.class, id);
+    }
+
+    /** A new payment that nothing has driven yet. */
+    UUID newPayment(String reference) {
+        return payments.insertOrReplay("seatflow", "key-" + reference, request(reference, 45000))
+                .payment().paymentId();
     }
 
     int count(String sql, Object... args) {
