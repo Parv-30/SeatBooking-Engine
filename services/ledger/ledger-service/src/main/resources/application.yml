@@ -60,6 +60,18 @@ management:
       application: ${spring.application.name}
 
 ledger:
+  api:
+    legacy:
+      # false (SeatFlow): /transactions, /accounts, /wallets, /transfers and /reconciliation are 404.
+      enabled: ${LEDGER_API_LEGACY_ENABLED:true}
+  merchant:
+    # The provider API (/v1/**). The values below have no fallback and are read only when it is on.
+    enabled: ${LEDGER_MERCHANT_ENABLED:false}
+    # One or two, comma separated: sk_test_<keyId>_<64 hex>. Stored only as hashes.
+    secret-keys: ${LEDGER_MERCHANT_SECRET_KEYS}
+    # One or two, comma separated. Never stored.
+    webhook-secrets: ${LEDGER_WEBHOOK_SECRETS}
+    webhook-url: ${LEDGER_WEBHOOK_URL}
   outbox:
     # false: postings write no outbox row and reconciliation skips the outbox checks.
     enabled: ${LEDGER_OUTBOX_ENABLED:true}

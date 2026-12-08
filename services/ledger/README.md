@@ -14,6 +14,21 @@ The Compose stack is these two services, their Postgres databases and RabbitMQ. 
 Transaction Processor integrations stay in the code, switched off by `HOLDS_ENABLED`,
 `FX_ENABLED`, `FX_TRANSFER_SWEEP_ENABLED` and `LEDGER_OUTBOX_ENABLED`.
 
+## Merchant API and legacy API
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `LEDGER_MERCHANT_ENABLED` | `false` | serves the provider API under `/v1/**`, which requires `Authorization: Bearer sk_test_...` |
+| `LEDGER_API_LEGACY_ENABLED` | `true` | `false` answers 404 on `/transactions`, `/accounts`, `/wallets`, `/transfers`, `/reconciliation` |
+| `LEDGER_MERCHANT_SECRET_KEYS` | none | one or two keys, `sk_test_<keyId>_<64 hex>` |
+| `LEDGER_WEBHOOK_SECRETS` | none | one or two webhook signing secrets |
+| `LEDGER_WEBHOOK_URL` | none | where the merchant receives webhooks |
+
+The last three are required when the merchant API is on. Rotating an API key means a new key id:
+an id that is no longer listed is revoked for good, and a known id with another value stops the
+start. The legacy API has no real authentication, so SeatFlow runs with it off. The standalone
+stack keeps the defaults.
+
 ## Run
 
 From Git Bash, in this directory:
@@ -36,7 +51,7 @@ Tests: `mvn -B verify` (needs Docker).
 
 - The simulator's withdrawal flow relied on the removed Transaction Processor's events. The plan
   does not revive it; SeatFlow's deployment will switch the legacy flows off.
-- `ledger-service` has no authentication beyond its loopback-only port until Part B Task 7.
+- The merchant API has authentication but no payment endpoints yet (Part B Tasks 9 to 14).
 
 `BUG_REPORT.md` is the upstream audit of the previous version and still names removed parts.
 Task numbers refer to `docs/superpowers/plans/2026-12-07-booking-payment-ledger-part-b.md`.

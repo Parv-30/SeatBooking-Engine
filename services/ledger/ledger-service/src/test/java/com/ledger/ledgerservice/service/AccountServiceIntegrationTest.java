@@ -103,6 +103,15 @@ class AccountServiceIntegrationTest {
     }
 
     @Test
+    void creatingAnAccountWithTheMerchantPrefixIsRejected() {
+        // Merchant revenue accounts are made by migrations; a client must not claim one first.
+        assertThatThrownBy(() -> accountService.createAccount(
+                new CreateAccountRequest("merchant-other-revenue-INR", "INR", null)))
+                .isInstanceOf(ReservedAccountRefException.class);
+        assertThat(accountRepository.findByAccountRef("merchant-other-revenue-INR")).isEmpty();
+    }
+
+    @Test
     void externalClearingUsdAccountExistsFromMigrationAndAllowsUnlimitedOverdraft() {
         Account seeded = accountRepository.findByAccountRef("external-clearing-USD").orElseThrow();
         assertThat(seeded.getStatus()).isEqualTo(AccountStatus.ACTIVE);
