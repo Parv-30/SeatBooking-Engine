@@ -174,18 +174,23 @@ class WebhookDispatcherIT {
             dispatcher.dispatchDue();
 
             assertThat(row(id)).containsEntry("status", "PENDING").containsEntry("attempts", (int) step[0] + 1);
-            assertThat((Double) row(id).get("due_in")).isBetween(step[1] - 0.9, step[1]);
+            // Up to 25% is taken off as jitter, never added: the delay stays under the cap.
+            assertThat((Double) row(id).get("due_in")).isBetween(step[1] * 0.75 - 0.9, step[1]);
         }
     }
 
     @Test
     void aRedirectIsNotADelivery() {
-        UUID id = enqueue();
-        SINK.status = 302;
+        for (int status : new int[]{302, 307}) {
+            UUID id = enqueue();
+            SINK.status = status;
+            SINK.location = SINK.redirectTargetUrl();
 
-        dispatcher.dispatchDue();
+            dispatcher.dispatchDue();
 
-        assertThat(row(id)).containsEntry("status", "PENDING").containsEntry("attempts", 1);
+            assertThat(row(id)).as("%d", status).containsEntry("status", "PENDING").containsEntry("attempts", 1);
+        }
+        assertThat(SINK.redirectsFollowed).isEmpty();
     }
 
     @Test

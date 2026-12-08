@@ -24,6 +24,10 @@ final class WebhookSink {
     final List<Delivery> received = new CopyOnWriteArrayList<>();
     volatile int status = 200;
     volatile long delayMillis;
+    /** Sent as the Location header of the answer when set. */
+    volatile String location;
+    /** Requests that reached the redirect target, which always answers 200. */
+    final List<String> redirectsFollowed = new CopyOnWriteArrayList<>();
     private final HttpServer server;
 
     WebhookSink() {
@@ -42,7 +46,15 @@ final class WebhookSink {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
+            if (location != null) {
+                exchange.getResponseHeaders().set("Location", location);
+            }
             exchange.sendResponseHeaders(status, -1);
+            exchange.close();
+        });
+        server.createContext("/elsewhere", exchange -> {
+            redirectsFollowed.add(exchange.getRequestMethod());
+            exchange.sendResponseHeaders(200, -1);
             exchange.close();
         });
         server.start();
@@ -52,7 +64,13 @@ final class WebhookSink {
         return "http://127.0.0.1:" + server.getAddress().getPort() + "/webhooks";
     }
 
+    String redirectTargetUrl() {
+        return "http://127.0.0.1:" + server.getAddress().getPort() + "/elsewhere";
+    }
+
     void reset() {
+        location = null;
+        redirectsFollowed.clear();
         received.clear();
         status = 200;
         delayMillis = 0;

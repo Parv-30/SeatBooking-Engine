@@ -24,6 +24,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -33,7 +34,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * Delivers {@code webhook_event} rows, at least once, from any number of replicas. A claim pushes
  * {@code next_attempt_at} 30 seconds ahead (the lease) and commits before anything is sent; a
  * replica that dies leaves the row to be claimed again. No transaction is open during a send. Failed
- * rows back off 1 s doubling to 5 min and become {@code DEAD} after 24 hours.
+ * rows back off 1 s doubling to 5 min, less up to 25% of jitter, and become {@code DEAD} after 24 hours.
  */
 @Component
 @ConditionalOnProperty(name = "ledger.merchant.enabled", havingValue = "true")
@@ -43,6 +44,7 @@ public class WebhookDispatcher {
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(1);
     private static final Duration READ_TIMEOUT = Duration.ofSeconds(5);
     private static final long MAX_BACKOFF_SECONDS = 300;
+    private static final double JITTER = 0.25;
 
     // MATERIALIZED: as a plain IN (...) subquery the planner may run it again and claim past the limit.
     private static final String CLAIM = """
@@ -174,9 +176,20 @@ public class WebhookDispatcher {
                 + "WHERE id = ? AND status <> 'DELIVERED'", event.id());
     }
 
+    /**
+     * The wait after the given number of failed attempts. Jitter only shortens it, so that rows which
+     * failed together do not all return together and the cap still holds.
+     *
+     * @param random in [0, 1]
+     */
+    static double retryDelaySeconds(int attempts, double random) {
+        long base = Math.min(1L << Math.min(attempts - 1, 20), MAX_BACKOFF_SECONDS);
+        return base * (1 - JITTER * random);
+    }
+
     private void markFailed(Event event) {
         int attempts = event.attempts() + 1;
-        long delay = Math.min(1L << Math.min(attempts - 1, 20), MAX_BACKOFF_SECONDS);
+        double delay = retryDelaySeconds(attempts, ThreadLocalRandom.current().nextDouble());
         // Fenced on the claimed attempt count, so a holder that outlived its lease changes nothing.
         List<String> status = jdbc.queryForList("""
                 UPDATE webhook_event SET attempts = ?, next_attempt_at = now() + make_interval(secs => ?),
