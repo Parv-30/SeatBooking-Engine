@@ -169,7 +169,7 @@ public class OnboardingService {
             cleaned = cleaned.substring(0, MAX_BASE_LENGTH - 4);
         }
         String ref = cleaned + "-" + currency.toLowerCase(Locale.ROOT);
-        if (TransactionPoster.isClearingAccount(ref) || AccountService.RESERVED_ACCOUNT_REFS.contains(ref)) {
+        if (AccountService.isReservedRef(ref)) {
             ref = "u-" + ref;
         }
         return ref;

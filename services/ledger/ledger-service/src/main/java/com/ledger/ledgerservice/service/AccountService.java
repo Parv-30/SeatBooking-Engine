@@ -22,6 +22,15 @@ public class AccountService {
      */
     static final java.util.Set<String> RESERVED_ACCOUNT_REFS = java.util.Set.of("mine", "onboarding");
 
+    /** Merchant revenue accounts are created by migrations only. */
+    private static final String MERCHANT_PREFIX = "merchant-";
+
+    /** True for a ref that no client may create. */
+    static boolean isReservedRef(String accountRef) {
+        return TransactionPoster.isClearingAccount(accountRef) || accountRef.startsWith(MERCHANT_PREFIX)
+                || RESERVED_ACCOUNT_REFS.contains(accountRef);
+    }
+
     private final AccountRepository accountRepository;
 
     public AccountService(AccountRepository accountRepository) {
@@ -52,8 +61,7 @@ public class AccountService {
      * caller: an ordinary user always owns what they create.
      */
     public AccountResponse createAccount(CreateAccountRequest request, String ownerUsername) {
-        if (request.accountRef() != null && (TransactionPoster.isClearingAccount(request.accountRef())
-                || RESERVED_ACCOUNT_REFS.contains(request.accountRef()))) {
+        if (request.accountRef() != null && isReservedRef(request.accountRef())) {
             throw new ReservedAccountRefException(request.accountRef());
         }
         String owner = ownerUsername == null || ownerUsername.isBlank() ? null : ownerUsername;

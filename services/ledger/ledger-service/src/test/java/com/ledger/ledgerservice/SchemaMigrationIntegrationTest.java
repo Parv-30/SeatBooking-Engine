@@ -46,7 +46,8 @@ class SchemaMigrationIntegrationTest {
         assertThat(tables).containsExactlyInAnyOrder(
                 "accounts", "transactions", "entries", "outbox",
                 "reconciliation_runs", "reconciliation_findings", "pending_fx_transfers", "flyway_schema_history",
-                "reconciliation_outbox_confirmations"
+                "reconciliation_outbox_confirmations",
+                "merchant", "merchant_api_key", "provider_payment", "provider_refund", "reference_tombstone"
         );
     }
 

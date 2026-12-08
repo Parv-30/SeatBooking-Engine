@@ -257,6 +257,7 @@ class OnboardingIntegrationTest {
     void usernamesThatWouldProduceAClearingRefArePrefixed() {
         assertThat(OnboardingService.baseRef("external-clearing", "USD")).isEqualTo("u-external-clearing-usd");
         assertThat(OnboardingService.baseRef("A b@c", "GBP")).isEqualTo("a-b-c-gbp");
+        assertThat(OnboardingService.baseRef("Merchant-Jo", "USD")).isEqualTo("u-merchant-jo-usd");
     }
 
     @Test
