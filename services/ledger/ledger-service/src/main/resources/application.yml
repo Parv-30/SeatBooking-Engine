@@ -83,6 +83,11 @@ ledger:
     service-key: ${LEDGER_GATEWAY_SERVICE_KEY}
     connect-timeout-ms: ${LEDGER_GATEWAY_CONNECT_TIMEOUT_MS:500}
     read-timeout-ms: ${LEDGER_GATEWAY_READ_TIMEOUT_MS:3000}
+  provider:
+    sweep:
+      # Finishes card payments that a request left unfinished. false turns off only the timer.
+      enabled: ${LEDGER_PROVIDER_SWEEP_ENABLED:true}
+      interval-ms: ${LEDGER_PROVIDER_SWEEP_INTERVAL_MS:1000}
   outbox:
     # false: postings write no outbox row and reconciliation skips the outbox checks.
     enabled: ${LEDGER_OUTBOX_ENABLED:true}

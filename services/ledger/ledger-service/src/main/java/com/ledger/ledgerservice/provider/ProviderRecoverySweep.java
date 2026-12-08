@@ -1,0 +1,68 @@
+package com.ledger.ledgerservice.provider;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Finishes card payments that no request is driving: an unknown outcome, a crash, a failed posting.
+ * Runs in any number of replicas; a payment is claimed for 30 seconds (see {@link PaymentStore}).
+ */
+@Component
+@ConditionalOnProperty(name = "ledger.merchant.enabled", havingValue = "true")
+public class ProviderRecoverySweep {
+
+    private static final Logger log = LoggerFactory.getLogger(ProviderRecoverySweep.class);
+    private static final int BATCH = 20;
+
+    private final PaymentStore store;
+    private final CardPaymentDriver driver;
+    private final boolean scheduleEnabled;
+
+    public ProviderRecoverySweep(PaymentStore store, CardPaymentDriver driver,
+                                 @Value("${ledger.provider.sweep.enabled:true}") boolean scheduleEnabled) {
+        this.store = store;
+        this.driver = driver;
+        this.scheduleEnabled = scheduleEnabled;
+    }
+
+    @Scheduled(fixedDelayString = "${ledger.provider.sweep.interval-ms:1000}")
+    void tick() {
+        if (scheduleEnabled) {
+            sweepDue();
+        }
+    }
+
+    /**
+     * Claims one batch and drives it. The payments run concurrently, so the batch ends well inside the
+     * claim even if every gateway call times out.
+     *
+     * @return the number of payments claimed
+     */
+    public int sweepDue() {
+        List<UUID> claimed = store.claimDue(BATCH);
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            claimed.forEach(id -> executor.execute(() -> drive(id)));
+        }
+        return claimed.size();
+    }
+
+    private void drive(UUID paymentId) {
+        try {
+            while (driver.advance(paymentId)) {
+                // authorize, capture, post
+            }
+        } catch (RuntimeException e) {
+            // The payment keeps its claim and is taken up again when it runs out.
+            log.error("Recovering payment {} failed", paymentId, e);
+        }
+    }
+}

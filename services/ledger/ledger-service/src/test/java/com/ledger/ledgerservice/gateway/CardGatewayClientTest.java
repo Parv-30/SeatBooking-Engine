@@ -147,6 +147,15 @@ class CardGatewayClientTest {
         assertThat(client.resolve(key("authorize", 1))).isEqualTo(authorized);
     }
 
+    /** The HTTP client would quote a bad header value in its exception, and so into a log. */
+    @Test
+    void anUnusableServiceKeyStopsTheStartWithoutShowingIt() {
+        for (String bad : List.of("", "  ", "abc\ndef", "abc def")) {
+            assertThatThrownBy(() -> client(GATEWAY.url(), bad)).isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("LEDGER_GATEWAY_SERVICE_KEY").hasMessageNotContaining("abc");
+        }
+    }
+
     @Test
     void noCallIsMadeInsideATransaction() {
         TransactionSynchronizationManager.setActualTransactionActive(true);

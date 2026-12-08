@@ -1,5 +1,6 @@
 package com.ledger.ledgerservice.provider;
 
+import com.ledger.ledgerservice.testsupport.StubCardGateway.Scenario;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -38,8 +39,6 @@ class ProviderContractIT extends ProviderITBase {
 
     /** Not built yet. Every fixture is here or replayed; the last provider task leaves this empty. */
     private static final Set<String> NOT_BUILT = Set.of(
-            // card outcomes (Task 10)
-            "create-succeeded", "create-failed", "resolve-failed",
             // voids (Task 11)
             "retry-void-accepted", "retry-void-not-escalated",
             // refunds (Task 12)
@@ -60,6 +59,16 @@ class ProviderContractIT extends ProviderITBase {
         map.put("create-capture-deadline-passed", nothing);
         map.put("create-invalid-token", nothing);
         map.put("create-processing", nothing);
+        map.put("create-succeeded", () -> {
+            gatewayWorks();
+            ids.put(TRANSACTION_ID, ANY);
+        });
+        map.put("create-failed", () -> GATEWAY.scenario("authorize", Scenario.DECLINE));
+        map.put("resolve-failed", () -> {
+            GATEWAY.scenario("authorize", Scenario.SUCCESS);
+            GATEWAY.scenario("capture", Scenario.ERROR_500_NOT_APPLIED);
+            aPayment();
+        });
         map.put("create-idempotency-conflict", this::aPayment);
         map.put("create-reference-already-used", this::aPayment);
         map.put("create-replay", this::aSucceededPayment);
@@ -185,8 +194,8 @@ class ProviderContractIT extends ProviderITBase {
                     f -> assertMatches(at + "." + f.getKey(), f.getValue(), actual.get(f.getKey())));
         } else if (expected.isString()) {
             String value = substitute(expected.asString());
-            // A payment the request itself creates has an id nobody knew beforehand.
-            if (!value.equals(PAYMENT_ID)) {
+            // A payment or posting the request itself creates has an id nobody knew beforehand.
+            if (!value.equals(PAYMENT_ID) && !value.equals(ANY)) {
                 assertThat(actual.asString()).as(at).isEqualTo(value);
             }
         } else {

@@ -9,9 +9,11 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -24,6 +26,17 @@ public class PaymentStore {
                                   long amountMinor, String currency, Status status, String failureCode,
                                   UUID ledgerTransactionId, String authVoidStatus, long refundedMinor,
                                   String metadataJson) {
+    }
+
+    /** What the card step of a payment works from. */
+    record Card(UUID paymentId, Status status, String token, long amountMinor, String currency, Instant captureBy,
+                UUID chargeId, int authorizeAttempt, int captureAttempt, String authVoidStatus) {
+
+        /** The token is not for logs. */
+        @Override
+        public String toString() {
+            return "Card[paymentId=" + paymentId + ", status=" + status + "]";
+        }
     }
 
     /** The posting found under a payment's ledger key. */
@@ -79,16 +92,19 @@ public class PaymentStore {
     }
 
     /**
-     * Writes a state machine decision, only if the status is still the one it was made from.
+     * Writes a state machine decision, only if the status is still the one it was made from. In the
+     * transaction that locked the row and decided; the attempt count starts again.
      *
      * @return false if the status had changed
      */
+    @Transactional(propagation = Propagation.MANDATORY)
     public boolean move(UUID id, Status from, Status to, String failureCode, UUID ledgerTxnId) {
         if (to == Status.FAILED && failureCode == null) {
             throw new IllegalArgumentException("a failed payment needs a failure code");
         }
         return jdbc.update("UPDATE provider_payment SET status = ?, failure_code = ?, "
-                        + "ledger_transaction_id = COALESCE(?, ledger_transaction_id), updated_at = now() "
+                        + "ledger_transaction_id = COALESCE(?, ledger_transaction_id), attempts = 0, "
+                        + "updated_at = now() "
                         + "WHERE payment_id = ? AND status = ?",
                 to.name(), failureCode, ledgerTxnId, id, from.name()) == 1;
     }
@@ -97,12 +113,71 @@ public class PaymentStore {
     Optional<ProviderPayment> insertProcessing(String merchantId, String idempotencyKey, String requestHash,
                                                CreatePaymentRequest r) {
         return jdbc.query("INSERT INTO provider_payment (payment_id, merchant_id, idempotency_key, request_hash, "
-                        + "reference, amount_minor, currency, card_token, capture_by, status, metadata) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PROCESSING', ?::jsonb) "
+                        + "reference, amount_minor, currency, card_token, capture_by, status, metadata, next_attempt_at) "
+                        // The request that creates the payment drives it first; the sweep takes over later.
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PROCESSING', ?::jsonb, now() + interval '10 seconds') "
                         + "ON CONFLICT DO NOTHING RETURNING " + COLUMNS,
                 PAYMENT, UUID.randomUUID(), merchantId, idempotencyKey, requestHash, r.reference(), r.amountMinor(),
                 r.currency(), r.method().cardToken(), r.captureBy().atOffset(ZoneOffset.UTC),
                 JSON.writeValueAsString(r.metadata())).stream().findFirst();
+    }
+
+    Card card(UUID paymentId) {
+        return jdbc.queryForObject("SELECT payment_id, status, card_token, amount_minor, currency, capture_by, "
+                        + "gateway_charge_id, authorize_attempt, capture_attempt, auth_void_status "
+                        + "FROM provider_payment WHERE payment_id = ?",
+                (rs, row) -> new Card(rs.getObject("payment_id", UUID.class), Status.valueOf(rs.getString("status")),
+                        rs.getString("card_token"), rs.getLong("amount_minor"), rs.getString("currency"),
+                        rs.getObject("capture_by", OffsetDateTime.class).toInstant(),
+                        rs.getObject("gateway_charge_id", UUID.class), rs.getInt("authorize_attempt"),
+                        rs.getInt("capture_attempt"), rs.getString("auth_void_status")),
+                paymentId);
+    }
+
+    void storeCharge(UUID paymentId, UUID chargeId) {
+        jdbc.update("UPDATE provider_payment SET gateway_charge_id = ?, attempts = 0, updated_at = now() "
+                + "WHERE payment_id = ? AND gateway_charge_id IS NULL", chargeId, paymentId);
+    }
+
+    /** The void owed for an authorization of a failed payment; null if none is owed. */
+    void authVoid(UUID paymentId, String authVoidStatus) {
+        jdbc.update("UPDATE provider_payment SET auth_void_status = ?, updated_at = now() WHERE payment_id = ?",
+                authVoidStatus, paymentId);
+    }
+
+    /**
+     * Counts a step that got nowhere and puts the next one off: 500 ms doubling up to the cap, less
+     * up to 25% of jitter. Nothing changes if the payment has left the status meanwhile.
+     *
+     * @return the attempts counted in this status, or 0
+     */
+    int backOff(UUID paymentId, Status status, Duration cap, double random) {
+        return jdbc.queryForList("UPDATE provider_payment SET attempts = attempts + 1, next_attempt_at = now() "
+                        + "+ make_interval(secs => LEAST(0.5 * power(2, LEAST(attempts, 20)), ?) * ?) "
+                        + "WHERE payment_id = ? AND status = ? RETURNING attempts",
+                Integer.class, (double) cap.toSeconds(), 1 - 0.25 * random, paymentId, status.name())
+                .stream().findFirst().orElse(0);
+    }
+
+    void makeDue(UUID paymentId) {
+        jdbc.update("UPDATE provider_payment SET next_attempt_at = now() WHERE payment_id = ?", paymentId);
+    }
+
+    /**
+     * Takes unfinished card payments that are due. A claim puts the next one 30 seconds ahead (the
+     * lease), so a worker that dies leaves the payment to be claimed again.
+     */
+    List<UUID> claimDue(int limit) {
+        // MATERIALIZED: as a plain IN (...) subquery the planner may run it again and claim past the limit.
+        return jdbc.queryForList("""
+                WITH due AS MATERIALIZED (
+                    SELECT payment_id FROM provider_payment
+                     WHERE status IN ('PROCESSING', 'CAPTURED') AND next_attempt_at <= now()
+                     ORDER BY next_attempt_at LIMIT ? FOR UPDATE SKIP LOCKED)
+                UPDATE provider_payment p SET next_attempt_at = now() + interval '30 seconds'
+                  FROM due WHERE p.payment_id = due.payment_id
+                RETURNING p.payment_id
+                """, UUID.class, limit);
     }
 
     boolean tombstoned(String merchantId, String kind, String reference) {
