@@ -86,7 +86,7 @@ public class PaymentService {
         }
     }
 
-    private static boolean storable(Map<String, String> metadata) {
+    static boolean storable(Map<String, String> metadata) {
         // jsonb cannot hold a NUL character.
         return JSON.writeValueAsBytes(metadata).length <= MAX_METADATA_BYTES
                 && metadata.entrySet().stream()
