@@ -212,6 +212,9 @@ public class CardPaymentDriver {
             ProviderPayment payment = store.lock(paymentId);
             // The void settled this capture and gave the money back: this is its answer coming late.
             if (VoidDriver.UNRECOVERABLE.equals(payment.failureCode())) {
+                // Expected from a slow answer. It is also all that would show a gateway capturing
+                // what it had ruled out.
+                log.warn("A capture of payment {} was reported after its void ended it; ignored", paymentId);
                 return;
             }
             ProviderPaymentMachine.next(payment.status(), trigger).ifPresent(next -> {

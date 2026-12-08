@@ -67,8 +67,9 @@ back-off up to 5 minutes. After 20 tries the payment shows `attention: true` and
 `payment.attention` webhook is sent. For a payment that is still `processing`,
 `POST /v1/payments/{paymentId}/retry-void {"mode":"VOID"|"REFUND"}` (`Idempotency-Key` required, not
 replayed: `409 NOT_ESCALATED`) starts again; `REFUND` returns the money by a full card refund, with no
-ledger posting. A left-over authorization of a `failed` payment that was escalated has no API: it is
-released by hand at the card gateway.
+ledger posting. A left-over authorization of a `failed` payment has no API: after it is escalated the
+sweep goes on trying about once an hour, and clears `attention` when it is released (a release made by
+hand at the card gateway is noticed if made under a `{paymentId}:void:{n}` key).
 
 ### Refunds
 

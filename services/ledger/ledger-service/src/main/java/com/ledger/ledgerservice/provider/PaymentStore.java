@@ -194,7 +194,7 @@ public class PaymentStore {
                     SELECT payment_id FROM provider_payment
                      -- the predicate of provider_payment_due_idx
                      WHERE (status IN ('PROCESSING', 'CAPTURED', 'VOID_PENDING')
-                            OR (status = 'FAILED' AND auth_void_status = 'PENDING'))
+                            OR (status = 'FAILED' AND auth_void_status IN ('PENDING', 'ESCALATED')))
                        AND next_attempt_at <= now()
                      ORDER BY next_attempt_at LIMIT ? FOR UPDATE SKIP LOCKED)
                 UPDATE provider_payment p SET next_attempt_at = now() + interval '30 seconds'
