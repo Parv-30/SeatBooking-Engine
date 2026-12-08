@@ -290,6 +290,35 @@ class CardPaymentIT extends ProviderITBase {
         assertFailed(id(pay()), "INVALID_TOKEN", null);
     }
 
+    /** A refusal speaks for its own attempt only: a later one may have succeeded. */
+    @ParameterizedTest
+    @CsvSource({"advance", "resolve"})
+    void aRefusalOfAnEarlierAttemptDoesNotFailThePayment(String path) {
+        gatewayWorks();
+        GATEWAY.scenario("capture", Scenario.DECLINE);
+        UUID id = newPayment(REFERENCE);
+        driver.advance(id);
+        GATEWAY.beforeAnswer(key -> raiseCaptureAttempt(id));
+        if (path.equals("resolve")) {
+            // The decline is on record at the gateway before resolve asks about it.
+            GATEWAY.beforeAnswer(key -> {
+                throw new IllegalStateException("connection lost");
+            });
+            driver.advance(id);
+            GATEWAY.beforeApply(key -> raiseCaptureAttempt(id));
+            driver.resolve(id);
+        } else {
+            driver.advance(id);
+        }
+
+        assertThat(status(id)).isEqualTo("PROCESSING");
+        assertThat(webhooksFor(id)).isZero();
+    }
+
+    private void raiseCaptureAttempt(UUID id) {
+        jdbc.update("UPDATE provider_payment SET capture_attempt = 2 WHERE payment_id = ?", id);
+    }
+
     @Test
     void aCaptureFoundAfterThePaymentFailedIsGivenBack() {
         gatewayWorks();
