@@ -15,6 +15,11 @@ spring:
     url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:ledger_db}
     username: ${DB_USER:ledger}
     password: ${DB_PASSWORD}
+    hikari:
+      data-source-properties:
+        # The detail of a Postgres error quotes the failing row, card token included, and errors
+        # are logged.
+        logServerErrorDetail: false
   flyway:
     enabled: true
   jpa:

@@ -7,6 +7,8 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.transaction.IllegalTransactionStateException;
 
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.net.http.HttpResponse;
 import java.util.List;
 import java.util.Map;
@@ -422,6 +424,18 @@ class CardPaymentIT extends ProviderITBase {
 
     private void deadlinePassed(UUID id) {
         jdbc.update("UPDATE provider_payment SET capture_by = now() - interval '1 second' WHERE payment_id = ?", id);
+    }
+
+    /** Postgres quotes the whole failing row in the detail of an error, and errors are logged. */
+    @Test
+    void aDatabaseErrorDoesNotQuoteTheCardToken() {
+        UUID id = newPayment(REFERENCE);
+
+        assertThatThrownBy(() -> setStatus(id, "BOGUS")).satisfies(error -> {
+            StringWriter logged = new StringWriter();
+            error.printStackTrace(new PrintWriter(logged));
+            assertThat(logged.toString()).contains("provider_payment_status_check").doesNotContain(TOKEN);
+        });
     }
 
     @Test
