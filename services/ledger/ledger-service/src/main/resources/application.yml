@@ -77,6 +77,12 @@ ledger:
       # false turns off only the delivery timer (redeliver still sends).
       enabled: ${LEDGER_WEBHOOK_DISPATCH_ENABLED:true}
       interval-ms: ${LEDGER_WEBHOOK_DISPATCH_INTERVAL_MS:1000}
+  gateway:
+    # The card gateway's internal API, used when the merchant API is on. The key has no fallback.
+    url: ${LEDGER_GATEWAY_URL:http://localhost:8084}
+    service-key: ${LEDGER_GATEWAY_SERVICE_KEY}
+    connect-timeout-ms: ${LEDGER_GATEWAY_CONNECT_TIMEOUT_MS:500}
+    read-timeout-ms: ${LEDGER_GATEWAY_READ_TIMEOUT_MS:3000}
   outbox:
     # false: postings write no outbox row and reconciliation skips the outbox checks.
     enabled: ${LEDGER_OUTBOX_ENABLED:true}
