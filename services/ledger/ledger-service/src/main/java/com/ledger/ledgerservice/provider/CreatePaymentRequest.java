@@ -65,20 +65,28 @@ public record CreatePaymentRequest(String reference, long amountMinor, String cu
     static CreatePaymentRequest parse(String body) {
         JsonNode root = json(body);
         String reference = text(root, "reference");
-        JsonNode amount = root.path("amountMinor");
+        long amountMinor = amount(root);
         JsonNode method = root.path("method");
-        // A whole number as written: 1.5, 1.0, 1e3 and "1" are refused, never rounded.
-        if (!isReference(reference) || !amount.isIntegralNumber() || !amount.canConvertToLong()
-                || amount.longValue() <= 0 || amount.longValue() > MAX_AMOUNT_MINOR || !"INR".equals(text(root, "currency"))
+        if (!isReference(reference) || !"INR".equals(text(root, "currency"))
                 || !"CARD".equals(text(method, "type"))) {
             throw invalid();
         }
-        return new CreatePaymentRequest(reference, amount.longValue(), "INR",
+        return new CreatePaymentRequest(reference, amountMinor, "INR",
                 new Method("CARD", text(method, "cardToken")), time(text(root, "captureBy")),
                 textMap(root.path("metadata")));
     }
 
-    private static String text(JsonNode node, String field) {
+    /** {@code amountMinor}, a whole number as written: 1.5, 1.0, 1e3 and "1" are refused, never rounded. */
+    static long amount(JsonNode root) {
+        JsonNode amount = root.path("amountMinor");
+        if (!amount.isIntegralNumber() || !amount.canConvertToLong()
+                || amount.longValue() <= 0 || amount.longValue() > MAX_AMOUNT_MINOR) {
+            throw invalid();
+        }
+        return amount.longValue();
+    }
+
+    static String text(JsonNode node, String field) {
         JsonNode value = node.path(field);
         return value.isString() ? value.stringValue() : null;
     }
@@ -95,7 +103,7 @@ public record CreatePaymentRequest(String reference, long amountMinor, String cu
         }
     }
 
-    private static Map<String, String> textMap(JsonNode node) {
+    static Map<String, String> textMap(JsonNode node) {
         if (node.isMissingNode() || node.isNull()) {
             return Map.of();
         }

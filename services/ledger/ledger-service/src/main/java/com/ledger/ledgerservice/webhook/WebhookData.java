@@ -28,10 +28,18 @@ public record WebhookData(UUID objectId, UUID paymentId, String reference, Strin
      * the record, so after a change of either pass the payment as read again.
      */
     public static WebhookData of(ProviderPayment payment, String status, UUID ledgerTransactionId) {
-        return new WebhookData(payment.paymentId(), payment.paymentId(), payment.reference(), status,
-                payment.attention(),
-                payment.amountMinor(), payment.currency(), "CARD", ledgerTransactionId, payment.failureCode(),
-                JSON.readValue(payment.metadataJson(), new TypeReference<Map<String, String>>() {
+        return of(payment.paymentId(), payment.paymentId(), payment.reference(), status, payment.attention(),
+                payment.amountMinor(), payment.currency(), ledgerTransactionId, payment.failureCode(),
+                payment.metadataJson());
+    }
+
+    /** The data of a webhook about a card object: a payment, or a refund of {@code paymentId}. */
+    public static WebhookData of(UUID objectId, UUID paymentId, String reference, String status, boolean attention,
+                                 long amountMinor, String currency, UUID ledgerTransactionId, String failureCode,
+                                 String metadataJson) {
+        return new WebhookData(objectId, paymentId, reference, status, attention, amountMinor, currency, "CARD",
+                ledgerTransactionId, failureCode,
+                JSON.readValue(metadataJson, new TypeReference<Map<String, String>>() {
                 }));
     }
 }

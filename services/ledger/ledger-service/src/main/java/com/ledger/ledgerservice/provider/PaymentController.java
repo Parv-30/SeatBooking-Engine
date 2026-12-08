@@ -106,15 +106,15 @@ public class PaymentController {
         return ResponseEntity.accepted().body(view(payments.find(merchant.merchantId(), id)));
     }
 
-    private static UUID id(String paymentId) {
+    static UUID id(String objectId) {
         try {
-            return UUID.fromString(paymentId);
+            return UUID.fromString(objectId);
         } catch (IllegalArgumentException e) {
             throw notFound();
         }
     }
 
-    private static void requireKey(String idempotencyKey) {
+    static void requireKey(String idempotencyKey) {
         if (idempotencyKey == null || idempotencyKey.isBlank()) {
             throw new ProviderError(400, "IDEMPOTENCY_KEY_REQUIRED");
         }
@@ -127,7 +127,7 @@ public class PaymentController {
         return PaymentView.of(payment.orElseThrow(PaymentController::notFound));
     }
 
-    private static ProviderError notFound() {
+    static ProviderError notFound() {
         return new ProviderError(404, "NOT_FOUND");
     }
 }
