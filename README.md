@@ -33,6 +33,16 @@ checks and tests.
 Host ports can be overridden in `.env` (`POSTGRES_HOST_PORT`, `KEYCLOAK_HOST_PORT`, `SEAT_HOST_PORT`, `WAITING_ROOM_HOST_PORT`,
 `BOOKING_HOST_PORT`, `PAYMENT_HOST_PORT`, `NOTIFICATION_HOST_PORT`).
 
+Payment provider (`make up-ledger`): the only provider port on the host is the card simulator's public connector,
+`http://127.0.0.1:8095` (`SIM_PUBLIC_HOST_PORT`), which tokenizes cards with the publishable key and serves nothing else.
+`ledger-service` has no host port; Payment reaches it on the `provider-edge` network. `make env` generates the Ledger's random
+dev secrets in `.env`; an `.env` from before the ledger profile needs one `make env` before any `make down|ps|logs`.
+
+A second stack beside the default one (for example to test a branch): `tools/lib.sh` honours `SEATFLOW_ENV_FILE`,
+`SEATFLOW_PROJECT` and `SEATFLOW_COMPOSE_OVERRIDE` (an extra Compose file), so `tools/checks/*.sh` can run against it. The Compose
+file hard-codes the `seatflow/<service>:dev` image tags and the Redis (6379) and Kafka (9092) host ports, so the override must
+change those too (`image:` per service, `ports: !override` for redis and kafka); the other host ports have `*_HOST_PORT` variables.
+
 Container healthchecks use the binary itself (`/seat -healthcheck`, `/waiting-room -healthcheck`): the distroless images
 have no shell or curl. The Java images (booking, payment, notification) use `wget` on `/actuator/health/readiness`.
 
@@ -47,7 +57,7 @@ Redis 14 MiB, Seat 12 MiB, Waiting Room 7 MiB; about 1.8 GiB combined. The conta
 
 ## Layout
 
-See `CLAUDE.md` section 6. The `obs` and `ledger` Compose profiles arrive in sub-projects 4 and 3.
+See `CLAUDE.md` section 6. The `obs` Compose profile arrives in sub-project 4; the `ledger` profile is described above.
 
 ## Event contract
 
