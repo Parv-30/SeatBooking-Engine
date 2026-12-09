@@ -153,6 +153,33 @@ class PaymentApplicationIT {
             assertThatThrownBy(() -> jdbc.execute(String.format(refund, "refund:b")))
                     .hasStackTraceContaining("duplicate key");
 
+            // M4: the reference is unique on its own (a second booking, same reference)
+            String otherBooking = "'" + java.util.UUID.randomUUID() + "'";
+            jdbc.execute(String.format(pay, "refunded_paise", otherBooking, "1000", "0"));
+            assertThatThrownBy(() -> jdbc.execute("INSERT INTO refund (refund_id, payment_id, booking_id, reference, "
+                    + "amount_paise, trigger, status) SELECT gen_random_uuid(), payment_id, booking_id, 'refund:a', 10, "
+                    + "'CANCEL', 'REQUESTED' FROM payment WHERE booking_id = " + otherBooking))
+                    .hasStackTraceContaining("refund_reference_key");
+
+            // status values, refund amounts and slab are constrained
+            assertThatThrownBy(() -> jdbc.execute("UPDATE payment SET status = 'SETTLD'"))
+                    .hasStackTraceContaining("check constraint");
+            assertThatThrownBy(() -> jdbc.execute("UPDATE refund SET status = 'DONE'"))
+                    .hasStackTraceContaining("check constraint");
+            for (String bad : List.of("reserved_paise = 11", "reserved_paise = -1", "fee_paise = -1",
+                    "slab_percent = 101", "slab_percent = -1", "requested_paise = -1")) {
+                assertThatThrownBy(() -> jdbc.execute("UPDATE refund SET " + bad)).as(bad)
+                        .hasStackTraceContaining("check constraint");
+            }
+            jdbc.execute("UPDATE refund SET reserved_paise = 10, fee_paise = 0, slab_percent = 90");
+            assertThatThrownBy(() -> jdbc.execute("UPDATE payment SET posted_paise = 0"))
+                    .hasStackTraceContaining("check constraint");
+
+            // the sweeper indexes exist
+            assertThat(jdbc.queryForList("SELECT indexname FROM pg_indexes WHERE schemaname = 'payment'", String.class))
+                    .contains("payment_due", "payment_lease", "payment_verify_due", "refund_due", "refund_lease",
+                            "refund_payment", "webhook_quarantine_open", "one_active_policy");
+
             // the bigserial of the quarantine table is usable by the app role
             jdbc.execute("INSERT INTO webhook_quarantine (reason, raw_body) VALUES ('r', '{}')");
         }

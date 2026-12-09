@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import dev.seatflow.payment.domain.Decision.Action;
+import dev.seatflow.payment.domain.Decision.Effect;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -20,10 +21,12 @@ class RefundTransitionTableTest {
     private static final List<RefundStatus> COLUMNS = List.of(RefundStatus.REQUESTED, RefundStatus.PENDING,
             RefundStatus.UNKNOWN, RefundStatus.SETTLED, RefundStatus.FAILED_ESCALATED);
 
+    private static final RefundContext ACTIVE = new RefundContext(true);
+
     private record Row(RefundTrigger trigger, String... cells) { }
 
     private static final List<Row> RFC = List.of(
-            new Row(RefundTrigger.WORKER_TICK, "R2", "flag:query", "flag:query", "-", "flag:query"),
+            new Row(RefundTrigger.WORKER_TICK, "R2", "flag:QUERY", "flag:QUERY", "-", "flag:QUERY"),
             new Row(RefundTrigger.ANSWER_ACCEPTED, "!", "-", "R3", "-", "-"),
             new Row(RefundTrigger.ANSWER_TRANSIENT, "-", "R4", "-", "-", "-"),
             new Row(RefundTrigger.POSTED_MATCHED, "!", "R5", "R5", "-", "R5"),
@@ -52,13 +55,13 @@ class RefundTransitionTableTest {
 
     static Decision parse(String cell) {
         return switch (cell) {
-            case "-" -> new Decision(Action.STALE, "");
-            case "!" -> new Decision(Action.IMPOSSIBLE, "");
-            case "409" -> new Decision(Action.REJECT, "409");
-            case "quarantine" -> new Decision(Action.QUARANTINE, "alert");
+            case "-" -> new Decision(Action.STALE, "", Effect.NONE);
+            case "!" -> new Decision(Action.IMPOSSIBLE, "", Effect.NONE);
+            case "409" -> new Decision(Action.REJECT, "", Effect.NONE);
+            case "quarantine" -> new Decision(Action.QUARANTINE, "", Effect.ALERT);
             default -> cell.startsWith("flag:")
-                    ? new Decision(Action.FLAG, cell.substring("flag:".length()))
-                    : new Decision(Action.MOVE, cell);
+                    ? new Decision(Action.FLAG, "", Effect.valueOf(cell.substring("flag:".length())))
+                    : new Decision(Action.MOVE, cell, Effect.NONE);
         };
     }
 
@@ -74,11 +77,13 @@ class RefundTransitionTableTest {
     @ParameterizedTest
     @MethodSource("cells")
     void everyCellMatchesTheRfc(Cell cell) {
-        assertThat(RefundMachine.decide(cell.state(), cell.trigger())).isEqualTo(parse(cell.expected()));
+        assertThat(RefundMachine.decide(cell.state(), cell.trigger(), ACTIVE)).isEqualTo(parse(cell.expected()));
     }
 
     @Test
     void transitionTargetsMatchTheRfcIds() {
+        assertThat(RefundMachine.target("R1")).isEqualTo(RefundStatus.REQUESTED);
+        assertThat(RefundMachine.target("R8")).isEqualTo(RefundStatus.FAILED_ESCALATED);
         assertThat(RefundMachine.target("R2")).isEqualTo(RefundStatus.PENDING);
         assertThat(RefundMachine.target("R3")).isEqualTo(RefundStatus.PENDING);
         assertThat(RefundMachine.target("R4")).isEqualTo(RefundStatus.UNKNOWN);
@@ -91,7 +96,35 @@ class RefundTransitionTableTest {
     @Test
     void settledIsTerminal() {
         for (RefundTrigger t : RefundTrigger.values()) {
-            assertThat(RefundMachine.decide(RefundStatus.SETTLED, t).action()).isNotEqualTo(Action.MOVE);
+            assertThat(RefundMachine.decide(RefundStatus.SETTLED, t, ACTIVE).action()).isNotEqualTo(Action.MOVE);
+        }
+    }
+
+    @Test
+    void pendingTickWaitsForTheGrace() {
+        assertThat(RefundMachine.decide(RefundStatus.PENDING, RefundTrigger.WORKER_TICK, RefundContext.NORMAL))
+                .isEqualTo(parse("-"));
+        assertThat(RefundMachine.decide(RefundStatus.PENDING, RefundTrigger.WORKER_TICK, ACTIVE))
+                .isEqualTo(parse("flag:QUERY"));
+    }
+
+    @Test
+    void settledIsReachableOnlyThroughAMatchedPostingAndFailureOnlyEscalates() {
+        for (RefundContext ctx : List.of(RefundContext.NORMAL, ACTIVE)) {
+            for (RefundStatus state : RefundStatus.values()) {
+                for (RefundTrigger trigger : RefundTrigger.values()) {
+                    Decision d = RefundMachine.decide(state, trigger, ctx);
+                    if (d.action() != Action.MOVE) {
+                        continue;
+                    }
+                    if (RefundMachine.target(d.id()) == RefundStatus.SETTLED) {
+                        assertThat(trigger).isEqualTo(RefundTrigger.POSTED_MATCHED);
+                    }
+                    if (trigger == RefundTrigger.FAILED_OR_PERMANENT) {
+                        assertThat(RefundMachine.target(d.id())).isEqualTo(RefundStatus.FAILED_ESCALATED);
+                    }
+                }
+            }
         }
     }
 }
