@@ -129,18 +129,45 @@ class ReserveDefinitiveIT {
     }
 
     @Test
-    void anotherSeatSetFailsTheBookingAndReleasesTheSeatsItKnows() throws Exception {
+    void anotherSeatSetFailsTheBookingAndReleasesEverySeatSeatReserved() throws Exception {
         UUID id = bookingWithToken("hold-set", "A1");
         h.seat.seatsForHold("hold-set", "A1", "A2"); // Seat answers with a seat the booking never asked for
 
         h.runner().runNow(id, BUDGET);
 
         assertThat(h.status(id)).isEqualTo("FAILED_SEATS_UNAVAILABLE");
-        assertThat(h.booking(id)).containsEntry("status_reason", "SEAT_SET_MISMATCH");
+        assertThat(h.booking(id)).containsEntry("status_reason", "SEAT_SET_MISMATCH").containsEntry("card_token", null);
         var release = h.seat.releaseCalls().stream().filter(c -> c.path().endsWith(id.toString())).toList();
-        assertThat(release).hasSize(1);
-        assertThat(release.get(0).body().path("ownershipVersions").size()).as("only the booking's own seat").isEqualTo(1);
-        assertThat(h.seat.rows(id)).as("the unknown seat is left to expire by itself").containsOnlyKeys("A2");
+        assertThat(release).as("one release, naming every seat Seat reserved (it refuses a partial one)").hasSize(1);
+        assertThat(release.get(0).body().path("ownershipVersions").size()).isEqualTo(2);
+        assertThat(release.get(0).body().path("reason").asText()).isEqualTo("RESERVE_FAILED");
+        assertThat(h.seat.rows(id)).as("nothing is left held").isEmpty();
+        assertThat(h.saga(id)).containsEntry("status", "DONE").containsEntry("step", "RESERVE_SEATS");
+    }
+
+    @Test
+    void theStubRefusesAPartialReleaseLikeTheRealSeat() throws Exception {
+        UUID id = UUID.randomUUID();
+        h.seat.putRows(id, Map.of("A1", 7L, "A2", 8L));
+        var client = h.app.getBean(dev.seatflow.booking.seat.SeatClient.class);
+        assertThat(client.release(id, Map.of("A1", 7L), "RESERVE_FAILED"))
+                .isEqualTo(dev.seatflow.booking.seat.ReleaseResult.BUG); // 400 VALIDATION_ERROR
+        assertThat(h.seat.rows(id)).hasSize(2);
+        assertThat(client.release(id, Map.of("A1", 7L, "A2", 8L), "RESERVE_FAILED"))
+                .isEqualTo(dev.seatflow.booking.seat.ReleaseResult.RELEASED);
+    }
+
+    @Test
+    void lessThanTheSeatMarginBeforeTheDeadlineIsTheDeadlineNotAContractBug() throws Exception {
+        UUID id = bookingWithToken("hold-edge", "A1");
+        int calls = h.seat.reserveCalls().size();
+        h.jdbc.update("UPDATE booking SET reserve_deadline = now() + interval '900 milliseconds' WHERE booking_id = ?", id);
+
+        h.runner().runNow(id, BUDGET);
+
+        assertThat(h.status(id)).isEqualTo("FAILED_SEATS_UNAVAILABLE");
+        assertThat(h.booking(id)).containsEntry("status_reason", "RESERVE_DEADLINE");
+        assertThat(h.seat.reserveCalls()).as("Seat would answer 400: no call").hasSize(calls);
     }
 
     @Test
@@ -175,8 +202,9 @@ class ReserveDefinitiveIT {
                 && System.currentTimeMillis() < end) {
             Thread.sleep(20);
         }
-        // the other worker finished B3 with the same versions Seat answers on a replay
+        // the other worker finished B3 with the same versions Seat answers on a replay (the stub committed before sleeping)
         Map<String, Long> rows = h.seat.rows(id);
+        assertThat(rows).as("Seat has committed the rows").hasSize(2);
         rows.forEach((seat, v) -> h.jdbc.update(
                 "UPDATE booking_seat SET ownership_version = ? WHERE booking_id = ? AND seat_id = ?", v, id, seat));
         h.jdbc.update("UPDATE booking SET status = 'AWAITING_PAYMENT', version = version + 1, "
@@ -184,6 +212,7 @@ class ReserveDefinitiveIT {
         worker.join(8000);
 
         assertThat(h.status(id)).isEqualTo("AWAITING_PAYMENT");
+        assertThat(h.versions(id)).as("the stored versions are Seat's").isEqualTo(rows);
         assertThat(h.seat.releaseCalls().stream().filter(c -> c.path().endsWith(id.toString()))).isEmpty();
         assertThat(h.seat.rows(id)).isNotEmpty();
     }

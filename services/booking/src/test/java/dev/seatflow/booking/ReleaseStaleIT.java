@@ -113,4 +113,42 @@ class ReleaseStaleIT {
         assertThat(h.saga(id)).containsEntry("status", "STUCK");
         assertThat(h.events(id)).doesNotContain("BookingCancelled");
     }
+
+    @Test
+    void aStuckStepIsVisibleAsAStandingGaugeAndAlertAndAnOperatorCanRequeueIt() throws Exception {
+        UUID id = awaitingPaymentWithRelease("hold-stale-4");
+        Map<String, Long> rows = h.seat.rows(id);
+        h.jdbc.update("UPDATE booking_seat SET ownership_version = ownership_version + 1000 WHERE booking_id = ?", id);
+        h.runner().runNow(id, BUDGET);
+        assertThat(h.saga(id)).containsEntry("status", "STUCK");
+
+        MeterRegistry meters = h.app.getBean(MeterRegistry.class);
+        double standing = meters.counter("booking_alerts_total", "type", "saga_stuck_standing").count();
+        h.sweep().tick();
+        assertThat(meters.get("saga_stuck_current").tag("step", "RELEASE_SEATS").gauge().value()).isGreaterThanOrEqualTo(1.0);
+        assertThat(meters.counter("booking_alerts_total", "type", "saga_stuck_standing").count())
+                .as("alerted while stuck").isEqualTo(standing + 1);
+        h.sweep().tick();
+        assertThat(meters.counter("booking_alerts_total", "type", "saga_stuck_standing").count())
+                .as("then every interval (5 min), not every tick").isEqualTo(standing + 1);
+
+        var sagas = h.app.getBean(SagaStore.class);
+        var tx = new TransactionTemplate(h.app.getBean(PlatformTransactionManager.class));
+        assertThat(Boolean.TRUE.equals(tx.execute(s -> sagas.requeue(id, Step.START_PAYMENT)))).as("another step kind").isFalse();
+        // the operator fixes the versions, then requeues
+        rows.forEach((seat, v) -> h.jdbc.update(
+                "UPDATE booking_seat SET ownership_version = ? WHERE booking_id = ? AND seat_id = ?", v, id, seat));
+        assertThat(Boolean.TRUE.equals(tx.execute(s -> sagas.requeue(id, Step.RELEASE_SEATS)))).isTrue();
+        assertThat(h.saga(id)).containsEntry("status", "ACTIVE").containsEntry("retry_count", 0);
+        assertThat(Boolean.TRUE.equals(tx.execute(s -> sagas.requeue(id, Step.RELEASE_SEATS)))).as("no longer stuck").isFalse();
+
+        h.runner().runNow(id, BUDGET);
+        assertThat(h.saga(id)).containsEntry("status", "DONE");
+        assertThat(h.seat.rows(id)).isEmpty();
+        h.sweep().tick();
+        long stuckRows = h.jdbc.queryForObject(
+                "SELECT count(*) FROM saga_state WHERE status = 'STUCK' AND step = 'RELEASE_SEATS'", Long.class);
+        assertThat(meters.get("saga_stuck_current").tag("step", "RELEASE_SEATS").gauge().value())
+                .as("the gauge follows the table").isEqualTo((double) stuckRows);
+    }
 }

@@ -8,7 +8,9 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Collection;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -107,17 +109,51 @@ public class SagaStore {
                 steps.stream().map(Step::name).toArray(String[]::new)).stream().findFirst();
     }
 
+    /** A step newly marked overdue. */
+    public record Overdue(UUID bookingId, Step step) {
+    }
+
     /**
      * RFC 0002 6.7: an ACTIVE step more than {@code grace} past its deadline becomes STUCK (alerted by the caller).
      * Only the status changes: the booking is untouched, the retry time stays, so a transient step keeps retrying.
-     *
-     * @return the step kind of each row newly marked
      */
-    public List<Step> markOverdueStuck(Duration grace) {
+    public List<Overdue> markOverdueStuck(Duration grace) {
         return jdbc.query("UPDATE saga_state SET status = 'STUCK', last_error_code = coalesce(last_error_code, 'DEADLINE_PASSED'), "
                 + "version = version + 1 WHERE status = 'ACTIVE' AND deadline_at IS NOT NULL "
-                + "AND deadline_at + ? * interval '1 millisecond' < clock_timestamp() RETURNING step",
-                (rs, n) -> Step.valueOf(rs.getString("step")), grace.toMillis());
+                + "AND deadline_at + ? * interval '1 millisecond' < clock_timestamp() RETURNING booking_id, step",
+                (rs, n) -> new Overdue(rs.getObject("booking_id", UUID.class), Step.valueOf(rs.getString("step"))),
+                grace.toMillis());
+    }
+
+    /** How many steps are STUCK now, by step kind (the standing signal behind the {@code saga_stuck_current} gauge). */
+    public Map<Step, Long> countStuck() {
+        Map<Step, Long> counts = new EnumMap<>(Step.class);
+        jdbc.query("SELECT step, count(*) AS n FROM saga_state WHERE status = 'STUCK' GROUP BY step",
+                (org.springframework.jdbc.core.RowCallbackHandler) rs ->
+                        counts.put(Step.valueOf(rs.getString("step")), rs.getLong("n")));
+        return counts;
+    }
+
+    /** Up to {@code limit} STUCK steps (oldest first) for an alert line: booking, step and the last error. */
+    public List<String> stuckSample(int limit) {
+        return jdbc.queryForList("SELECT booking_id || ':' || step || ':' || coalesce(last_error_code, '') "
+                + "FROM saga_state WHERE status = 'STUCK' ORDER BY booking_id LIMIT ?", String.class, limit);
+    }
+
+    /**
+     * The operator's "retry this step" (no HTTP endpoint yet): a STUCK step of {@code step} becomes ACTIVE and due now,
+     * with the retry count reset and no lease. Conditional on STUCK and on the step kind, so it cannot touch a live
+     * or finished step. The caller must have fixed whatever stuck it (for a release: the booking's ownership versions).
+     * Danger: a STUCK release of CONFIRMED seats (a cancellation whose release was refused) keeps the seats sold for
+     * ever, because Seat expires only PENDING_PAYMENT rows; requeueing without fixing the cause just gets stuck again.
+     *
+     * @return false if the step is not STUCK (or is another step now)
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean requeue(UUID bookingId, Step step) {
+        return jdbc.update("UPDATE saga_state SET status = 'ACTIVE', retry_count = 0, next_retry_at = clock_timestamp(), "
+                + "lease_owner = NULL, lease_expires_at = NULL, version = version + 1 "
+                + "WHERE booking_id = ? AND step = ? AND status = 'STUCK'", bookingId, step.name()) == 1;
     }
 
     /** The reason the current step was scheduled with (a release's reason), or null. */

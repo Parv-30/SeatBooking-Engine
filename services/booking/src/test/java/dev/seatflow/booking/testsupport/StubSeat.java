@@ -59,6 +59,7 @@ public final class StubSeat implements AutoCloseable {
     private volatile int unauthorized;
     private volatile int dropReplies;
     private volatile long delayMillis;
+    private volatile long latencyMillis;
     private HttpServer server;
 
     public StubSeat(String expectedToken) throws IOException {
@@ -109,6 +110,11 @@ public final class StubSeat implements AutoCloseable {
     /** The next reserve answers after this long (a timeout when longer than the client's read timeout). */
     public void delayNextReserve(Duration d) {
         delayMillis = d.toMillis();
+    }
+
+    /** Every reserve takes this long (after it committed), so overlapping workers would show. */
+    public void reserveLatency(Duration d) {
+        latencyMillis = d.toMillis();
     }
 
     public void unauthorizedNext(int n) {
@@ -224,24 +230,28 @@ public final class StubSeat implements AutoCloseable {
 
     private void reserve(HttpExchange exchange, JsonNode body) throws IOException {
         UUID bookingId = UUID.fromString(body.path("bookingId").asText());
-        long delay = delayMillis;
+        String scripted = scripted(reserveScript);
+        Map<String, Long> committed = null;
+        if (scripted == null || scripted.equals("reserve-ok")) {
+            committed = reserved.computeIfAbsent(bookingId, id -> {
+                Map<String, Long> made = new ConcurrentHashMap<>();
+                holdSeats.getOrDefault(body.path("holdId").asText(), List.of("A1", "A2"))
+                        .forEach(seat -> made.put(seat, versions.incrementAndGet()));
+                return made;
+            });
+        }
+        long delay = delayMillis + latencyMillis;
+        delayMillis = 0;
         if (delay > 0) {
-            delayMillis = 0;
             try {
                 Thread.sleep(delay);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
         }
-        String scripted = scripted(reserveScript);
         ObjectNode echo = JSON.createObjectNode();
         if (scripted == null || scripted.equals("reserve-ok")) {
-            Map<String, Long> rows = reserved.computeIfAbsent(bookingId, id -> {
-                Map<String, Long> made = new ConcurrentHashMap<>();
-                holdSeats.getOrDefault(body.path("holdId").asText(), List.of("A1", "A2"))
-                        .forEach(seat -> made.put(seat, versions.incrementAndGet()));
-                return made;
-            });
+            Map<String, Long> rows = committed;
             if (dropReplies > 0) {
                 dropReplies--;
                 exchange.close(); // committed, no reply
@@ -276,6 +286,11 @@ public final class StubSeat implements AutoCloseable {
             return;
         }
         Map<String, Long> rows = reserved.getOrDefault(bookingId, new ConcurrentHashMap<>());
+        if (!asked.keySet().containsAll(rows.keySet())) {
+            // as the real Seat (release.go): a release must name every seat the booking holds
+            reply(exchange, 400, "{\"code\":\"VALIDATION_ERROR\",\"message\":\"ownershipVersions must name every seat of the booking\"}");
+            return;
+        }
         List<String> stale = new ArrayList<>();
         Map<String, Long> released = new TreeMap<>();
         Map<String, Long> already = new TreeMap<>();
