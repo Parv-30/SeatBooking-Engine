@@ -34,7 +34,7 @@ public class RefundStore {
 
     private static final String WORK_COLUMNS = "r.refund_id, r.payment_id, r.booking_id, r.reference, r.status, "
             + "r.amount_paise, r.reserved_paise, r.provider_refund_id, r.version, r.retry_count, r.answered_attempts, "
-            + "p.provider_payment_id, p.correlation_id, p.trace_id";
+            + "r.retry_provider_key, r.not_visible_count, p.provider_payment_id, p.correlation_id, p.trace_id";
     private static final String WORK_FROM = " FROM refund r JOIN payment p ON p.payment_id = r.payment_id ";
     /** Due work: every unsettled refund whose retry time came (a PENDING one carries its 5 s grace in it). */
     private static final String DUE = "status IN ('REQUESTED','PENDING','UNKNOWN','FAILED_ESCALATED') "
@@ -44,7 +44,8 @@ public class RefundStore {
             RefundStatus.valueOf(rs.getString("status")), rs.getLong("amount_paise"), rs.getLong("reserved_paise"),
             rs.getObject("provider_refund_id", UUID.class), rs.getLong("version"), rs.getInt("retry_count"),
             rs.getInt("answered_attempts"), rs.getObject("provider_payment_id", UUID.class),
-            rs.getString("correlation_id"), rs.getString("trace_id"));
+            rs.getString("correlation_id"), rs.getString("trace_id"), rs.getString("retry_provider_key"),
+            rs.getInt("not_visible_count"));
 
     private final JdbcTemplate jdbc;
     private final LeaseClaims leases;
@@ -156,6 +157,33 @@ public class RefundStore {
                 + "WHERE refund_id = ? RETURNING answered_attempts", Integer.class, refundId);
     }
 
+    /**
+     * Counts a query that found no provider refund for a PENDING one (the create answered but the refund is not
+     * visible by reference); returns the new count. Reset by {@link #clearNotVisible} once the refund is seen.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public int countNotVisible(UUID refundId) {
+        return jdbc.queryForObject("UPDATE refund SET not_visible_count = not_visible_count + 1 "
+                + "WHERE refund_id = ? RETURNING not_visible_count", Integer.class, refundId);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void clearNotVisible(UUID refundId) {
+        jdbc.update("UPDATE refund SET not_visible_count = 0 WHERE refund_id = ? AND not_visible_count > 0", refundId);
+    }
+
+    /** The admin's provider key of an R7 retry, stored with the R7 commit so a lost dispatch is finished by the worker. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void rememberRetryKey(UUID refundId, String providerKey) {
+        jdbc.update("UPDATE refund SET retry_provider_key = ? WHERE refund_id = ?", providerKey, refundId);
+    }
+
+    /** The provider answered the admin's retry: the key has done its job. Only clears the key it was given. */
+    public void clearRetryKey(UUID refundId, String providerKey) {
+        jdbc.update("UPDATE refund SET retry_provider_key = NULL WHERE refund_id = ? AND retry_provider_key = ?",
+                refundId, providerKey);
+    }
+
     /** Remembers the provider's own refund id, the first time it is seen; it is what a retry is sent to. */
     @Transactional(propagation = Propagation.MANDATORY)
     public void recordProviderRefund(UUID refundId, UUID providerRefundId) {
@@ -210,7 +238,7 @@ public class RefundStore {
     public boolean toSettled(Decision decision, RefundWork w, UUID ledgerTxnId) {
         if (decision.action() != Decision.Action.MOVE || !"R5".equals(decision.id())) throw wrong(decision, "R5");
         return jdbc.update("UPDATE refund SET status = 'SETTLED', reserved_paise = 0, ledger_txn_id = ?, "
-                + "next_retry_at = NULL, lease_owner = NULL, lease_expires_at = NULL, version = version + 1 "
+                + "retry_provider_key = NULL, next_retry_at = NULL, lease_owner = NULL, lease_expires_at = NULL, version = version + 1 "
                 + "WHERE refund_id = ? AND status = ? AND version = ?", ledgerTxnId, w.refundId(), w.status().name(),
                 w.version()) == 1;
     }
@@ -219,7 +247,7 @@ public class RefundStore {
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean toEscalated(Decision decision, RefundWork w, String reason) {
         if (decision.action() != Decision.Action.MOVE || !"R6".equals(decision.id())) throw wrong(decision, "R6");
-        return jdbc.update("UPDATE refund SET status = 'FAILED_ESCALATED', escalation_reason = ?, "
+        return jdbc.update("UPDATE refund SET status = 'FAILED_ESCALATED', retry_provider_key = NULL, escalation_reason = ?, "
                 + "escalated_at = clock_timestamp(), next_retry_at = clock_timestamp() + make_interval(secs => ?), "
                 + "lease_owner = NULL, lease_expires_at = NULL, version = version + 1 "
                 + "WHERE refund_id = ? AND status = ? AND version = ?", reason, ESCALATED_POLL.toMillis() / 1000.0,
@@ -234,7 +262,7 @@ public class RefundStore {
     public boolean toRetried(Decision decision, RefundWork w) {
         if (decision.action() != Decision.Action.MOVE || !"R7".equals(decision.id())) throw wrong(decision, "R7");
         return jdbc.update("UPDATE refund SET status = 'PENDING', reserved_paise = amount_paise, answered_attempts = 0, "
-                + "retry_count = 0, escalation_reason = NULL, escalated_at = NULL, "
+                + "retry_count = 0, not_visible_count = 0, escalation_reason = NULL, escalated_at = NULL, "
                 + "next_retry_at = clock_timestamp() + make_interval(secs => ?), lease_owner = NULL, "
                 + "lease_expires_at = NULL, version = version + 1 WHERE refund_id = ? AND status = ? AND version = ?",
                 GRACE.toMillis() / 1000.0, w.refundId(), w.status().name(), w.version()) == 1;

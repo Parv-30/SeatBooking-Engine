@@ -14,7 +14,7 @@ var newContractTypes = []string{
 	"BookingCompensating", "CancellationDecided", "RefundRequested", "BookingCancelled", "BookingRefunded",
 	"PaymentInitiated", "PaymentCaptured", "PaymentOutcomeUnknown", "LedgerTransactionPosted", "PaymentSettled",
 	"PaymentMismatched", "PaymentFailed", "RefundCreated", "RefundUnknown", "RefundRetried", "RefundSettled",
-	"RefundFailedEscalated", "RefundRejected", "RefundPolicyPublished",
+	"RefundFailedEscalated", "RefundRejected", "RefundPolicyPublished", "PaymentVoidRetried",
 	"AdminActionDenied", "AdminActionFailed",
 }
 
@@ -133,6 +133,7 @@ func TestContractRequiredFields(t *testing.T) {
 		"RefundFailedEscalated": append([]string{"refundId", "reason"}, common...),
 		"RefundRejected":        append([]string{"reason"}, refund...),
 		"RefundPolicyPublished": {"policyId", "policyVersion"},
+		"PaymentVoidRetried":    {"paymentId", "bookingId", "mode"},
 		"AdminActionDenied":     {"action", "targetId", "resultCode"},
 		"AdminActionFailed":     {"action", "targetId", "resultCode"},
 	}
@@ -189,6 +190,8 @@ func TestContractValueRules(t *testing.T) {
 		{"RefundRequested", "trigger", "ADMIN", false},
 		{"RefundRejected", "reason", "REJECTED_CAP", true},
 		{"RefundRejected", "reason", "OTHER", false},
+		{"PaymentVoidRetried", "mode", "REFUND", true},
+		{"PaymentVoidRetried", "mode", "CANCEL", false},
 		{"CancellationDecided", "slabPercent", 101, false},
 		{"BookingExpired", "reason", "free text about someone", false},
 		{"AdminActionDenied", "targetId", "/admin/v1/refund-policies", true},

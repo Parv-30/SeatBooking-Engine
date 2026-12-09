@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://seatflow.dev/schemas/payloads/payment.payment-void-retried.v1.json",
+  "title": "PaymentVoidRetried payload v1 (payment.events; open to added fields, card data and PII forbidden by name)",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "paymentId",
+    "bookingId",
+    "mode"
+  ],
+  "properties": {
+    "paymentId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_.:-]+$"
+    },
+    "bookingId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_.:-]+$"
+    },
+    "mode": {
+      "enum": [
+        "VOID",
+        "REFUND"
+      ]
+    },
+    "reasonCode": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_.:-]+$"
+    },
+    "cardNumber": false,
+    "pan": false,
+    "cvv": false,
+    "cvc": false,
+    "cardToken": false,
+    "email": false,
+    "name": false,
+    "contactEmail": false,
+    "contactName": false,
+    "token": false
+  }
+}

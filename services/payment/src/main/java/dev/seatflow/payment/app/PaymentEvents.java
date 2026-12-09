@@ -147,6 +147,13 @@ final class PaymentEvents {
         });
     }
 
+    /** An admin asked the provider to reopen an escalated void; the admin is the actor. */
+    static EventDraft paymentVoidRetried(UUID paymentId, UUID bookingId, String mode, Actor admin, String reasonCode) {
+        var payload = JSON.createObjectNode().put("paymentId", paymentId.toString())
+                .put("bookingId", bookingId.toString()).put("mode", mode).put("reasonCode", reasonCode);
+        return new EventDraft("PaymentVoidRetried", paymentId.toString(), admin, null, payload.toString());
+    }
+
     /** A new refund policy version became the active one. */
     static EventDraft policyPublished(UUID policyId, int version, Actor admin) {
         var payload = JSON.createObjectNode().put("policyId", policyId.toString()).put("policyVersion", version);

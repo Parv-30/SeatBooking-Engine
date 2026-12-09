@@ -53,6 +53,7 @@ public final class PayloadValidator {
             entry("RefundFailedEscalated", "payment.refund-failed-escalated.v1.json"),
             entry("RefundRejected", "payment.refund-rejected.v1.json"),
             entry("RefundPolicyPublished", "payment.refund-policy-published.v1.json"),
+            entry("PaymentVoidRetried", "payment.payment-void-retried.v1.json"),
             entry("AdminActionDenied", "admin.admin-action-denied.v1.json"),
             entry("AdminActionFailed", "admin.admin-action-failed.v1.json"));
 

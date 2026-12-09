@@ -142,6 +142,21 @@ public class RefundWorker implements SmartLifecycle {
             return;                                            // lease lost: the new holder works on it
         }
         RefundAnswer answer = provider.refundByReference(w.reference());
+        if (w.retryProviderKey() != null && (w.status() == RefundStatus.PENDING || w.status() == RefundStatus.UNKNOWN)) {
+            // An admin retry (R7) was committed but its provider call is not known to have been answered: the provider
+            // still shows the old failed refund. Send the admin's retry, with its key, rather than re-escalate.
+            Optional<UUID> failed = RefundTransitions.failedProviderRefund(w, answer);
+            if (failed.isPresent()) {
+                RefundAnswer retried = provider.retryRefund(failed.get(), w.retryProviderKey());
+                Applied applied = transitions.apply(w.refundId(), retried, Via.CREATE);
+                if (!(retried instanceof RefundAnswer.Uncertain)) {
+                    refunds.clearRetryKey(w.refundId(), w.retryProviderKey());
+                }
+                LOG.atInfo().addKeyValue("refundId", w.refundId()).log("finished an admin retry whose dispatch was lost");
+                finish(w, applied);
+                return;
+            }
+        }
         if (answer instanceof NotFound && w.status() == RefundStatus.UNKNOWN) {
             // The provider has no such refund: the earlier send never landed. Resend, same key (R2).
             if (w.providerPaymentId() == null && !learnProviderPayment(w)) {
@@ -186,7 +201,12 @@ public class RefundWorker implements SmartLifecycle {
         if (send.isEmpty()) {
             return Optional.empty();
         }
-        return Optional.of(transitions.apply(refundId, call(send.get(), adminProviderKey), Via.CREATE));
+        RefundAnswer answer = call(send.get(), adminProviderKey);
+        Applied applied = transitions.apply(refundId, answer, Via.CREATE);
+        if (!(answer instanceof RefundAnswer.Uncertain)) {
+            refunds.clearRetryKey(refundId, adminProviderKey);   // answered: the worker has nothing left to finish
+        }
+        return Optional.of(applied);
     }
 
     /** After an answer: the row either carries its own schedule (R4, R5, R6) or is scheduled here. */
