@@ -77,16 +77,23 @@ class PaymentApplicationIT {
     void migrationsApplyAsOwnerAndASecondStartChangesNothing() throws SQLException {
         start().close();
         List<String> history = history();
-        assertThat(history).hasSize(2);
+        assertThat(history).hasSize(3);
         assertThat(history.get(0)).startsWith("1|messaging|true|");
         assertThat(history.get(1)).startsWith("2|protect schema history|true|");
+        assertThat(history.get(2)).startsWith("3|payment|true|");
         assertThat(asAdmin("SELECT tablename || ':' || tableowner FROM pg_tables WHERE schemaname = '"
                 + SERVICE + "' ORDER BY tablename"))
                 .containsExactly(
+                        "admin_request:" + SERVICE + "_owner",
                         "aggregate_seq:" + SERVICE + "_owner",
+                        "booking_flag:" + SERVICE + "_owner",
                         "flyway_schema_history:" + SERVICE + "_owner",
                         "outbox:" + SERVICE + "_owner",
-                        "processed_event:" + SERVICE + "_owner");
+                        "payment:" + SERVICE + "_owner",
+                        "processed_event:" + SERVICE + "_owner",
+                        "refund:" + SERVICE + "_owner",
+                        "refund_policy:" + SERVICE + "_owner",
+                        "webhook_quarantine:" + SERVICE + "_owner");
 
         start().close();
         assertThat(history()).isEqualTo(history);
@@ -103,6 +110,51 @@ class PaymentApplicationIT {
                     .hasStackTraceContaining("permission denied");
             assertThatThrownBy(() -> jdbc.execute("SELECT * FROM " + OTHER_SERVICE + ".outbox"))
                     .hasStackTraceContaining("permission denied");
+        }
+    }
+
+    @Test
+    void paymentSchemaEnforcesItsInvariantsForTheAppRole() {
+        try (ConfigurableApplicationContext app = start()) {
+            JdbcTemplate jdbc = app.getBean(JdbcTemplate.class);
+            String pay = "INSERT INTO payment (payment_id, booking_id, user_id, amount_paise, pay_by, status, "
+                    + "correlation_id, trace_id, %s) VALUES (gen_random_uuid(), %s, 'u', %s, now(), 'INITIATED', 'c', 't', %s)";
+            String booking = "'" + java.util.UUID.randomUUID() + "'";
+            jdbc.execute(String.format(pay, "refunded_paise", booking, "1000", "1000"));
+            // one payment per booking, positive amount, refunds never above the payment
+            assertThatThrownBy(() -> jdbc.execute(String.format(pay, "refunded_paise", booking, "1000", "0")))
+                    .hasStackTraceContaining("duplicate key");
+            String other = "'" + java.util.UUID.randomUUID() + "'";
+            assertThatThrownBy(() -> jdbc.execute(String.format(pay, "refunded_paise", other, "0", "0")))
+                    .hasStackTraceContaining("check constraint");
+            assertThatThrownBy(() -> jdbc.execute(String.format(pay, "refunded_paise", other, "1000", "1001")))
+                    .hasStackTraceContaining("check constraint");
+            assertThatThrownBy(() -> jdbc.execute(
+                    "UPDATE payment SET refund_reserved_paise = 1 WHERE booking_id = " + booking))
+                    .hasStackTraceContaining("check constraint");
+            assertThatThrownBy(() -> jdbc.execute(
+                    "UPDATE payment SET posted_paise = 900 WHERE booking_id = " + booking))
+                    .hasStackTraceContaining("check constraint");
+
+            // exactly one active policy, the seeded default
+            assertThat(jdbc.queryForObject(
+                    "SELECT count(*) FROM refund_policy WHERE active AND version = 1 AND created_by = 'system'",
+                    Integer.class)).isEqualTo(1);
+            assertThatThrownBy(() -> jdbc.execute("INSERT INTO refund_policy VALUES (gen_random_uuid(), 2, '[]', "
+                    + "true, 'x', now())")).hasStackTraceContaining("one_active_policy");
+            assertThat(jdbc.queryForObject("SELECT jsonb_array_length(slabs) FROM refund_policy", Integer.class))
+                    .isEqualTo(3);
+
+            // refund: one per booking, unique reference, bound to a payment
+            String refund = "INSERT INTO refund (refund_id, payment_id, booking_id, reference, amount_paise, trigger, "
+                    + "status) SELECT gen_random_uuid(), payment_id, booking_id, '%s', 10, 'CANCEL', 'REQUESTED' "
+                    + "FROM payment WHERE booking_id = " + booking;
+            jdbc.execute(String.format(refund, "refund:a"));
+            assertThatThrownBy(() -> jdbc.execute(String.format(refund, "refund:b")))
+                    .hasStackTraceContaining("duplicate key");
+
+            // the bigserial of the quarantine table is usable by the app role
+            jdbc.execute("INSERT INTO webhook_quarantine (reason, raw_body) VALUES ('r', '{}')");
         }
     }
 
