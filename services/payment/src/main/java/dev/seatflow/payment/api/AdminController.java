@@ -36,30 +36,53 @@ public class AdminController {
     }
 
     @PostMapping("/refunds/{id}/retry")
-    public ResponseEntity<JsonNode> retryRefund(@PathVariable("id") String id,
+    public ResponseEntity<String> retryRefund(@PathVariable("id") String id,
                                                 @RequestHeader(value = "Idempotency-Key", required = false) String key,
                                                 @RequestBody(required = false) String body, Authentication auth) {
-        return respond(guard.run(auth, "RetryRefund", id, reasonOf(body),
+        return respond(guard.run(auth, "RetryRefund", target(id), reasonOf(body),
                 () -> actions.retryRefund(auth.getName(), key, id, body)));
     }
 
     @PostMapping("/payments/{id}/retry-void")
-    public ResponseEntity<JsonNode> retryVoid(@PathVariable("id") String id,
+    public ResponseEntity<String> retryVoid(@PathVariable("id") String id,
                                               @RequestHeader(value = "Idempotency-Key", required = false) String key,
                                               @RequestBody(required = false) String body, Authentication auth) {
-        return respond(guard.run(auth, "RetryVoid", id, reasonOf(body),
+        return respond(guard.run(auth, "RetryVoid", target(id), reasonOf(body),
                 () -> actions.retryVoid(auth.getName(), key, id, body)));
     }
 
     @PostMapping("/refund-policies")
-    public ResponseEntity<JsonNode> publishPolicy(@RequestHeader(value = "Idempotency-Key", required = false) String key,
+    public ResponseEntity<String> publishPolicy(@RequestHeader(value = "Idempotency-Key", required = false) String key,
                                                   @RequestBody(required = false) String body, Authentication auth) {
         return respond(guard.run(auth, "PublishRefundPolicy", "refund-policies", null,
                 () -> actions.publishPolicy(auth.getName(), key, body)));
     }
 
-    private static ResponseEntity<JsonNode> respond(Response response) {
-        return ResponseEntity.status(response.status()).body(response.body());
+    /** The audit target: the id when it is a UUID, else a constant, so admin-typed text never becomes a target. */
+    private static String target(String id) {
+        try {
+            return java.util.UUID.fromString(id).toString();
+        } catch (IllegalArgumentException e) {
+            return "invalid-id";
+        }
+    }
+
+    private static ResponseEntity<String> respond(Response response) {
+        return ResponseEntity.status(response.status()).contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                .body(canonical(response.body()));
+    }
+
+    /**
+     * The body as text with its keys sorted: the body is a Jackson 2 tree, which the app's mapper would bean-serialize,
+     * and a replay reads it back from jsonb in another key order than the first answer had.
+     */
+    private static String canonical(JsonNode body) {
+        try {
+            return JSON.writeValueAsString(new java.util.TreeMap<>(JSON.convertValue(body,
+                    new com.fasterxml.jackson.core.type.TypeReference<java.util.Map<String, Object>>() { })));
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalStateException("admin response is not serializable", e);
+        }
     }
 
     /** The reason code as sent, only to label the audit record of a failure; the guard sanitises what it records. */

@@ -13,6 +13,7 @@ import dev.seatflow.payment.provider.ProviderClient;
 import dev.seatflow.payment.store.PaymentStore;
 import dev.seatflow.payment.store.PaymentWork;
 import dev.seatflow.platform.admin.ApiException;
+import dev.seatflow.platform.outbox.OutboxWriter;
 import java.util.List;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -45,10 +46,11 @@ public class AdminActions {
     private final PaymentTransitions paymentTransitions;
     private final PaymentStore payments;
     private final PolicyService policies;
+    private final OutboxWriter outbox;
 
     public AdminActions(AdminIdempotency idempotency, RefundTransitions refunds, RefundWorker refundWorker,
                         ProviderClient provider, PaymentTransitions paymentTransitions, PaymentStore payments,
-                        PolicyService policies) {
+                        PolicyService policies, OutboxWriter outbox) {
         this.idempotency = idempotency;
         this.refunds = refunds;
         this.refundWorker = refundWorker;
@@ -56,6 +58,7 @@ public class AdminActions {
         this.paymentTransitions = paymentTransitions;
         this.payments = payments;
         this.policies = policies;
+        this.outbox = outbox;
     }
 
     /** {@code POST /admin/v1/refunds/{id}/retry}: R7, then the provider's retry (or a create) with the admin's key. */
@@ -66,7 +69,7 @@ public class AdminActions {
         String providerKey = PROVIDER_KEY_PREFIX + idempotencyKey;
         Response response = idempotency.run(adminId, idempotencyKey,
                 AdminIdempotency.hash("retry-refund", refundId.toString(), reason), () -> {
-                    refunds.adminRetry(refundId, new Actor(adminId, "admin"), reason);
+                    refunds.adminRetry(refundId, new Actor(adminId, "admin"), reason, providerKey);
                     return new Response(202, body().put("refundId", refundId.toString()).put("status", "PENDING")
                             .put("providerKey", providerKey));
                 });
@@ -76,8 +79,12 @@ public class AdminActions {
 
     /**
      * {@code POST /admin/v1/payments/{id}/retry-void}: asks the provider to reopen an escalated void as VOID or
-     * REFUND, then reads the payment back and applies what it shows. {@code 409 NOT_ESCALATED} from the provider is
-     * what a repeat after a lost response gets: the payment is read and applied all the same, never a failure.
+     * REFUND, then reads the payment back and applies what it shows. The request is audited by
+     * {@code PaymentVoidRetried}, written in the same transaction as the idempotency row (so once per key, never on a
+     * replay). {@code 409 NOT_ESCALATED} from the provider is what a repeat after a lost response gets, or an admin
+     * who retried a payment that is not escalated: the payment is read and applied all the same and the answer says
+     * {@code ALREADY_DONE}, not that anything was retried. The answer is the live one: it is never stored, a replay
+     * runs the call again with the same key and gets a fresh, honest answer.
      */
     public Response retryVoid(String adminId, String key, String id, String rawBody) {
         String idempotencyKey = key(key);
@@ -95,14 +102,14 @@ public class AdminActions {
                     if (w.providerPaymentId() == null) {
                         throw new ApiException(409, "PROVIDER_PAYMENT_UNKNOWN");
                     }
-                    return new Response(202, body().put("paymentId", paymentId.toString()).put("mode", mode)
-                            .put("providerKey", providerKey));
+                    outbox.add(PaymentEvents.paymentVoidRetried(paymentId, w.bookingId(), mode,
+                            new Actor(adminId, "admin"), reason), PaymentEvents.TOPIC, paymentId.toString());
+                    return new Response(202, body().put("paymentId", paymentId.toString()).put("mode", mode));
                 });
-        dispatchVoid(adminId, paymentId, mode, providerKey, reason);
-        return response;
+        return dispatchVoid(adminId, paymentId, mode, providerKey, reason);
     }
 
-    private void dispatchVoid(String adminId, UUID paymentId, String mode, String providerKey, String reason) {
+    private Response dispatchVoid(String adminId, UUID paymentId, String mode, String providerKey, String reason) {
         PaymentWork w = payments.work(paymentId).orElseThrow(() -> new ApiException(404, "PAYMENT_NOT_FOUND"));
         ProviderAnswer answer = provider.retryVoid(w.providerPaymentId(), mode, providerKey);
         boolean notEscalated = answer instanceof Uncertain u && "409:NOT_ESCALATED".equals(u.code());
@@ -112,10 +119,15 @@ public class AdminActions {
         // accepted, or already done by an earlier attempt: either way the provider's own record decides
         ProviderAnswer shown = provider.byReference(w.bookingId().toString());
         paymentTransitions.apply(paymentId, shown, Via.STATUS_QUERY);
-        LOG.atInfo().addKeyValue("alert", false).addKeyValue("action", "RetryVoid")
+        var log = notEscalated ? LOG.atWarn() : LOG.atInfo();
+        log.addKeyValue("alert", false).addKeyValue("action", "RetryVoid")
                 .addKeyValue("adminId", adminId).addKeyValue("paymentId", paymentId).addKeyValue("mode", mode)
                 .addKeyValue("reasonCode", reason).addKeyValue("notEscalated", notEscalated)
-                .log("admin retried an escalated void");
+                .log(notEscalated ? "admin retry-void: the payment was not escalated, nothing was retried"
+                        : "admin retried an escalated void");
+        String status = payments.work(paymentId).map(p -> p.status().name()).orElse("UNKNOWN");
+        return new Response(200, body().put("paymentId", paymentId.toString()).put("mode", mode)
+                .put("status", notEscalated ? "ALREADY_DONE" : "APPLIED").put("paymentStatus", status));
     }
 
     /** {@code POST /admin/v1/refund-policies}: a new version, the previous one deactivated. */

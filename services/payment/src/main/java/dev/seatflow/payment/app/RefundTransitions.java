@@ -64,6 +64,13 @@ public class RefundTransitions {
 
     /** Answered attempts after which a refund is escalated (R6). */
     static final int MAX_ANSWERED = 20;
+    /**
+     * Queries after which a PENDING refund the provider keeps not showing by reference is escalated (R6,
+     * {@code PENDING_NOT_VISIBLE}): its create was answered, so these never count toward {@link #MAX_ANSWERED}, and
+     * without a bound the refund would loop PENDING, UNKNOWN, PENDING for ever. Five queries span the back-off
+     * (about a minute) and are far more than a provider's own read-after-write delay.
+     */
+    static final int MAX_NOT_VISIBLE = 5;
     private static final Logger LOG = LoggerFactory.getLogger(RefundTransitions.class);
     /** The 5 s grace has passed whenever the row was claimed: its retry time is the grace. */
     private static final RefundContext DUE = new RefundContext(true);
@@ -172,10 +179,15 @@ public class RefundTransitions {
             trigger = RefundTrigger.FAILED_OR_PERMANENT;
             escalationReason = "ATTEMPTS_EXHAUSTED";
         }
+        if (answer instanceof NotFound && w.status() == RefundStatus.PENDING
+                && refunds.countNotVisible(w.refundId()) >= MAX_NOT_VISIBLE) {
+            trigger = RefundTrigger.FAILED_OR_PERMANENT;
+            escalationReason = "PENDING_NOT_VISIBLE";
+        }
         if (trigger == null) {
             return unchanged(w, new Decision(Decision.Action.STALE, "", Decision.Effect.NONE));
         }
-        remember(w, answer);
+        remember(w, answer, via);
         Decision decision = RefundMachine.decide(w.status(), trigger, DUE);
         return switch (decision.action()) {
             case MOVE -> move(decision, w, answer, via, escalationReason);
@@ -204,7 +216,7 @@ public class RefundTransitions {
     }
 
     /** The provider's own refund id, the first time it is seen on an answer that is about this refund. */
-    private void remember(RefundWork w, RefundAnswer answer) {
+    private void remember(RefundWork w, RefundAnswer answer, Via via) {
         ProviderRefund r = switch (answer) {
             case Succeeded s -> s.r();
             case Processing p -> p.r();
@@ -214,6 +226,9 @@ public class RefundTransitions {
         };
         if (r != null && RefundMatcher.ours(w, r)) {
             refunds.recordProviderRefund(w.refundId(), r.refundId());
+            if (via != Via.CREATE) {
+                refunds.clearNotVisible(w.refundId());       // seen by a query or a webhook, not just accepted on create
+            }
         }
     }
 
@@ -284,10 +299,11 @@ public class RefundTransitions {
      * FAILED_ESCALATED to PENDING (RFC 0002 5.3 R7), inside the caller's transaction: pays {@code amount_paise}
      * (Payment's own recomputed value), never the requested one. Reserves the missing part first, under the cap and
      * the payment lock, so nothing is counted twice. State, reservation and event commit together or not at all;
-     * the provider call is made by the caller after commit.
+     * the provider call is made by the caller after commit; its key is stored with the row so that, if the process
+     * dies first, the worker sends the retry instead of re-escalating from the old failed provider refund.
      */
     @Transactional(propagation = Propagation.MANDATORY)
-    public Send adminRetry(UUID refundId, Actor admin, String reasonCode) {
+    public Send adminRetry(UUID refundId, Actor admin, String reasonCode, String providerKey) {
         RefundWork r = lock(refundId).orElseThrow(() -> new ApiException(404, "REFUND_NOT_FOUND"));
         Decision decision = RefundMachine.decide(r.status(), RefundTrigger.ADMIN_RETRY, DUE);
         if (decision.action() != Decision.Action.MOVE) {
@@ -304,9 +320,21 @@ public class RefundTransitions {
             throw new ApiException(409, "REFUND_EXCEEDS_PAYMENT");
         }
         require(refunds.toRetried(decision, r), "refund changed under its lock");
+        refunds.rememberRetryKey(r.refundId(), providerKey);       // a crash before the dispatch is finished by the worker
         outbox.add(PaymentEvents.refundRetried(r.refundId(), r.paymentId(), r.bookingId(), r.amountPaise(), admin,
                 reasonCode), PaymentEvents.TOPIC, r.paymentId().toString());
         return send(r);
+    }
+
+    /** The provider refund a failed or escalated answer is about, when it is this refund's (the retry goes to it). */
+    static Optional<UUID> failedProviderRefund(RefundWork w, RefundAnswer answer) {
+        ProviderRefund r = switch (answer) {
+            case Failed f -> f.r();
+            case Attention a -> a.r();
+            default -> null;
+        };
+        return r != null && r.refundId() != null && RefundMatcher.ours(w, r) ? Optional.of(r.refundId())
+                : Optional.empty();
     }
 
     /** The request of a refund that is PENDING after R2 or R7, read without locks (an admin resend repeats it). */

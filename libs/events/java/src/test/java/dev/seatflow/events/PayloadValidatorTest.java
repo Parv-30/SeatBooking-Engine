@@ -95,7 +95,7 @@ class PayloadValidatorTest {
                 .filter(type -> !BOOKING_TYPES.contains(type))
                 .sorted()
                 .toList();
-        assertEquals(26, types.size(), types.toString());
+        assertEquals(27, types.size(), types.toString());
         Path valid = Path.of(PayloadValidatorTest.class.getResource("/fixtures/payloads/valid").toURI());
         for (String type : types) {
             String fixture = Files.readString(valid.resolve(type + ".json"));

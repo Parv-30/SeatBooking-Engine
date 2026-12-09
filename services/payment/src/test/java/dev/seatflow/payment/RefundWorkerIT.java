@@ -187,4 +187,52 @@ class RefundWorkerIT {
 
         assertThat(r.fx.refund(b).get("slow_alerted_at")).isEqualTo(first);
     }
+
+    @Test
+    void aRefundWebhookForAnUnknownOrMalformedReferenceIsQuarantinedAndSettlesNothing() throws Exception {
+        UUID b = r.booking(45000);
+        r.refund(b, 75);
+        r.stub.statefulRefunds(false);
+        r.worker.tick();
+        UUID unknown = UUID.randomUUID();
+        UUID malformed = UUID.randomUUID();
+        String body = Webhooks.refundSucceeded(unknown, b, 33750).replace("refund:" + b, "refund:" + UUID.randomUUID());
+        String bad = Webhooks.refundSucceeded(malformed, b, 33750).replace("refund:" + b, "refund:not-a-uuid");
+
+        assertThat(Webhooks.deliver(r.w.app, body).status()).isEqualTo(200);
+        assertThat(Webhooks.deliver(r.w.app, bad).status()).isEqualTo(200);
+
+        assertThat(r.status(b)).isEqualTo("PENDING");
+        assertThat(r.jdbc.queryForObject("SELECT reason FROM webhook_quarantine WHERE event_id = ?", String.class,
+                unknown)).isEqualTo("UNKNOWN_REFERENCE");
+        assertThat(r.jdbc.queryForObject("SELECT reason FROM webhook_quarantine WHERE event_id = ?", String.class,
+                malformed)).isEqualTo("UNKNOWN_REFERENCE");
+        assertThat(r.jdbc.queryForObject("SELECT count(*) FROM processed_event WHERE event_id IN (?, ?)", Integer.class,
+                unknown, malformed)).isZero();
+    }
+
+    @Test
+    void aWebhookAndTheWorkerSettlingTogetherWriteOneRefundSettled() throws Exception {
+        UUID b = r.booking(45000);
+        r.refund(b, 75);
+        r.stub.statefulRefunds(true);
+        r.worker.tick();                                          // sent: PENDING
+        r.due(b);
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var hook = pool.submit(() -> Webhooks.deliver(r.w.app, Webhooks.refundSucceeded(UUID.randomUUID(), b, 33750)));
+            var work = pool.submit(() -> r.worker.tick());
+            hook.get();
+            work.get();
+        } finally {
+            pool.shutdownNow();
+        }
+        r.due(b);
+        r.worker.tick();
+
+        assertThat(r.status(b)).isEqualTo("SETTLED");
+        assertThat(r.paymentEvents("RefundSettled", b)).isEqualTo(1);
+        assertThat(r.paymentColumn(b, "refunded_paise")).isEqualTo(33750);
+        assertThat(r.paymentColumn(b, "refund_reserved_paise")).isZero();
+    }
 }

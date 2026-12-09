@@ -113,4 +113,23 @@ class RefundEscalationIT {
         assertThat(r.status(b)).isEqualTo("FAILED_ESCALATED");
         assertThat(r.paymentColumn(b, "refund_reserved_paise")).isZero();
     }
+
+    @Test
+    void aPendingRefundTheProviderNeverShowsIsEscalatedAfterABoundedNumberOfQueries() {
+        UUID b = r.booking(45000);
+        UUID id = r.refund(b, 75);
+        r.stub.refundCreate("refund-create");                       // the create is answered ...
+        r.stub.refundByReference("refund-by-reference-not-found");  // ... but the refund is never visible
+        r.w.app.getBean(dev.seatflow.payment.app.RefundTransitions.class).startSend(id).orElseThrow();
+        for (int i = 0; i < 40 && !r.status(b).equals("FAILED_ESCALATED"); i++) {
+            r.due(b);
+            r.worker.tick();
+        }
+
+        assertThat(r.status(b)).isEqualTo("FAILED_ESCALATED");
+        assertThat(r.fx.refund(b).get("escalation_reason")).isEqualTo("PENDING_NOT_VISIBLE");
+        assertThat(r.paymentColumn(b, "refund_reserved_paise")).isEqualTo(33750);     // the cap stays reserved
+        assertThat(r.stub.refundCreates().size()).isLessThanOrEqualTo(5);
+        assertThat(r.paymentEvents("RefundFailedEscalated", b)).isEqualTo(1);
+    }
 }

@@ -70,6 +70,12 @@ public class PolicyService {
             }
             slabs.add(slab);
         }
+        // Below the last slab nothing is refundable (CLAUDE.md: under 4 h or started is 0%, as the default policy has
+        // it), so a last slab that still pays at the moment the show starts is refused.
+        Slab last = slabs.get(slabs.size() - 1);
+        if (last.minSeconds() == 0 && last.percent() > 0) {
+            throw new ApiException(400, "INVALID_SLABS");
+        }
         return slabs;
     }
 

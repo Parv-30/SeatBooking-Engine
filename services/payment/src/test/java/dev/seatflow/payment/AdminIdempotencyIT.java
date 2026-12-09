@@ -113,7 +113,8 @@ class AdminIdempotencyIT {
         var reply = post("/admin/v1/payments/" + payment + "/retry-void", "void-key-0001",
                 "{\"mode\":\"VOID\",\"reasonCode\":\"CHECKED\"}");
 
-        assertThat(reply.status()).isEqualTo(202);
+        assertThat(reply.status()).isEqualTo(200);
+        assertThat(reply.body()).contains("\"status\":\"ALREADY_DONE\"");     // nothing was retried: say so, no 202
         var void_ = r.stub.calls("POST", "/v1/payments/");
         assertThat(void_).hasSize(1);
         assertThat(void_.get(0).header("Idempotency-Key")).isEqualTo("admin-retry:void-key-0001");
@@ -121,5 +122,78 @@ class AdminIdempotencyIT {
         assertThat(r.stub.calls("GET", "/v1/payments/by-reference/")).hasSize(1);
         assertThat(r.jdbc.queryForObject("SELECT count(*) FROM outbox WHERE body->>'type' = 'AdminActionFailed' "
                 + "AND body->'payload'->>'targetId' = ?", Integer.class, payment.toString())).isZero();
+        assertThat(r.paymentEvents("PaymentVoidRetried", b)).isEqualTo(1);
+        var again = post("/admin/v1/payments/" + payment + "/retry-void", "void-key-0001",
+                "{\"mode\":\"VOID\",\"reasonCode\":\"CHECKED\"}");
+        assertThat(again.status()).isEqualTo(200);
+        assertThat(r.paymentEvents("PaymentVoidRetried", b)).isEqualTo(1);       // a replay writes no second event
+    }
+
+    @Test
+    void retryVoidTheProviderAcceptsIsAppliedAndAuditedOncePerKey() throws Exception {
+        UUID b = r.booking(45000);
+        UUID payment = r.jdbc.queryForObject("SELECT payment_id FROM payment WHERE booking_id = ?", UUID.class, b);
+        r.stub.retryVoid("retry-void-accepted");
+        r.stub.byReference("status-by-reference");
+        String path = "/admin/v1/payments/" + payment + "/retry-void";
+        String body = "{\"mode\":\"REFUND\",\"reasonCode\":\"CHECKED\"}";
+
+        var first = post(path, "void-key-0002", body);
+        var second = post(path, "void-key-0002", body);
+
+        assertThat(first.status()).isEqualTo(200);
+        assertThat(first.body()).contains("\"status\":\"APPLIED\"").contains("\"paymentStatus\"");
+        assertThat(second.status()).isEqualTo(200);
+        assertThat(r.paymentEvents("PaymentVoidRetried", b)).isEqualTo(1);
+        assertThat(r.jdbc.queryForObject("SELECT body->'actor'->>'role' || ':' || (body->'payload'->>'mode') "
+                + "FROM outbox WHERE body->>'type' = 'PaymentVoidRetried' AND body->'payload'->>'bookingId' = ?",
+                String.class, b.toString())).isEqualTo("admin:REFUND");
+    }
+
+    @Test
+    void retryVoidWhileTheProviderIsUnavailableIs502AndTheSameKeyTriesAgain() throws Exception {
+        UUID b = r.booking(45000);
+        UUID payment = r.jdbc.queryForObject("SELECT payment_id FROM payment WHERE booking_id = ?", UUID.class, b);
+        r.stub.raw("retry-void", 503, "{\"code\":\"UNAVAILABLE\",\"message\":\"down\"}");
+        String path = "/admin/v1/payments/" + payment + "/retry-void";
+        String body = "{\"mode\":\"VOID\",\"reasonCode\":\"CHECKED\"}";
+
+        var down = post(path, "void-key-0003", body);
+        assertThat(down.status()).isEqualTo(502);
+        assertThat(down.body()).contains("PROVIDER_UNAVAILABLE");
+
+        r.stub.retryVoid("retry-void-accepted");
+        r.stub.byReference("status-by-reference");
+        var up = post(path, "void-key-0003", body);
+
+        assertThat(up.status()).isEqualTo(200);
+        assertThat(up.body()).contains("\"status\":\"APPLIED\"");
+        assertThat(r.stub.calls("POST", "/v1/payments/")).hasSize(2)
+                .allSatisfy(c -> assertThat(c.header("Idempotency-Key")).isEqualTo("admin-retry:void-key-0003"));
+        assertThat(r.paymentEvents("PaymentVoidRetried", b)).isEqualTo(1);
+    }
+
+    @Test
+    void aPathIdThatIsNotAUuidIsAuditedAsAConstantNeverAsTheTypedText() throws Exception {
+        String typed = "x".repeat(300);
+        var reply = post("/admin/v1/refunds/" + typed + "/retry", "bad-id-key-01", "{\"reasonCode\":\"CHECKED\"}");
+
+        assertThat(reply.status()).isEqualTo(404);
+        assertThat(r.jdbc.queryForObject("SELECT count(*) FROM outbox WHERE body->>'type' = 'AdminActionFailed' "
+                + "AND body->'payload'->>'targetId' = 'invalid-id'", Integer.class)).isGreaterThanOrEqualTo(1);
+        assertThat(r.jdbc.queryForObject("SELECT count(*) FROM outbox WHERE body->'payload'->>'targetId' LIKE 'xxx%'",
+                Integer.class)).isZero();
+    }
+
+    @Test
+    void aPolicyWhoseLastSlabStillPaysWhenTheShowStartsIsRefusedAndTheDefaultShapeIsAccepted() throws Exception {
+        var bad = post("/admin/v1/refund-policies", "tail-slab-key-1",
+                "{\"slabs\":[{\"minSeconds\":172800,\"inclusive\":false,\"percent\":90},"
+                        + "{\"minSeconds\":0,\"inclusive\":true,\"percent\":10}]}");
+        assertThat(bad.status()).isEqualTo(400);
+        var zeroTail = post("/admin/v1/refund-policies", "tail-slab-key-2",
+                "{\"slabs\":[{\"minSeconds\":172800,\"inclusive\":false,\"percent\":90},"
+                        + "{\"minSeconds\":0,\"inclusive\":true,\"percent\":0}]}");
+        assertThat(zeroTail.status()).isEqualTo(201);
     }
 }

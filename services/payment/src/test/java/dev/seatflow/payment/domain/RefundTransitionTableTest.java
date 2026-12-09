@@ -128,6 +128,21 @@ class RefundTransitionTableTest {
         }
     }
 
+    /**
+     * RFC 0002 5.3, the paragraph under the grid: a query that finds no provider refund is not a grid trigger. It
+     * is the transient answer in PENDING (R4, "as good as unknown") and the resend in UNKNOWN (R2), and nothing in
+     * the other states. The worker's mapping is exercised end to end by RefundCrashIT and RefundEscalationIT.
+     */
+    @Test
+    void aQueryThatFindsNoProviderRefundIsR4InPendingAndAResendInUnknown() {
+        assertThat(RefundMachine.decide(RefundStatus.PENDING, RefundTrigger.ANSWER_TRANSIENT, ACTIVE))
+                .isEqualTo(parse("R4"));
+        assertThat(RefundMachine.resend(RefundStatus.UNKNOWN)).isEqualTo(parse("R2"));
+        for (RefundStatus state : List.of(RefundStatus.REQUESTED, RefundStatus.SETTLED, RefundStatus.FAILED_ESCALATED)) {
+            assertThat(RefundMachine.decide(state, RefundTrigger.ANSWER_TRANSIENT, ACTIVE)).isEqualTo(parse("-"));
+        }
+    }
+
     @Test
     void aRefundTheProviderDoesNotKnowIsResentOnlyFromUnknown() {
         assertThat(RefundMachine.resend(RefundStatus.UNKNOWN)).isEqualTo(parse("R2"));
