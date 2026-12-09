@@ -19,6 +19,6 @@ RUN apk upgrade --no-cache busybox busybox-binsh ssl_client libcrypto3 libssl3 o
 RUN addgroup -S -g 10001 app && adduser -S -D -H -u 10001 -G app app
 WORKDIR /app
 COPY --from=build /workspace/ledger-service/target/ledger-service-*.jar app.jar
-EXPOSE 8090
+EXPOSE 8080
 USER 10001:10001
 ENTRYPOINT ["java", "-jar", "app.jar"]

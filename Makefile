@@ -47,19 +47,19 @@ up-ledger: env ## core plus the ledger profile (the payment provider), then dev 
 seed-dev-users: ## create dev users customer1/customer2/admin1/support1 in Keycloak
 > bash tools/keycloak/seed-dev-users.sh
 
-down: ## stop the stack (data volumes are kept)
+down: env ## stop the stack (data volumes are kept)
 > $(COMPOSE) --profile core --profile ledger down
 
-reset: ## stop the stack and DELETE all data volumes
+reset: env ## stop the stack and DELETE all data volumes
 > $(COMPOSE) --profile core --profile ledger down -v
 
-ps: ## show container status
+ps: env ## show container status
 > $(COMPOSE) --profile core --profile ledger ps
 
-logs: ## follow logs (use SVC=name for one service)
+logs: env ## follow logs (use SVC=name for one service)
 > $(COMPOSE) --profile core --profile ledger logs -f $(SVC)
 
-smoke: ## run infrastructure and service checks against the running stack
+smoke: env ## run infrastructure and service checks against the running stack
 > bash tools/checks/postgres.sh
 > bash tools/checks/redis.sh
 > bash tools/checks/kafka.sh
@@ -74,7 +74,7 @@ test: test-go test-java ## run unit tests in every module
 test-go:
 > set -e; for m in $(GO_MODULES); do test -f $$m/go.mod || continue; echo "== $$m"; (cd $$m && go test $(RACE) ./...); done
 
-test-int: ## integration tests against the running stack (make up first), then the Java ones (Testcontainers); Go packages run serially (-p 1) as they share one schema; the service containers are stopped meanwhile and restarted after
+test-int: env ## integration tests against the running stack (make up first), then the Java ones (Testcontainers); Go packages run serially (-p 1) as they share one schema; the service containers are stopped meanwhile and restarted after
 > set -e; \
 >  running="$$($(COMPOSE) --profile core ps --status running --services $(APP_SERVICES) | tr '\r\n' '  ')"; \
 >  if [ -n "$$(echo $$running)" ]; then echo "stopping $$running during the run (their sweeper, generation manager and relay would race the tests on the same Postgres/Redis)"; $(COMPOSE) --profile core stop $$running; fi; \
