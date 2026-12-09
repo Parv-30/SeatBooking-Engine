@@ -109,7 +109,7 @@ public class VoidDriver {
         GatewayResult result = refund
                 ? gateway.refund(voidKey(card, RetryVoidRequest.REFUND), card.chargeId(), card.amountMinor())
                 : gateway.voidCharge(voidKey(card, RetryVoidRequest.VOID), card.chargeId());
-        hooks.at("after-void", paymentId);
+        hooks.at("after-void-call", paymentId);
         if (result instanceof GatewayResult.Ok) {
             returned(paymentId);
         } else {

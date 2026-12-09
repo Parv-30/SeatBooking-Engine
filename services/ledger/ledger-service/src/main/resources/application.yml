@@ -93,6 +93,10 @@ ledger:
       # Finishes card payments that a request left unfinished. false turns off only the timer.
       enabled: ${LEDGER_PROVIDER_SWEEP_ENABLED:true}
       interval-ms: ${LEDGER_PROVIDER_SWEEP_INTERVAL_MS:1000}
+  # Failure tests only (services/ledger/failure). A ledger.failpoint with failpoints.enabled=false stops the start.
+  failpoints:
+    enabled: ${LEDGER_FAILPOINTS_ENABLED:false}
+  failpoint: ${LEDGER_FAILPOINT:}
   outbox:
     # false: postings write no outbox row and reconciliation skips the outbox checks.
     enabled: ${LEDGER_OUTBOX_ENABLED:true}
