@@ -76,4 +76,23 @@ final class PaymentEvents {
                 .put("refundForced", refundForced);
         return new EventDraft("PaymentSettled", row.paymentId().toString(), SYSTEM, causationId, payload.toString());
     }
+
+    /** P10: a posted record whose amount or currency is not the expected one (RFC 0002 5.2, D15). */
+    static EventDraft mismatched(PaymentRow row, UUID ledgerTransactionId, long postedPaise, String postedCurrency,
+                                 String causationId) {
+        var payload = JSON.createObjectNode().put("paymentId", row.paymentId().toString())
+                .put("bookingId", row.bookingId().toString()).put("expectedPaise", row.amountPaise())
+                .put("expectedCurrency", "INR").put("postedPaise", postedPaise).put("postedCurrency", postedCurrency)
+                .put("ledgerTransactionId", ledgerTransactionId.toString());
+        return new EventDraft("PaymentMismatched", row.paymentId().toString(), SYSTEM, causationId, payload.toString());
+    }
+
+    /** A refund that is created already needing a human (nothing can be sent to the provider for it). */
+    static EventDraft refundFailedEscalated(UUID refundId, PaymentRow row, String reason, String causationId) {
+        var payload = JSON.createObjectNode().put("refundId", refundId.toString())
+                .put("paymentId", row.paymentId().toString()).put("bookingId", row.bookingId().toString())
+                .put("reason", reason);
+        return new EventDraft("RefundFailedEscalated", row.paymentId().toString(), SYSTEM, causationId,
+                payload.toString());
+    }
 }
