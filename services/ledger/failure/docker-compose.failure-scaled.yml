@@ -1,0 +1,7 @@
+# Added by scenario 07 (T17_SCALED=1) for --scale ledger-service=2: the fixed host port of the base override is
+# replaced by an ephemeral one per replica (a host port range is not honoured by Compose for a scaled
+# service). lib.sh discovers the two ports with `compose port --index N`.
+services:
+  ledger-service:
+    ports: !override
+      - "127.0.0.1::8080"

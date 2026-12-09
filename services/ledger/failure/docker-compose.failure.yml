@@ -1,0 +1,42 @@
+# Override for the provider failure tests: used ONLY with the deployment's deploy/compose/docker-compose.yml
+# in a Compose project of its own (never "seatflow"), see lib.sh. Nothing here is part of the SeatFlow
+# deployment, and the deployment's Compose files never set LEDGER_FAILPOINT(S_ENABLED).
+services:
+  ledger-service:
+    # Own tag: the deployment's seatflow/*:dev images are never overwritten by a test build.
+    image: t17fail/ledger-service:dev
+    environment:
+      # The sink verifies the signature and keeps the bodies; payment does not run in these tests.
+      LEDGER_WEBHOOK_URL: http://webhook-sink:8080/hook
+      LEDGER_FAILPOINTS_ENABLED: "true"
+      # Empty = armed nowhere. A scenario recreates the service with a point name to kill it there.
+      LEDGER_FAILPOINT: ${T17_FAILPOINT:-}
+    networks: [provider, provider-edge]
+    ports:
+      - "127.0.0.1:${T17_LEDGER_PORT_A:-28097}:8080"
+
+  gateway-simulator:
+    image: t17fail/gateway-simulator:dev
+
+  webhook-sink:
+    image: python:3.12-alpine
+    profiles: ["ledger"]
+    command: ["python", "-u", "/app/sink.py"]
+    environment:
+      SINK_SECRETS: ${LEDGER_WEBHOOK_SECRETS:?}
+      SINK_FILE: /data/received.jsonl
+    volumes:
+      - ${T17_SINK_PY:?}:/app/sink.py:ro
+      - webhook-sink-data:/data
+    networks: [provider-edge]
+    ports:
+      - "127.0.0.1:${T17_SINK_PORT:-28099}:8080"
+    mem_limit: 64m
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz > /dev/null || exit 1"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+volumes:
+  webhook-sink-data:

@@ -1,4 +1,4 @@
-.PHONY: env up down smoke-test
+.PHONY: env up down smoke-test failure-test
 
 # Creates .env from the placeholders. An existing .env keeps its values and only gains the
 # variables it does not have yet.
@@ -19,3 +19,8 @@ down:
 
 smoke-test:
 	bash smoke.sh
+
+# Provider failure tests (the Task 17 gate): kills and stops containers, in a Compose project of its own
+# (t17fail, never "seatflow"). See failure/run.sh and docs/ledger/provider-failure-tests.md.
+failure-test:
+	bash failure/run.sh
