@@ -7,7 +7,7 @@ RACE ?= -race
 GO_MODULES := libs/events libs/platform services/seat services/waiting-room loadtest tools/reconcile
 APP_SERVICES := seat waiting-room booking payment notification
 
-.PHONY: help env up down reset ps logs smoke seed-dev-users test test-go test-int test-java lint schema-compat loadtest reconcile
+.PHONY: help env up up-ledger down reset ps logs smoke seed-dev-users test test-go test-int test-java lint schema-compat loadtest reconcile
 
 help: ## list targets
 > @grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-18s %s\n", $$1, $$2}'
@@ -22,25 +22,42 @@ env: ## create deploy/compose/.env if missing; add generated dev keys/secrets th
 >  grep -q '^SVC_CLIENT_SECRET=' $$f || echo 'SVC_CLIENT_SECRET=change-me-dev-only-svc-secret' >> $$f; \
 >  for s in booking payment notification; do v="$${s^^}_CLIENT_SECRET"; \
 >    grep -q "^$$v=" $$f || echo "$$v=change-me-dev-only-$$s-client-secret" >> $$f; done
+# Ledger secrets are random and written only to .env. Never echo a value.
+> @set -e; f=deploy/compose/.env; \
+>  has() { grep -q "^$$1=" $$f; }; \
+>  val() { sed -n "s/^$$1=//p" $$f | head -n 1 | tr -d '\r'; }; \
+>  add() { has $$1 || printf '%s=%s\n' "$$1" "$$2" >> $$f; }; \
+>  hex() { openssl rand -hex "$$1" | tr -d '\r\n'; }; \
+>  pair() { if has $$1; then add $$2 "$$(val $$1)"; elif has $$2; then add $$1 "$$(val $$2)"; \
+>    else x="$$(hex 32)"; add $$1 "$$3$$x"; add $$2 "$$3$$x"; fi; }; \
+>  for v in LEDGER_DB_OWNER_PASSWORD LEDGER_DB_APP_PASSWORD LEDGER_DB_SUPERUSER_PASSWORD SIM_DB_PASSWORD SIM_SERVICE_KEY; do \
+>    has $$v || { x="$$(hex 32)"; add $$v "$$x"; }; done; \
+>  pair PROVIDER_API_KEY LEDGER_MERCHANT_SECRET_KEYS sk_test_k1_; \
+>  pair LEDGER_WEBHOOK_SECRETS PROVIDER_WEBHOOK_SECRETS whsec_; \
+>  has LEDGER_PUBLISHABLE_KEY || { x="$$(hex 16)"; add LEDGER_PUBLISHABLE_KEY "pk_test_$$x"; }
 
 up: env ## start the core profile (builds the service images), create topics and dev users
 > $(COMPOSE) --profile core up -d --build --wait
+> bash tools/keycloak/seed-dev-users.sh
+
+up-ledger: env ## core plus the ledger profile (the payment provider), then dev users
+> $(COMPOSE) --profile core --profile ledger up -d --build --wait
 > bash tools/keycloak/seed-dev-users.sh
 
 seed-dev-users: ## create dev users customer1/customer2/admin1/support1 in Keycloak
 > bash tools/keycloak/seed-dev-users.sh
 
 down: ## stop the stack (data volumes are kept)
-> $(COMPOSE) --profile core down
+> $(COMPOSE) --profile core --profile ledger down
 
 reset: ## stop the stack and DELETE all data volumes
-> $(COMPOSE) --profile core down -v
+> $(COMPOSE) --profile core --profile ledger down -v
 
 ps: ## show container status
-> $(COMPOSE) --profile core ps
+> $(COMPOSE) --profile core --profile ledger ps
 
 logs: ## follow logs (use SVC=name for one service)
-> $(COMPOSE) --profile core logs -f $(SVC)
+> $(COMPOSE) --profile core --profile ledger logs -f $(SVC)
 
 smoke: ## run infrastructure and service checks against the running stack
 > bash tools/checks/postgres.sh
@@ -70,8 +87,13 @@ test-java:
 
 lint: env ## gofmt, go vet, shell syntax and compose validation
 > set -e; for m in $(GO_MODULES); do test -f $$m/go.mod || continue; echo "== $$m"; (cd $$m && go vet ./... && test -z "$$(gofmt -l .)"); done
-> bash -n tools/lib.sh tools/checks/*.sh tools/keycloak/*.sh tools/schema-compat.sh
+> bash -n tools/lib.sh tools/checks/*.sh tools/keycloak/*.sh tools/schema-compat.sh deploy/compose/ledger-postgres/init/*.sh
 > $(COMPOSE) --profile core --profile tools config -q
+> $(COMPOSE) --profile core --profile ledger config -q
+# The rendered config holds secrets: it is only piped into grep, never printed.
+> $(COMPOSE) --profile core --profile ledger config --services | grep -x ledger-service > /dev/null
+> $(COMPOSE) --profile core --profile ledger config | grep -E '^ +LEDGER_API_LEGACY_ENABLED: "false"$$' > /dev/null
+> ! $(COMPOSE) --profile core --profile ledger config | grep -E 'target: 8084$$' > /dev/null
 > $(COMPOSE) -f deploy/compose/docker-compose.loadtest.yml --profile core config -q
 
 schema-compat: ## fail on backward-incompatible event schema changes (BASE=origin/main)
