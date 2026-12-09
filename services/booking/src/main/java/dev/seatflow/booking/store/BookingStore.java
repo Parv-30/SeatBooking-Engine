@@ -7,6 +7,7 @@ import dev.seatflow.booking.domain.Trigger;
 import java.util.Set;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -72,6 +73,90 @@ public class BookingStore {
                 instant(rs, "reserved_until"), instant(rs, "pay_by"), instant(rs, "payment_requested_at"),
                 instant(rs, "seat_flagged_at"), rs.getObject("payment_id", UUID.class),
                 instant(rs, "payment_settled_at"), rs.getString("correlation_id"), rs.getString("trace_id"));
+    }
+
+    /**
+     * B1: inserts the booking in the state the machine's creation code leaves it in, with its seats and prices.
+     * {@code reserve_deadline = now() + reserveWindow} is computed here once and never changes. A second insert with
+     * the same {@code (user_id, idempotency_key)} fails with a unique violation (the caller answers it as a replay).
+     *
+     * @return the reserve deadline
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Instant create(NewBooking b, Code code, Duration reserveWindow) {
+        if (!code.isMove() || code.transition() != BookingMachine.created().transition()) {
+            throw new IllegalArgumentException("a booking is created only by B1, not by " + code);
+        }
+        BookingStatus initial = BookingMachine.target(code.transition());
+        OffsetDateTime deadline = jdbc.queryForObject("INSERT INTO booking (booking_id, user_id, contact_name, "
+                + "contact_email, show_id, show_version, show_starts_at, venue_tz, amount_paise, currency, hold_id, "
+                + "fencing_generation, fencing_counter, status, reserve_deadline, refund_policy_snapshot, "
+                + "refund_policy_id, refund_policy_version, idempotency_key, request_hash, correlation_id, trace_id) "
+                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now() + ? * interval '1 millisecond', ?::jsonb, "
+                + "?, ?, ?, ?, ?, ?) RETURNING reserve_deadline", OffsetDateTime.class,
+                b.bookingId(), b.userId(), b.contactName(), b.contactEmail(), b.showId(), b.showVersion(),
+                OffsetDateTime.ofInstant(b.showStartsAt(), ZoneOffset.UTC), b.venueTz(), b.amountPaise(), b.currency(),
+                b.holdId(), b.fencingGeneration(), b.fencingCounter(), initial.name(), reserveWindow.toMillis(),
+                b.policySlabsJson(), b.policyId(), b.policyVersion(), b.idempotencyKey(), b.requestHash(),
+                b.correlationId(), b.traceId());
+        jdbc.batchUpdate("INSERT INTO booking_seat (booking_id, seat_id, price_paise, tier) VALUES (?, ?, ?, ?)",
+                b.seats(), b.seats().size(), (ps, seat) -> {
+                    ps.setObject(1, b.bookingId());
+                    ps.setString(2, seat.seatId());
+                    ps.setLong(3, seat.pricePaise());
+                    ps.setString(4, seat.tier());
+                });
+        return deadline.toInstant();
+    }
+
+    /** The booking this user's idempotency key made, if any. */
+    public Optional<KeyedBooking> findByKey(String userId, String idempotencyKey) {
+        return jdbc.query("SELECT booking_id, request_hash FROM booking WHERE user_id = ? AND idempotency_key = ?",
+                (rs, n) -> new KeyedBooking(rs.getObject("booking_id", UUID.class), rs.getString("request_hash").trim()),
+                userId, idempotencyKey).stream().findFirst();
+    }
+
+    private static final String DETAIL = "SELECT booking_id, user_id, status, status_reason, show_id, show_starts_at, "
+            + "amount_paise, currency, reserved_until, pay_by, refund_status, "
+            + "CASE WHEN jsonb_typeof(cancellation->'refundPaise') = 'number' THEN (cancellation->>'refundPaise')::bigint END "
+            + "AS refund_paise, "
+            + "CASE WHEN jsonb_typeof(cancellation->'feePaise') = 'number' THEN (cancellation->>'feePaise')::bigint END "
+            + "AS fee_paise FROM booking ";
+
+    /** One booking for a read, with its seats (no row lock). */
+    public Optional<BookingDetail> detail(UUID bookingId) {
+        List<BookingDetail> found = jdbc.query(DETAIL + "WHERE booking_id = ?", (rs, n) -> detail(rs), bookingId);
+        return withSeats(found).stream().findFirst();
+    }
+
+    /** The user's bookings, newest first, at most {@code limit}. */
+    public List<BookingDetail> listByUser(String userId, int limit) {
+        return withSeats(jdbc.query(DETAIL + "WHERE user_id = ? ORDER BY created_at DESC, booking_id LIMIT ?",
+                (rs, n) -> detail(rs), userId, limit));
+    }
+
+    private static BookingDetail detail(ResultSet rs) throws SQLException {
+        return new BookingDetail(rs.getObject("booking_id", UUID.class), rs.getString("user_id"),
+                rs.getString("status"), rs.getString("status_reason"), rs.getString("show_id"),
+                instant(rs, "show_starts_at"), List.of(), rs.getLong("amount_paise"), rs.getString("currency"),
+                instant(rs, "reserved_until"), instant(rs, "pay_by"), rs.getString("refund_status"),
+                (Long) rs.getObject("refund_paise"), (Long) rs.getObject("fee_paise"));
+    }
+
+    private List<BookingDetail> withSeats(List<BookingDetail> details) {
+        if (details.isEmpty()) {
+            return details;
+        }
+        Map<UUID, List<SeatLine>> seats = new java.util.HashMap<>();
+        String marks = String.join(", ", java.util.Collections.nCopies(details.size(), "?"));
+        jdbc.query("SELECT booking_id, seat_id, tier, price_paise FROM booking_seat WHERE booking_id IN (" + marks
+                + ") ORDER BY seat_id", (org.springframework.jdbc.core.RowCallbackHandler) rs ->
+                        seats.computeIfAbsent(rs.getObject("booking_id", UUID.class), k -> new ArrayList<>())
+                                .add(new SeatLine(rs.getString("seat_id"), rs.getString("tier"), rs.getLong("price_paise"))),
+                details.stream().map(BookingDetail::bookingId).toArray());
+        return details.stream().map(d -> new BookingDetail(d.bookingId(), d.userId(), d.status(), d.statusReason(),
+                d.showId(), d.showStartsAt(), seats.getOrDefault(d.bookingId(), List.of()), d.amountPaise(),
+                d.currency(), d.reservedUntil(), d.payBy(), d.refundStatus(), d.refundPaise(), d.feePaise())).toList();
     }
 
     /** Reads and row-locks a booking for the rest of the transaction. */

@@ -1,0 +1,14 @@
+{
+  "_comment": "Fixture behind ShowPricingPort until Catalog exists (sub-project 5). startsInHours is resolved once at load. Override the file with BOOKING_PRICING_FIXTURE.",
+  "shows": {
+    "show-demo-1": {
+      "showVersion": 1,
+      "status": "ON_SALE",
+      "startsInHours": 72,
+      "venueTz": "Asia/Kolkata",
+      "currency": "INR",
+      "tiers": { "GOLD": 25000, "SILVER": 15000 },
+      "seatTiers": { "A1": "GOLD", "A2": "GOLD", "A3": "GOLD", "B1": "SILVER", "B2": "SILVER", "B3": "SILVER" }
+    }
+  }
+}

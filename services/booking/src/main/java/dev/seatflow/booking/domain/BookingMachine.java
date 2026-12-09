@@ -155,6 +155,14 @@ public final class BookingMachine {
         return GRID[state.ordinal()][trigger.ordinal()];
     }
 
+    /**
+     * B1, the creation of a booking (RFC 0002 section 5.1): the only way to make the code {@code BookingStore.create}
+     * accepts, so a booking cannot be inserted in any state but the one B1 leaves it in.
+     */
+    public static Code created() {
+        return b(1);
+    }
+
     /** The status a transition leaves the booking in. */
     public static BookingStatus target(int transition) {
         return transitionOf(transition).to();

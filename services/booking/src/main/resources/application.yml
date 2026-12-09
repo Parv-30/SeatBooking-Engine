@@ -22,6 +22,10 @@ spring:
     default-schema: booking
     schemas: booking
     create-schemas: false
+  jackson:
+    deserialization:
+      # strict bodies: a field the API does not define (a price, an amount, a user id) is a 400, never ignored
+      fail-on-unknown-properties: true
   kafka:
     bootstrap-servers: ${KAFKA_BROKERS}
   lifecycle:
@@ -59,3 +63,34 @@ logging:
     json:
       add:
         service: booking
+
+booking:
+  pricing:
+    # empty: the classpath pricing-fixture.json (until Catalog exists)
+    fixture: ${BOOKING_PRICING_FIXTURE:}
+  policy:
+    fresh-for: 60s     # RFC 0002 6.2: at most 60 s old while Payment is up
+    max-stale: 24h     # ... and the last copy is served for at most 24 h while it is down (D18)
+
+payment:
+  base-url: ${PAYMENT_BASE_URL:http://payment:8080}
+  connect-timeout: 500ms
+  read-timeout: 3s
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      payment:
+        sliding-window-size: 20
+        minimum-number-of-calls: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        record-exceptions:
+          - java.io.IOException
+          - dev.seatflow.booking.payment.PaymentUnavailableException
+  bulkhead:
+    instances:
+      payment:
+        max-concurrent-calls: 10
+        max-wait-duration: 0
