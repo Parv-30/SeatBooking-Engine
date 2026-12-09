@@ -80,7 +80,7 @@ class ProviderVoidIT extends ProviderITBase {
     void crashDuringVoid(String mode) {
         UUID id = voidPending(REFERENCE);
         jdbc.update("UPDATE provider_payment SET void_mode = ? WHERE payment_id = ?", mode, id);
-        doThrow(new IllegalStateException("crash")).when(crashHooks).at(eq("after-void"), any());
+        doThrow(new IllegalStateException("crash")).when(crashHooks).at(eq("after-void-call"), any());
 
         sweepAgain();
         assertThat(status(id)).isEqualTo("VOID_PENDING");
