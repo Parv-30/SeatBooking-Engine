@@ -14,6 +14,10 @@
   <artifactId>seatflow-platform</artifactId>
   <name>seatflow-platform</name>
 
+  <properties>
+    <resilience4j.version>2.4.0</resilience4j.version>
+  </properties>
+
   <dependencies>
     <dependency>
       <groupId>dev.seatflow</groupId>
@@ -44,6 +48,13 @@
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-actuator</artifactId>
+    </dependency>
+
+    <!-- circuit breakers and bulkheads on outbound calls (CLAUDE.md section 8); the Boot 4 starter -->
+    <dependency>
+      <groupId>io.github.resilience4j</groupId>
+      <artifactId>resilience4j-spring-boot4</artifactId>
+      <version>${resilience4j.version}</version>
     </dependency>
 
     <!-- tests: real Postgres and Kafka -->

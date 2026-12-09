@@ -3,3 +3,4 @@ dev.seatflow.platform.security.ResourceServerAutoConfiguration
 dev.seatflow.platform.security.ServiceTokenAutoConfiguration
 dev.seatflow.platform.outbox.OutboxAutoConfiguration
 dev.seatflow.platform.inbox.InboxAutoConfiguration
+dev.seatflow.platform.admin.AdminAutoConfiguration
