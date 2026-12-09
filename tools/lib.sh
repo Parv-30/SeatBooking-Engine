@@ -8,6 +8,11 @@ COMPOSE_FILE="$ROOT/deploy/compose/docker-compose.yml"
 if command -v cygpath >/dev/null 2>&1; then COMPOSE_FILE="$(cygpath -m "$COMPOSE_FILE")"; fi
 # SEATFLOW_ENV_FILE, SEATFLOW_PROJECT and SEATFLOW_COMPOSE_OVERRIDE let a second stack run beside the
 # default one (own env file, own Compose project, own image tags and host ports). Unset = the defaults.
+# Same drive-path conversion for the two paths a caller may give as /d/... under Git Bash.
+if command -v cygpath >/dev/null 2>&1; then
+  [ -z "${SEATFLOW_COMPOSE_OVERRIDE:-}" ] || SEATFLOW_COMPOSE_OVERRIDE="$(cygpath -m "$SEATFLOW_COMPOSE_OVERRIDE")"
+  [ -z "${SEATFLOW_ENV_FILE:-}" ] || SEATFLOW_ENV_FILE="$(cygpath -m "$SEATFLOW_ENV_FILE")"
+fi
 ENV_FILE="${SEATFLOW_ENV_FILE:-$ROOT/deploy/compose/.env}"
 [ -f "$ENV_FILE" ] || ENV_FILE="$ROOT/deploy/compose/.env.example"
 set -a

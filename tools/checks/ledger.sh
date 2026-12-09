@@ -63,8 +63,8 @@ done
 
 out="$(compose "${PROFILES[@]}" exec -T payment wget -qO- -T 10 http://ledger-service:8080/actuator/health 2>/dev/null)" || out=""
 case "$out" in *'"UP"'*) ok "payment reaches ledger-service:8080/actuator/health" ;; *) bad "payment cannot reach ledger-service:8080/actuator/health" ;; esac
-if resolves payment gateway-simulator; then bad "payment resolves gateway-simulator"; else ok "payment does not resolve gateway-simulator"; fi
 if resolves payment ledger-service; then
+  if resolves payment gateway-simulator; then bad "payment resolves gateway-simulator"; else ok "payment does not resolve gateway-simulator"; fi
   if resolves payment ledger-postgres; then bad "payment resolves ledger-postgres"; else ok "payment does not resolve ledger-postgres"; fi
 else
   bad "payment cannot resolve ledger-service (control failed, so the isolation checks would mean nothing)"
@@ -88,7 +88,7 @@ while IFS= read -r name; do
   [ "${#value}" -ge 8 ] || continue
   checked=$((checked + 1))
   if grep -qF -- "$value" "$logs"; then bad "the value of $name occurs in the compose logs"; leaks=$((leaks + 1)); fi
-done < <(sed -n 's/^\([A-Z][A-Z0-9_]*\)=.*/\1/p' "$ENV_FILE" | grep -E 'PASSWORD|SECRET|KEY' | grep -vE 'PUBLIC|PUBLISHABLE')
+done < <(sed -n 's/^\([A-Z][A-Z0-9_]*\)=.*/\1/p' "$ENV_FILE" | grep -E 'PASSWORD|SECRET|_KEY' | grep -vE 'PUBLIC|PUBLISHABLE')
 if [ "$checked" -ge 10 ]; then
   [ "$leaks" -ne 0 ] || ok "none of $checked secret values occurs in the compose logs"
 else

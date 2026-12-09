@@ -196,6 +196,10 @@ jobs:
         run: make smoke
       - name: payment provider smoke checks
         run: make smoke-ledger
+      # The provider is not needed by test-int; stopping it keeps the runner from holding both stacks
+      # (memory, disk) while Testcontainers and Maven run. Core stays up.
+      - name: stop the payment provider
+        run: docker compose -f deploy/compose/docker-compose.yml --profile ledger stop
       - name: integration tests against the live stack
         shell: bash
         run: make test-int 2>&1 | tee test-int.log

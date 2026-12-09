@@ -14,6 +14,8 @@ make up            # Postgres, Redis, Kafka (+topics), Keycloak (+dev users) and
 make smoke         # infrastructure and service checks (incl. admission token accepted/revoked across services)
 make test          # Go and Java unit tests (use RACE= if no C compiler on Windows)
 make test-int      # Go integration tests against the running stack (pauses the service containers meanwhile, then restarts them), then the Java tests
+make up-ledger     # core plus the payment provider (ledger profile)
+make smoke-ledger  # payment provider checks (after make up-ledger)
 make down          # stop, keep data
 make reset         # stop and delete all data
 ```
