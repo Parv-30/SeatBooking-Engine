@@ -12,6 +12,8 @@ COPY ledger-service ledger-service
 RUN mvn -q -pl ledger-service -am package -DskipTests
 
 FROM ${RUN_IMAGE}
+# The pinned base ships sqlite-libs 3.53.4 (3 HIGH CVEs, fixed in 3.54.1): upgrade only that package.
+RUN apk upgrade --no-cache sqlite-libs
 # Alpine fixes that the base image does not carry yet (Trivy HIGH: CVE-2026-140044 busybox,
 # CVE-2026-107494 and CVE-2026-124709 openssl). Remove this line once the base image ships
 # busybox >= 1.37.0-r32 and openssl >= 3.5.10-r0.
