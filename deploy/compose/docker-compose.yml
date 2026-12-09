@@ -289,6 +289,8 @@ services:
       KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_HOST_PORT:-8080}/realms/seatflow
       KEYCLOAK_JWKS_URL: http://keycloak:8080/realms/seatflow/protocol/openid-connect/certs
       JAVA_TOOL_OPTIONS: *java-tool-options
+    # provider-edge reaches ledger-service only: no route to the card simulator or the ledger database.
+    networks: [default, provider-edge]
     ports:
       - "127.0.0.1:${PAYMENT_HOST_PORT:-8093}:8080"
     mem_limit: 640m
@@ -324,7 +326,133 @@ services:
     stop_grace_period: 45s
     healthcheck: *java-healthcheck
 
+  # ---- Profile "ledger": the payment provider (services/ledger). It shares no database, queue or
+  # topic with SeatFlow; the only link is HTTP between payment and ledger-service on provider-edge.
+  # Do not run it together with the standalone services/ledger stack.
+
+  ledger-postgres:
+    image: postgres:16.4
+    profiles: ["ledger"]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${LEDGER_DB_SUPERUSER_PASSWORD:?run make env to add the ledger secrets}
+      POSTGRES_DB: ledger_db
+      # Read by ledger-postgres/init/01-roles.sh on the first start of the volume.
+      LEDGER_DB_OWNER_PASSWORD: ${LEDGER_DB_OWNER_PASSWORD:?run make env to add the ledger secrets}
+      LEDGER_DB_APP_PASSWORD: ${LEDGER_DB_APP_PASSWORD:?run make env to add the ledger secrets}
+      SIM_DB_PASSWORD: ${SIM_DB_PASSWORD:?run make env to add the ledger secrets}
+    # terse: the DETAIL of a constraint violation quotes the failing row, card token included.
+    command: ["postgres", "-c", "log_error_verbosity=terse"]
+    networks: [provider]
+    volumes:
+      - ledger-pgdata:/var/lib/postgresql/data
+      - ./ledger-postgres/init:/docker-entrypoint-initdb.d:ro
+    mem_limit: 384m
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d ledger_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # No host port: it is reachable only on the provider and provider-edge networks.
+  ledger-service:
+    build:
+      context: ../../services/ledger
+      dockerfile: ledger-service/Dockerfile
+    image: seatflow/ledger-service:dev
+    profiles: ["ledger"]
+    depends_on:
+      ledger-postgres:
+        condition: service_healthy
+    environment:
+      SERVER_PORT: "8080"
+      DB_HOST: ledger-postgres
+      DB_PORT: "5432"
+      DB_NAME: ledger_db
+      DB_USER: ledger_app
+      DB_PASSWORD: ${LEDGER_DB_APP_PASSWORD:?run make env to add the ledger secrets}
+      # Flyway migrates as the owner; the service itself runs as ledger_app.
+      SPRING_FLYWAY_USER: ledger_owner
+      SPRING_FLYWAY_PASSWORD: ${LEDGER_DB_OWNER_PASSWORD:?run make env to add the ledger secrets}
+      # The Holds, FX and Transaction Processor services are not part of the fork.
+      HOLDS_ENABLED: "false"
+      FX_ENABLED: "false"
+      FX_TRANSFER_SWEEP_ENABLED: "false"
+      LEDGER_OUTBOX_ENABLED: "false"
+      LEDGER_API_LEGACY_ENABLED: "false"
+      LEDGER_MERCHANT_ENABLED: "true"
+      LEDGER_MERCHANT_SECRET_KEYS: ${LEDGER_MERCHANT_SECRET_KEYS:?run make env to add the ledger secrets}
+      LEDGER_WEBHOOK_SECRETS: ${LEDGER_WEBHOOK_SECRETS:?run make env to add the ledger secrets}
+      LEDGER_WEBHOOK_URL: http://payment:8080/v1/provider/webhooks
+      LEDGER_GATEWAY_URL: http://gateway-simulator:8084
+      LEDGER_GATEWAY_SERVICE_KEY: ${SIM_SERVICE_KEY:?run make env to add the ledger secrets}
+      JAVA_TOOL_OPTIONS: *java-tool-options
+    networks: [provider, provider-edge]
+    mem_limit: 512m
+    restart: unless-stopped
+    stop_grace_period: 45s
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/actuator/health > /dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 40s
+
+  # Only the public connector (card tokenization) is published. 8084, the internal card API, never is.
+  gateway-simulator:
+    build:
+      context: ../../services/ledger
+      dockerfile: gateway-simulator/Dockerfile
+    image: seatflow/gateway-simulator:dev
+    profiles: ["ledger"]
+    depends_on:
+      ledger-postgres:
+        condition: service_healthy
+    environment:
+      DB_HOST: ledger-postgres
+      DB_PORT: "5432"
+      DB_NAME: gateway_sim_db
+      DB_USER: sim_app
+      DB_PASSWORD: ${SIM_DB_PASSWORD:?run make env to add the ledger secrets}
+      # No bank rail, so no RabbitMQ.
+      SIM_LEGACY_ENABLED: "false"
+      SIM_PUBLIC_PORT: "8085"
+      SIM_SERVICE_KEY: ${SIM_SERVICE_KEY:?run make env to add the ledger secrets}
+      SIM_PUBLISHABLE_KEYS: ${LEDGER_PUBLISHABLE_KEY:?run make env to add the ledger secrets}
+      SIM_CORS_ALLOWED_ORIGINS: http://localhost:5173
+      SIM_TOKENIZE_PER_MINUTE: ${SIM_TOKENIZE_PER_MINUTE:-30}
+      SIM_TOKENIZE_BURST: ${SIM_TOKENIZE_BURST:-10}
+      # Failure scenarios: off unless a test run sets them (see the simulator's README).
+      SIM_SCENARIO_HEADER_ENABLED: ${SIM_SCENARIO_HEADER_ENABLED:-false}
+      SIM_SCENARIO_AUTHORIZE: ${SIM_SCENARIO_AUTHORIZE:-}
+      SIM_SCENARIO_CAPTURE: ${SIM_SCENARIO_CAPTURE:-}
+      SIM_SCENARIO_VOID: ${SIM_SCENARIO_VOID:-}
+      SIM_SCENARIO_REFUND: ${SIM_SCENARIO_REFUND:-}
+      SIM_TIMEOUT_MS: ${SIM_TIMEOUT_MS:-10000}
+      JAVA_TOOL_OPTIONS: *java-tool-options
+    networks: [provider]
+    ports:
+      - "127.0.0.1:${SIM_PUBLIC_HOST_PORT:-8095}:8085"
+    mem_limit: 384m
+    restart: unless-stopped
+    stop_grace_period: 45s
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8084/actuator/health > /dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 40s
+
+networks:
+  default:
+  # All ledger containers.
+  provider:
+  # ledger-service and payment only.
+  provider-edge:
+
 volumes:
   pgdata:
   redisdata:
   kafkadata:
+  ledger-pgdata:
