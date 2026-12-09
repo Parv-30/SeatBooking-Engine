@@ -7,9 +7,16 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
- * Wraps the work of an admin endpoint. A failure is audited as {@code AdminActionFailed} in a new
+ * <b>Contract: call {@link #run} outside any transaction.</b> The failure audit runs in its own
+ * transaction and takes the {@code aggregate_seq} row of the target; called inside the endpoint's
+ * transaction, which may already hold that row, it would wait for a lock that this very thread
+ * holds (and needs a second pool connection). {@code run} therefore fails fast with an
+ * {@link IllegalStateException} if a transaction is active; open the transaction inside {@code work}.
+ *
+ * <p>Wraps the work of an admin endpoint. A failure is audited as {@code AdminActionFailed} in a new
  * transaction (so it survives the rollback of the business one), then rethrown. Success is audited
  * by the business event itself; denials by {@link AdminDeniedAuditor}.
  */
@@ -24,9 +31,13 @@ public final class AdminGuard {
     }
 
     public <T> T run(Authentication auth, String action, String targetId, String reasonCode, Supplier<T> work) {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException(
+                    "AdminGuard.run must be called outside a transaction (open it inside the work supplier)");
+        }
         try {
             return work.get();
-        } catch (RuntimeException | Error e) {
+        } catch (RuntimeException e) {
             String result = e instanceof ApiException api ? api.code() : "INTERNAL";
             try {
                 audit.write("AdminActionFailed", actor(auth), action, targetId, result, reasonCode);

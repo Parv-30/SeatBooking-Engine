@@ -30,6 +30,17 @@ class BackoffTest {
     }
 
     @Test
+    void rejectsNaNAndBadConfiguration() {
+        assertThatThrownBy(() -> Backoff.CHECKOUT.delay(1, Double.NaN)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Backoff(Duration.ZERO, Duration.ofSeconds(1)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Backoff(Duration.ofSeconds(2), Duration.ofSeconds(1)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Backoff(null, Duration.ofSeconds(1)))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void rejectsOutOfRangeInput() {
         assertThatThrownBy(() -> Backoff.CHECKOUT.delay(-1, 0.5)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> Backoff.CHECKOUT.delay(1, 1.5)).isInstanceOf(IllegalArgumentException.class);
