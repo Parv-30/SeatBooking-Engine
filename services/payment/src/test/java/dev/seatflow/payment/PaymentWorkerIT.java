@@ -343,6 +343,9 @@ class PaymentWorkerIT {
         assertThat(f.jdbc.queryForObject("SELECT amount_paise FROM refund WHERE booking_id = ?", Long.class, booking))
                 .isEqualTo(WorkerFixture.AMOUNT);
         assertThat(f.events("RefundCreated", payment)).isEqualTo(1);
+        // the same label as BookingEventConsumer and OwedRefunds use for a closed booking
+        assertThat(f.jdbc.queryForObject("SELECT trigger FROM refund WHERE booking_id = ?", String.class, booking))
+                .isEqualTo("COMPENSATION");
     }
 
     @Test
@@ -415,6 +418,15 @@ class PaymentWorkerIT {
         assertThat(f.events("PaymentSettled", payment)).isZero();
         assertThat(f.events("LedgerTransactionPosted", payment)).isZero();
         assertThat(f.events("PaymentMismatched", payment)).isEqualTo(1);
+        assertThat(f.events("PaymentCaptured", payment)).isZero();
+        assertThat(f.jdbc.queryForObject("SELECT card_token FROM payment WHERE payment_id = ?", String.class, payment))
+                .isNull();
+        // the USD posting cannot go back through the INR provider: the refund is recorded and escalated
+        var refund = f.jdbc.queryForMap("SELECT amount_paise, reserved_paise, status FROM refund WHERE payment_id = ?",
+                payment);
+        assertThat(refund.get("amount_paise")).isEqualTo(45000L);
+        assertThat(refund.get("reserved_paise")).isEqualTo(0L);
+        assertThat(refund.get("status")).isEqualTo("FAILED_ESCALATED");
     }
 
     @Test

@@ -112,7 +112,13 @@ public class PaymentWorker implements SmartLifecycle {
             handle(id);
             handled++;
         }
-        verifier.sweep(BATCH);                                 // wrong-amount payments whose verifying query is due
+        if (!stopping) {
+            try {
+                verifier.sweep(BATCH);                         // wrong-amount payments whose verifying query is due
+            } catch (RuntimeException e) {
+                LOG.atError().setCause(e).log("mismatch verification pass failed, will retry");
+            }
+        }
         if (ticks++ % sweepEvery == 0) {
             owedRefunds.sweep(BATCH);
         }

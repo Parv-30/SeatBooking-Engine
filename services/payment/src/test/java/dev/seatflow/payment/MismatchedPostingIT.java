@@ -179,6 +179,8 @@ class MismatchedPostingIT {
         assertThat(refund.get("status")).isEqualTo("FAILED_ESCALATED");
         assertThat(refund.get("escalation_reason")).isEqualTo("REJECTED_CURRENCY");
         assertThat(refund.get("reserved_paise")).isEqualTo(0L);
+        assertThat(refund.get("amount_paise")).isEqualTo(40000L);
+        assertThat(row.get("escalated_at")).isNotNull();
         assertThat(f.w.events("RefundFailedEscalated", payment)).isEqualTo(1);
         assertThat(f.w.events("PaymentMismatched", payment)).isEqualTo(1);
     }
@@ -210,9 +212,79 @@ class MismatchedPostingIT {
 
         f.verifier.sweep(10);
 
-        assertThat(f.row(payment).get("escalation_reason")).isNull();
-        assertThat(f.row(payment).get("verify_due_at")).isNull();
+        // money moved for another record: durable and listable, no refund, no status change
+        var row = f.row(payment);
+        assertThat(row.get("escalation_reason")).isEqualTo("MISMATCH_OTHER");
+        assertThat(row.get("escalated_at")).isNotNull();
+        assertThat(row.get("verify_due_at")).isNull();
         assertThat(f.refunds(payment)).isZero();
         assertThat(f.w.status(payment)).isEqualTo("CAPTURED");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0|INR", "40000|usd", "40000|"})
+    void aPostingThatCannotBeRefundedIsEscalatedDurably(String posted) throws Exception {
+        UUID payment = f.captured();
+        wrongAmountWebhook(payment, 40000, "INR");
+        String[] parts = posted.split("\\|", -1);
+        provider(Long.parseLong(parts[0]), parts[1]);
+
+        f.verifier.sweep(10);
+
+        var row = f.row(payment);
+        assertThat(row.get("escalation_reason")).isEqualTo("MISMATCH_UNREFUNDABLE");
+        assertThat(row.get("escalated_at")).isNotNull();
+        assertThat(row.get("verify_due_at")).isNull();
+        assertThat(row.get("status")).isEqualTo("CAPTURED");
+        assertThat(f.refunds(payment)).isZero();
+        assertThat(f.w.events("PaymentSettled", payment)).isZero();
+    }
+
+    @Test
+    void aWrongPostingOnASettledPaymentIsEscalatedNotRefunded() throws Exception {
+        UUID payment = f.captured();
+        wrongAmountWebhook(payment, 40000, "INR");
+        f.w.jdbc.update("UPDATE payment SET status = 'SETTLED' WHERE payment_id = ?", payment);
+        provider(40000, "INR");
+
+        f.verifier.sweep(10);
+
+        assertThat(f.row(payment).get("escalation_reason")).isEqualTo("MISMATCH_UNREFUNDABLE");
+        assertThat(f.row(payment).get("escalated_at")).isNotNull();
+        assertThat(f.refunds(payment)).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"404", "processing", "failed", "503"})
+    void aVerificationThatNeverGetsAnAnswerIsEscalatedAfterTheBound(String answer) throws Exception {
+        UUID payment = f.captured();
+        wrongAmountWebhook(payment, 40000, "INR");
+        switch (answer) {
+            case "404" -> f.w.stub.raw("by-reference", 404, "{\"code\":\"NOT_FOUND\",\"message\":\"none\"}");
+            case "503" -> f.w.stub.raw("by-reference", 503, "{\"code\":\"DOWN\",\"message\":\"x\"}");
+            default -> f.w.stub.raw("by-reference", 200, "{\"paymentId\":\"" + Webhooks.PROVIDER_PAYMENT
+                    + "\",\"reference\":\"" + StubProvider.EXAMPLE_REFERENCE + "\",\"status\":\"" + answer
+                    + "\",\"amountMinor\":45000,\"currency\":\"INR\",\"attention\":false"
+                    + ("failed".equals(answer) ? ",\"failureCode\":\"DECLINED\"" : "") + "}");
+        }
+
+        // below the bound: retried, quietly, with no escalation yet
+        f.w.jdbc.update("UPDATE payment SET retry_count = 5 WHERE payment_id = ?", payment);
+        f.verifier.sweep(10);
+        assertThat(f.row(payment).get("escalated_at")).isNull();
+        assertThat(f.row(payment).get("verify_due_at")).isNotNull();
+
+        // at the bound: listed for a human, verification stops, still nothing refunded or settled
+        f.w.jdbc.update("UPDATE payment SET retry_count = 20, verify_due_at = now() - interval '1 second', "
+                + "lease_owner = NULL, lease_expires_at = NULL WHERE payment_id = ?", payment);
+        f.verifier.sweep(10);
+
+        var row = f.row(payment);
+        assertThat(row.get("escalation_reason")).isEqualTo("VERIFY_INCONCLUSIVE");
+        assertThat(row.get("escalated_at")).isNotNull();
+        assertThat(row.get("verify_due_at")).isNull();
+        assertThat(row.get("status")).isEqualTo("CAPTURED");
+        assertThat(f.refunds(payment)).isZero();
+        assertThat(f.w.events("PaymentSettled", payment)).isZero();
     }
 }

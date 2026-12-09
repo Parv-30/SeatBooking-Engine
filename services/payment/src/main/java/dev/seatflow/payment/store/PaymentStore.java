@@ -336,6 +336,19 @@ public class PaymentStore {
                 delay.toMillis() / 1000.0, paymentId, owner);
     }
 
+    /**
+     * A payment where money may have moved needs a human and the machine has no move for it (another payment's
+     * record, a posting that cannot be refunded, a verification that never got an answer): record it durably so
+     * it can always be listed. The first reason wins; no status change. Also ends the verification.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void escalateManual(Decision decision, UUID paymentId, String reason) {
+        if (decision.action() != Decision.Action.QUARANTINE) throw wrong(decision, "QUARANTINE");
+        jdbc.update("UPDATE payment SET escalated_at = coalesce(escalated_at, clock_timestamp()), "
+                + "escalation_reason = coalesce(escalation_reason, ?), verify_due_at = NULL, lease_owner = NULL, "
+                + "lease_expires_at = NULL, version = version + 1 WHERE payment_id = ?", reason, paymentId);
+    }
+
     /** Nothing more to verify (settled, mismatched, or left to manual action): stop the verification. */
     @Transactional(propagation = Propagation.MANDATORY)
     public void clearVerify(UUID paymentId) {

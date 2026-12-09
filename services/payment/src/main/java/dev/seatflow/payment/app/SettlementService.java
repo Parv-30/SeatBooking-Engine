@@ -84,7 +84,10 @@ public class SettlementService {
         if (settled.row().refundOnSettle()) {
             // The booking was already closed (or the payment had failed): the 100% refund is created in this
             // transaction, under the caller's locks.
-            refunds.create(settled.row(), RefundCommand.full(w.bookingId(), SYSTEM, EventContext.NONE));
+            // P9 is the system's own decision (SYSTEM); a booking that closed meanwhile is the compensation case
+            // BookingEventConsumer and OwedRefunds label COMPENSATION, so the audit trail names it one way.
+            refunds.create(settled.row(), RefundCommand.full(w.bookingId(), forced ? SYSTEM : OwedRefunds.TRIGGER,
+                    EventContext.NONE));
         }
         return new Applied(w.status(), PaymentStatus.SETTLED, decision);
     }

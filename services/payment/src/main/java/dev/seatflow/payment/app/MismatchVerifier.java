@@ -41,6 +41,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class MismatchVerifier {
 
     static final Duration LEASE = Duration.ofSeconds(30);
+    /** Inconclusive verifications (no record, processing, failed) tolerated before the payment is escalated. */
+    static final int MAX_INCONCLUSIVE = 20;
     private static final Logger LOG = LoggerFactory.getLogger(MismatchVerifier.class);
 
     private final PaymentStore payments;
@@ -100,8 +102,12 @@ public class MismatchVerifier {
         }
         if (!(answer instanceof Succeeded s)) {
             // unreachable (Uncertain), no record yet (NotFound), processing or failed: not a clear answer, never a refund
+            if (w.retryCount() >= MAX_INCONCLUSIVE) {
+                escalate(w, "VERIFY_INCONCLUSIVE", "verification never got a conclusive answer");
+                return;
+            }
             LOG.atWarn().addKeyValue("paymentId", paymentId).addKeyValue("answer", answer.getClass().getSimpleName())
-                    .addKeyValue("alert", true).log("verification query is not conclusive, will retry");
+                    .addKeyValue("attempt", w.retryCount()).log("verification query is not conclusive, will retry");
             payments.rescheduleVerify(paymentId, owner, delay(w.retryCount()));
             return;
         }
@@ -112,11 +118,8 @@ public class MismatchVerifier {
                 payments.clearVerify(paymentId);
             }
             case WRONG_AMOUNT -> mismatch(w, p);
-            case OTHER -> {
-                LOG.atError().addKeyValue("paymentId", paymentId).addKeyValue("alert", true)
-                        .log("verification found a record that is not this payment's: left for manual action");
-                payments.clearVerify(paymentId);
-            }
+            case OTHER -> escalate(w, "MISMATCH_OTHER",
+                    "verification found a record that is not this payment's: left for manual action");
         }
     }
 
@@ -127,9 +130,7 @@ public class MismatchVerifier {
         boolean refundable = p.amountMinor() > 0 && p.currency() != null && p.currency().matches("[A-Z]{3}");
         if (decision.action() != Decision.Action.QUARANTINE || decision.effect() != Decision.Effect.VERIFY_P10
                 || !refundable) {
-            LOG.atError().addKeyValue("paymentId", w.paymentId()).addKeyValue("state", w.status())
-                    .addKeyValue("alert", true).log("wrong amount or currency posted: left for manual action");
-            payments.clearVerify(w.paymentId());
+            escalate(w, "MISMATCH_UNREFUNDABLE", "wrong amount or currency posted: left for manual action");
             return;
         }
         if (!payments.toMismatched(decision, w, p.paymentId(), p.ledgerTransactionId(), p.amountMinor(),
@@ -145,6 +146,15 @@ public class MismatchVerifier {
                 .addKeyValue("expectedPaise", w.row().amountPaise()).addKeyValue("postedPaise", p.amountMinor())
                 .addKeyValue("postedCurrency", p.currency()).addKeyValue("alert", "PAYMENT_MISMATCH")
                 .log("the provider posted another amount or currency: refunding exactly what was posted");
+    }
+
+    /** Durable, listable record that a human must look at this payment (RFC 0002 K10); ends the verification. */
+    private void escalate(PaymentWork w, String reason, String message) {
+        Decision decision = PaymentMachine.decide(w.status(), PaymentTrigger.POSTED_OTHER_MISMATCH,
+                SettlementService.postedContext(w));
+        payments.escalateManual(decision, w.paymentId(), reason);
+        LOG.atError().addKeyValue("paymentId", w.paymentId()).addKeyValue("state", w.status())
+                .addKeyValue("reason", reason).addKeyValue("alert", true).log(message);
     }
 
     private static Duration delay(int attempt) {
