@@ -213,4 +213,13 @@ class ServiceTokenIT {
         assertThat(new ServiceClientProperties(URI.create("http://x/token"), "id", SECRET).toString())
                 .doesNotContain(SECRET);
     }
+
+    @Test
+    void invalidateMakesTheNextCallFetchANewToken() {
+        assertThat(provider.token()).isEqualTo("token-1");
+        assertThat(provider.token()).as("cached").isEqualTo("token-1");
+        provider.invalidate();
+        assertThat(provider.token()).isEqualTo("token-2");
+        assertThat(requests.get()).isEqualTo(2);
+    }
 }

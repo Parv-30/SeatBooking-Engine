@@ -72,6 +72,19 @@ booking:
     fresh-for: 60s     # RFC 0002 6.2: at most 60 s old while Payment is up
     max-stale: 24h     # ... and the last copy is served for at most 24 h while it is down (D18)
 
+  pay-margin: 60s      # RFC 0002 section 3: pay_by = reservedUntil - 60 s
+  saga:
+    lease: 30s
+    inline-budget: 3s  # RFC 0002 6.2: one inline reserve attempt, then the client polls (0 = none)
+    sweep:
+      enabled: true
+      interval-ms: 5000
+
+seat:
+  base-url: ${SEAT_BASE_URL:http://seat:8080}
+  connect-timeout: 500ms
+  read-timeout: 3s
+
 payment:
   base-url: ${PAYMENT_BASE_URL:http://payment:8080}
   connect-timeout: 500ms
@@ -89,8 +102,22 @@ resilience4j:
         record-exceptions:
           - java.io.IOException
           - dev.seatflow.booking.payment.PaymentUnavailableException
+      seat:
+        # a Seat that answers 5xx or not at all is counted; its expected 503s (GENERATION_RECOVERING) pass quickly,
+        # so the window is wider than Payment's: a short blip must not shut the reserve path
+        sliding-window-size: 20
+        minimum-number-of-calls: 20
+        failure-rate-threshold: 60
+        wait-duration-in-open-state: 5s
+        permitted-number-of-calls-in-half-open-state: 3
+        record-exceptions:
+          - java.io.IOException
+          - dev.seatflow.booking.seat.SeatUnavailableException
   bulkhead:
     instances:
+      seat:
+        max-concurrent-calls: 20
+        max-wait-duration: 0
       payment:
         max-concurrent-calls: 10
         max-wait-duration: 0
