@@ -193,9 +193,9 @@ wait_until() {
 }
 
 # ---- the webhook sink ----
-sink_json() { curl -s --max-time 5 "$SINK_URL/received"; }
+sink_json() { curl -sf --max-time 5 "$SINK_URL/received"; }
 # ids of the webhook events the sink acknowledged (verified signature), one per line, sorted
-sink_ids() { sink_json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const r=JSON.parse(s);console.log([...new Set(r.filter(x=>x.verified).map(x=>x.id))].sort().join("\n"))}catch(e){}})'; }
+sink_ids() { strict sink_json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const r=JSON.parse(s);console.log([...new Set(r.filter(x=>x.verified).map(x=>x.id))].sort().join("\n"))}catch(e){}})'; }
 sink_bad_signatures() { sink_json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).filter(x=>!x.verified).length)}catch(e){console.log(-1)}})'; }
 
 # ---- the invariants ----
@@ -224,34 +224,43 @@ assert_invariants() {
 }
 
 # End-state checks beyond the shared invariants: the ledger and the card network agree, per payment.
+# A query that cannot run must fail the check that needed it, not read as "nothing missing".
+SQL_FLAG="$T17_WORK/query-failed"
+strict() { local out; if out="$("$@")"; then [ -z "$out" ] || echo "$out"; else : > "$SQL_FLAG"; return 1; fi; }
+assert_no_query_failed() { if [ -e "$SQL_FLAG" ]; then bad "$1: a database or sink query failed, so the comparison above proves nothing"; rm -f "$SQL_FLAG"; else ok "$1: every comparison query ran"; fi; }
+
 assert_card_and_ledger_agree() {
   local n="$1" v missing
-  v="$(ledger_sql "SELECT count(*) FROM provider_payment p WHERE p.status='SUCCEEDED' AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.idempotency_key='pay:'||p.payment_id AND t.transaction_type='CHARGE' AND t.status='POSTED')")"
+  rm -f "$SQL_FLAG"
+  v="$(strict ledger_sql "SELECT count(*) FROM provider_payment p WHERE p.status='SUCCEEDED' AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.idempotency_key='pay:'||p.payment_id AND t.transaction_type='CHARGE' AND t.status='POSTED')")"
   assert_eq "$n: every succeeded payment has its CHARGE" 0 "$v"
-  v="$(ledger_sql "SELECT count(*) FROM transactions t WHERE t.idempotency_key LIKE 'pay:%' AND NOT EXISTS (SELECT 1 FROM provider_payment p WHERE 'pay:'||p.payment_id=t.idempotency_key AND p.status='SUCCEEDED')")"
+  v="$(strict ledger_sql "SELECT count(*) FROM transactions t WHERE t.idempotency_key LIKE 'pay:%' AND NOT EXISTS (SELECT 1 FROM provider_payment p WHERE 'pay:'||p.payment_id=t.idempotency_key AND p.status='SUCCEEDED')")"
   assert_eq "$n: every CHARGE belongs to a succeeded payment" 0 "$v"
   # Every succeeded payment was captured at the card exactly once (a second success is impossible by the index).
-  missing="$(comm -23 <(ledger_sql "SELECT payment_id FROM provider_payment WHERE status='SUCCEEDED'" | sort) \
-    <(sim_sql "SELECT replace(scope, ':capture', '') FROM sim_operation WHERE status='SUCCEEDED' AND scope LIKE '%:capture'" | sort) | grep -c . || true)"
+  missing="$(comm -23 <(strict ledger_sql "SELECT payment_id FROM provider_payment WHERE status='SUCCEEDED'" | sort) \
+    <(strict sim_sql "SELECT replace(scope, ':capture', '') FROM sim_operation WHERE status='SUCCEEDED' AND scope LIKE '%:capture'" | sort) | grep -c . || true)"
   assert_eq "$n: every succeeded payment was captured at the card" 0 "$missing"
   # A card refund the ledger shows as SUCCEEDED happened once; every refund the ledger posted was also made at the card.
-  missing="$(comm -23 <(ledger_sql "SELECT refund_id FROM provider_refund WHERE status='SUCCEEDED'" | sort) \
-    <(sim_sql "SELECT replace(scope, ':refund', '') FROM sim_operation WHERE status='SUCCEEDED' AND scope LIKE '%:refund'" | sort) | grep -c . || true)"
+  missing="$(comm -23 <(strict ledger_sql "SELECT refund_id FROM provider_refund WHERE status='SUCCEEDED'" | sort) \
+    <(strict sim_sql "SELECT replace(scope, ':refund', '') FROM sim_operation WHERE status='SUCCEEDED' AND scope LIKE '%:refund'" | sort) | grep -c . || true)"
   assert_eq "$n: every succeeded refund was made at the card" 0 "$missing"
-  v="$(ledger_sql "SELECT count(*) FROM provider_refund r WHERE r.status='SUCCEEDED' AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.idempotency_key='rfnd:'||r.refund_id AND t.transaction_type='REFUND' AND t.status='POSTED')")"
+  v="$(strict ledger_sql "SELECT count(*) FROM provider_refund r WHERE r.status='SUCCEEDED' AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.idempotency_key='rfnd:'||r.refund_id AND t.transaction_type='REFUND' AND t.status='POSTED')")"
   assert_eq "$n: every succeeded refund has its REFUND posting" 0 "$v"
-  v="$(ledger_sql "SELECT count(*) FROM transactions t WHERE t.idempotency_key LIKE 'rfnd:%' AND NOT EXISTS (SELECT 1 FROM provider_refund r WHERE 'rfnd:'||r.refund_id=t.idempotency_key AND r.status='SUCCEEDED')")"
+  v="$(strict ledger_sql "SELECT count(*) FROM transactions t WHERE t.idempotency_key LIKE 'rfnd:%' AND NOT EXISTS (SELECT 1 FROM provider_refund r WHERE 'rfnd:'||r.refund_id=t.idempotency_key AND r.status='SUCCEEDED')")"
   assert_eq "$n: every REFUND posting belongs to a succeeded refund" 0 "$v"
+  assert_no_query_failed "$n"
 }
 
 # Webhooks the sink holds must be exactly the ones the ledger marked DELIVERED (each delivered, none invented).
 assert_sink_matches_ledger() {
   local n="$1" ledger sink missing
-  ledger="$(ledger_sql "SELECT id FROM webhook_event WHERE status='DELIVERED' ORDER BY id")"
-  sink="$(sink_ids)"
+  rm -f "$SQL_FLAG"
+  ledger="$(strict ledger_sql "SELECT id FROM webhook_event WHERE status='DELIVERED' ORDER BY id")"
+  sink="$(sink_ids)"; [ -n "$ledger" ] || [ -n "$sink" ] || true
   missing="$(comm -23 <(echo "$ledger" | sort) <(echo "$sink" | sort) | grep -c . || true)"
   assert_eq "$n: every delivered webhook_event reached the sink" 0 "$missing"
   assert_eq "$n: the sink saw no bad signature" 0 "$(sink_bad_signatures)"
+  assert_no_query_failed "$n"
 }
 
 scenario_summary() {
