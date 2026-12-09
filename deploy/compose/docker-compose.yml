@@ -288,6 +288,14 @@ services:
       KAFKA_BROKERS: kafka:19092
       KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_HOST_PORT:-8080}/realms/seatflow
       KEYCLOAK_JWKS_URL: http://keycloak:8080/realms/seatflow/protocol/openid-connect/certs
+      # The provider (profile "ledger"). Payment refuses to start without a base URL and a key, so they are
+      # always set. Core alone: ledger-service does not exist, Payment starts anyway (readiness is Postgres
+      # only) and its provider calls fail as "unavailable" (retried, never FAILED) until the ledger profile is up.
+      # PROVIDER_API_KEY must equal the Ledger's first LEDGER_MERCHANT_SECRET_KEYS entry and PROVIDER_WEBHOOK_SECRETS
+      # its LEDGER_WEBHOOK_SECRETS; make env generates each pair from one value.
+      PROVIDER_BASE_URL: http://ledger-service:8080
+      PROVIDER_API_KEY: ${PROVIDER_API_KEY:?run make env to add the ledger secrets}
+      PROVIDER_WEBHOOK_SECRETS: ${PROVIDER_WEBHOOK_SECRETS:?run make env to add the ledger secrets}
       JAVA_TOOL_OPTIONS: *java-tool-options
     # provider-edge reaches ledger-service only: no route to the card simulator or the ledger database.
     networks: [default, provider-edge]
