@@ -116,12 +116,22 @@ public class BookingStore {
                 userId, idempotencyKey).stream().findFirst();
     }
 
+    /**
+     * The keys of the {@code cancellation} document that the booking view reads for the refund amount and fee. The
+     * cancel decision (Task 36) must write the document with exactly these names, from these constants.
+     */
+    public static final String CANCELLATION_REFUND_KEY = "refundPaise";
+    public static final String CANCELLATION_FEE_KEY = "feePaise";
+
+    private static String numberOf(String key, String alias) {
+        return "CASE WHEN jsonb_typeof(cancellation->'" + key + "') = 'number' THEN (cancellation->>'" + key
+                + "')::bigint END AS " + alias;
+    }
+
     private static final String DETAIL = "SELECT booking_id, user_id, status, status_reason, show_id, show_starts_at, "
             + "amount_paise, currency, reserved_until, pay_by, refund_status, "
-            + "CASE WHEN jsonb_typeof(cancellation->'refundPaise') = 'number' THEN (cancellation->>'refundPaise')::bigint END "
-            + "AS refund_paise, "
-            + "CASE WHEN jsonb_typeof(cancellation->'feePaise') = 'number' THEN (cancellation->>'feePaise')::bigint END "
-            + "AS fee_paise FROM booking ";
+            + numberOf(CANCELLATION_REFUND_KEY, "refund_paise") + ", "
+            + numberOf(CANCELLATION_FEE_KEY, "fee_paise") + " FROM booking ";
 
     /** One booking for a read, with its seats (no row lock). */
     public Optional<BookingDetail> detail(UUID bookingId) {

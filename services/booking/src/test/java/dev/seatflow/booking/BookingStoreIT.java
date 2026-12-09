@@ -429,4 +429,24 @@ class BookingStoreIT {
         assertThat(jdbc.queryForObject("SELECT status FROM booking WHERE booking_id = ?", String.class,
                 newBooking.bookingId())).isEqualTo("PENDING");
     }
+
+    @Test
+    void theViewReadsTheRefundAmountsUnderTheSharedCancellationKeys() {
+        UUID id = insert("CANCELLED");
+        jdbc.update("UPDATE booking SET refund_status = 'PENDING', cancellation = ?::jsonb WHERE booking_id = ?",
+                "{\"" + BookingStore.CANCELLATION_REFUND_KEY + "\":45000,\"" + BookingStore.CANCELLATION_FEE_KEY
+                        + "\":5000,\"slab\":90}", id);
+        var detail = bookings.detail(id).orElseThrow();
+        assertThat(detail.refundPaise()).isEqualTo(45000L);
+        assertThat(detail.feePaise()).isEqualTo(5000L);
+        assertThat(detail.refundStatus()).isEqualTo("PENDING");
+
+        // a document without the keys (any other spelling) shows no amounts rather than wrong ones
+        UUID other = insert("CANCELLED");
+        jdbc.update("UPDATE booking SET refund_status = 'PENDING', cancellation = '{\"refund\":1,\"fee\":2}'::jsonb "
+                + "WHERE booking_id = ?", other);
+        assertThat(bookings.detail(other).orElseThrow().refundPaise()).isNull();
+        assertThat(BookingStore.CANCELLATION_REFUND_KEY).isEqualTo("refundPaise");
+        assertThat(BookingStore.CANCELLATION_FEE_KEY).isEqualTo("feePaise");
+    }
 }
