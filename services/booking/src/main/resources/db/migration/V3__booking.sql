@@ -21,7 +21,13 @@ CREATE TABLE booking (
   cancellation jsonb,
   idempotency_key text NOT NULL, request_hash char(64) NOT NULL, correlation_id text NOT NULL, trace_id text NOT NULL,
   version bigint NOT NULL DEFAULT 0, created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now(), UNIQUE (user_id, idempotency_key));
+  updated_at timestamptz NOT NULL DEFAULT now(), UNIQUE (user_id, idempotency_key),
+  -- backstops for invariant 2 and the cancel flow, whatever code writes the row: no seat confirmation without a
+  -- recorded settlement, no cancellation without its decision data
+  CONSTRAINT booking_confirm_needs_settlement
+    CHECK (status NOT IN ('CONFIRMING_SEATS','CONFIRMED') OR payment_settled_at IS NOT NULL),
+  CONSTRAINT booking_cancel_needs_decision
+    CHECK (status NOT IN ('CANCELLATION_PENDING','CANCELLED') OR cancellation IS NOT NULL));
 CREATE INDEX booking_status_idx ON booking (status, updated_at);
 -- Sweepers (RFC 0002 6.7): each looks at one status group ordered by its own deadline.
 CREATE INDEX booking_reserve_deadline ON booking (reserve_deadline) WHERE status IN ('PENDING','RESERVING_SEATS');

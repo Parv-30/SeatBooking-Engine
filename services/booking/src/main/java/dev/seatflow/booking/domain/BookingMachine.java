@@ -81,8 +81,10 @@ public final class BookingMachine {
         // CM: B21 only while payment_settled_at is null, decided in decide()
         row(Trigger.PAYMENT_FAILED, X, X, b(7), b(7), X, X, S, S, b(21), S, S, X, X, S);
         row(Trigger.OUTCOME_UNKNOWN, X, X, b(8), S, S, S, S, S, S, S, S, S, S, S);
+        // AP: B8 only with a payment requested, decided in decide()
         row(Trigger.FLAG_LEAD, S, S, b(8), S, F, S, S, S, S, S, S, S, S, S);
         row(Trigger.UNKNOWN_DEADLINE, S, S, S, b(13), S, S, S, S, S, S, S, S, S, S);
+        // AP: B9 only without a payment request, decided in decide()
         row(Trigger.UNPAID_EXPIRY, S, S, b(9), S, S, S, S, S, S, S, S, S, S, S);
         // AP: B9 without a payment request, B12 with one, decided in decide()
         row(Trigger.SEATS_EXPIRED, S, b(4), b(9), b(12), S, X, S, S, S, S, S, X, S, S);
@@ -119,16 +121,33 @@ public final class BookingMachine {
     }
 
     /**
-     * The cell for one state and trigger. Two cells are conditional on persisted facts: SEATS_EXPIRED in AP is B9
-     * without a payment request and B12 with one; PAYMENT_FAILED in CM is B21 only while no payment settled
-     * (otherwise a late failure must not undo a settled payment, so it is stale).
+     * The cell for one state and trigger. Persisted-fact guards are decided here so no caller can lose them: in AP,
+     * FLAG_LEAD is B8 only with a payment requested and UNPAID_EXPIRY is B9 only without one (else stale);
+     * SEATS_EXPIRED in AP is B9 without a payment request and B12 with one; PAYMENT_FAILED in CM is B21 only while
+     * no payment settled (otherwise stale: a late failure must not undo a settled payment).
+     *
+     * <p>Guards that need a clock or amounts stay with whoever raises the trigger, because this function has
+     * neither: B3 (time left after reserve), the timing of B8 ({@code now >= reservedUntil - flag-lead}), B13
+     * ({@code now >= unknownDeadline}), B5 ({@code now < pay_by}), and B6's amount, currency and booking match.
+     *
+     * <p>RFC 5.1: a PaymentSettled or PaymentMismatched whose cell is stale in CM, RP or RD still sets
+     * {@code payment_settled_at} when it is null (so B21 stays closed). That is not a status move, so the caller
+     * applies it with {@code BookingStore.markPaymentSettled} after a STALE answer.
      */
     public static Code decide(BookingStatus state, Trigger trigger, Facts facts) {
         if (state == null || trigger == null || facts == null) {
             throw new IllegalArgumentException("state, trigger and facts are required");
         }
-        if (trigger == Trigger.SEATS_EXPIRED && state == AWAITING_PAYMENT) {
-            return facts.paymentRequested() ? b(12) : b(9);
+        if (state == AWAITING_PAYMENT) {
+            if (trigger == Trigger.SEATS_EXPIRED) {
+                return facts.paymentRequested() ? b(12) : b(9);
+            }
+            if (trigger == Trigger.UNPAID_EXPIRY) {
+                return facts.paymentRequested() ? S : b(9);
+            }
+            if (trigger == Trigger.FLAG_LEAD) {
+                return facts.paymentRequested() ? b(8) : S;
+            }
         }
         if (trigger == Trigger.PAYMENT_FAILED && state == COMPENSATING) {
             return facts.paymentSettled() ? S : b(21);

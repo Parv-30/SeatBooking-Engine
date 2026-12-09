@@ -47,6 +47,9 @@ class NoDirectStatusWriteArchTest {
     private static final Pattern METHOD = Pattern.compile(
             "(?s)\\b(\\w+)\\s*\\(([^()]*)\\)\\s*(?:throws[^{;]*)?\\{");
     private static final Set<String> NOT_METHODS = Set.of("if", "for", "while", "switch", "catch", "try", "synchronized");
+    /** A MOVE must come from BookingMachine.decide: no one else calls the factory or constructor (also blocks reflection-free forging). */
+    private static final Pattern CODE_FORGERY = Pattern.compile(
+            "\\bCode\\s*\\.\\s*move\\s*\\(|\\bnew\\s+Code\\s*\\(|\\bCode\\s*\\.\\s*of\\s*\\(");
     private static final Pattern CODE_PARAM = Pattern.compile("\\bCode\\s+(\\w+)");
 
     /** Returns the violations of one source file. */
@@ -61,6 +64,10 @@ class NoDirectStatusWriteArchTest {
         }
         if (!store && PERSISTENCE.matcher(source).find()) {
             found.add(fileName + ": persistence API outside a *Store class");
+        }
+        if (!fileName.equals("BookingMachine.java") && !fileName.equals("Code.java")
+                && CODE_FORGERY.matcher(source).find()) {
+            found.add(fileName + ": makes a Code itself instead of taking it from BookingMachine.decide");
         }
         if (!fileName.equals(BOOKING_STORE) && BOOKING_INSERT.matcher(source).find()) {
             found.add(fileName + ": insert into booking outside BookingStore");
@@ -158,6 +165,10 @@ class NoDirectStatusWriteArchTest {
         for (String statement : bypasses) {
             assertThat(violations("BookingService.java", wrap(statement))).as(statement).isNotEmpty();
         }
+        for (String forged : List.of("Code c = Code.move(14);", "Code c = new Code(Kind.MOVE, 14);", "Code c = Code.of(Kind.STALE);")) {
+            assertThat(violations("BookingService.java", wrap(forged))).as(forged).isNotEmpty();
+        }
+        assertThat(violations("BookingMachine.java", wrap("Code c = Code.move(14);"))).isEmpty();
         assertThat(violations("BookingRepo.java", "interface R { @Modifying @Query(\"x\") int f(); }")).isNotEmpty();
         assertThat(violations("BookingService.java", "import org.springframework.jdbc.core.JdbcTemplate; class X { }"))
                 .isNotEmpty();

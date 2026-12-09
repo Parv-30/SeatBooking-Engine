@@ -3,6 +3,8 @@ package dev.seatflow.booking.store;
 import dev.seatflow.booking.domain.BookingMachine;
 import dev.seatflow.booking.domain.BookingStatus;
 import dev.seatflow.booking.domain.Code;
+import dev.seatflow.booking.domain.Trigger;
+import java.util.Set;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -37,8 +39,8 @@ public class BookingStore {
      */
     private static final Map<String, String> SETTABLE = Map.ofEntries(
             Map.entry("status_reason", "status_reason = ?"),
-            Map.entry("reserved_until", "reserved_until = ?"),
-            Map.entry("pay_by", "pay_by = ?"),
+            Map.entry("reserved_until", "reserved_until = coalesce(reserved_until, ?)"),
+            Map.entry("pay_by", "pay_by = coalesce(pay_by, ?)"),
             Map.entry("card_token", "card_token = ?"),
             Map.entry("payment_id", "payment_id = coalesce(payment_id, ?)"),
             Map.entry("payment_requested_at", "payment_requested_at = coalesce(payment_requested_at, ?)"),
@@ -46,6 +48,8 @@ public class BookingStore {
             Map.entry("payment_settled_at", "payment_settled_at = coalesce(payment_settled_at, ?)"),
             Map.entry("cancellation", "cancellation = coalesce(cancellation, ?::jsonb)"),
             Map.entry("refund_status", "refund_status = CASE WHEN refund_status = 'SETTLED' THEN refund_status ELSE ? END"));
+
+    private static final Set<String> REFUND_MIRROR = Set.of("REQUESTED", "PENDING", "UNKNOWN", "SETTLED", "FAILED_ESCALATED");
 
     private static final RowMapper<Booking> ROW = BookingStore::map;
 
@@ -80,12 +84,14 @@ public class BookingStore {
     /**
      * Applies a MOVE {@code code} to the booking it was decided for:
      * {@code UPDATE ... WHERE booking_id = ? AND status = ? AND version = ?}. Answers false when another worker
-     * changed the row first (re-read and re-decide). {@code columns} are extra columns of the same row, by name; a
-     * name outside the allow-list is rejected, so no caller can write status through it.
+     * changed the row first (re-read and re-decide). The code is decided again here for {@code trigger} against the
+     * booking's own status and facts, so a code that was not decided for this exact row state is refused. {@code columns}
+     * are extra columns of the same row, by name; a name outside the allow-list is rejected, so no caller can write
+     * status through it.
      */
     @Transactional(propagation = Propagation.MANDATORY)
-    public boolean move(Booking booking, Code code, Map<String, Object> columns) {
-        BookingStatus to = checkedTarget(booking, code);
+    public boolean move(Booking booking, Trigger trigger, Code code, Map<String, Object> columns) {
+        BookingStatus to = checkedTarget(booking, trigger, code);
         List<Object> extra = new ArrayList<>();
         String assignments = assignments(columns, extra);
         List<Object> args = new ArrayList<>();
@@ -99,13 +105,26 @@ public class BookingStore {
         return rows == 1;
     }
 
-    /** The target of {@code code}, which must be a MOVE the booking's own status may take. */
-    private static BookingStatus checkedTarget(Booking booking, Code code) {
+    /**
+     * RFC 5.1: a settlement or mismatch that is stale in CM, RP or RD still records {@code payment_settled_at} once, so
+     * a late PaymentFailed cannot take B21. No status or version change, so it cannot lose a race with a move.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean markPaymentSettled(UUID bookingId, Instant at) {
+        return jdbc.update("UPDATE booking SET payment_settled_at = ?, updated_at = now() "
+                + "WHERE booking_id = ? AND payment_settled_at IS NULL",
+                OffsetDateTime.ofInstant(at, ZoneOffset.UTC), bookingId) == 1;
+    }
+
+    /** The target of {@code code}: a MOVE that is exactly what the machine decides for this booking and trigger. */
+    private static BookingStatus checkedTarget(Booking booking, Trigger trigger, Code code) {
         if (!code.isMove()) {
             throw new IllegalArgumentException("only a MOVE changes the status, not " + code.kind());
         }
-        if (!BookingMachine.allowedFrom(code.transition(), booking.status())) {
-            throw new IllegalStateException("B" + code.transition() + " is not a move out of " + booking.status());
+        Code decided = BookingMachine.decide(booking.status(), trigger, booking.facts());
+        if (!decided.equals(code)) {
+            throw new IllegalStateException(code + " is not what " + trigger + " decides in " + booking.status()
+                    + " (" + decided + ")");
         }
         return BookingMachine.target(code.transition());
     }
@@ -119,6 +138,9 @@ public class BookingStore {
             }
             sql.append(", ").append(assignment);
             Object value = column.getValue();
+            if (column.getKey().equals("refund_status") && (value == null || !REFUND_MIRROR.contains(value))) {
+                throw new IllegalArgumentException("refund_status must be one of " + REFUND_MIRROR + ", not " + value);
+            }
             values.add(value instanceof Instant at ? OffsetDateTime.ofInstant(at, ZoneOffset.UTC) : value);
         }
         return sql.toString();
