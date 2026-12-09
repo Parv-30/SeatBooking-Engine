@@ -102,6 +102,8 @@ currencyMismatchCount, deadWebhookCount, overdueObjectCount}`. The first three c
 ledger and are present only when `status` is `COMPLETED`; read `status` before the counts. The last two
 are the merchant's own: webhooks in `DEAD`, and payments and refunds unfinished 30 minutes after they were
 created. `404 NOT_FOUND` if no run has finished yet. A malformed parameter is `400 INVALID_REQUEST`.
+Only one `fresh=true` run is in flight per instance: another caller meanwhile gets `429 RECONCILIATION_RUNNING`
+at once (nothing is run or waited for, and no stale result is passed off as fresh); retry later.
 
 ### Webhooks
 
