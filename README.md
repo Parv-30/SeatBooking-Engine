@@ -39,7 +39,8 @@ saga, failure and recovery), `CLAUDE.md` (rules and invariants).
 | Foundation (Compose, Kafka, Redis, Postgres, Keycloak, event envelope, CI) | done |
 | Seat Service and Waiting Room (Go) | done; the large k6 load run is still to do |
 | Ledger payment provider (merchant API, webhooks, refunds, failure tests) | done; provider failure suite passes (`docs/ledger/provider-failure-tests.md`) |
-| Booking, Payment, Notification (checkout saga, refunds, tickets) | in progress; services are skeletons plus shared platform libraries |
+| Payment service (create payment, Ledger client and worker, signed webhooks, matching and settlement, refunds, admin retries) | done and tested against a stub of the Ledger; the first run against the real Ledger in Compose is CI's smoke job |
+| Booking (state machine, checkout and cancel sagas) and Notification (tickets) | in progress |
 | Audit, Catalog and TMDB seeding, customer site, admin console, Kubernetes and the final load test | planned |
 
 ## Tests and CI
