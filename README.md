@@ -1,13 +1,64 @@
 # SeatFlow
 
-High-contention movie/event booking platform. Design: `docs/superpowers/specs/2026-12-06-booking-engine-design.md`.
-Project rules for contributors and agents: `CLAUDE.md`.
+[![ci](https://github.com/Parv-30/SeatBooking-Engine/actions/workflows/ci.yml/badge.svg)](https://github.com/Parv-30/SeatBooking-Engine/actions/workflows/ci.yml)
 
-## Prerequisites
+A BookMyShow-style movie and event ticket booking backend, built to show production-grade design under extreme
+contention: no seat is ever sold twice, a ticket exists only if the money really moved, and every business action is
+auditable. It runs entirely free and locally (Docker Compose, 16 GB machine).
+
+## What it demonstrates
+
+- **Correctness under contention.** Redis Lua holds are an optimisation; Postgres (`seat_booking`, primary key
+  `(show_id, seat_id)`) is the final authority. Fencing tokens, a two-stage reserve handoff and conditional release keep
+  the system correct through restarts, Redis loss and retries. Target: zero double-bookings under a 10,000-user k6 spike
+  on one 500-seat show, checked by a reconciliation job.
+- **Money through a real provider boundary.** Payments go to a separate Ledger service (a fork of the author's Ledger
+  Platform, acting as "Razorpay + bank"): API key in, signed webhook out, its own database. A booking is confirmed only
+  after the Ledger's posted transaction matches it. Refunds follow a time-based slab policy and can never exceed the payment.
+- **Event-driven with sagas.** Transactional outbox, idempotent inbox consumers, Kafka, checkout and cancel sagas with
+  recovery sweeps and an explicit `UNKNOWN` (uncertain) state that is never treated as `FAILED`.
+- **Auditability.** Hash-chained, append-only audit trail with signed checkpoints; `traceId` links audit records to logs
+  and traces.
+
+## Architecture
+
+```
+Browser -> Gateway (Java) -> Catalog (Java) | Waiting Room (Go) | Seat (Go) | Booking (Java) | Payment (Java)
+Kafka <- every service publishes through a transactional outbox -> Audit (Go), Notification (Java)
+Ledger (separate payment provider, own Postgres and network): Payment -> API, Ledger -> signed webhook
+```
+
+Go for the hot path (Seat, Waiting Room, Audit), Java/Spring Boot for transactional services. Details:
+`docs/superpowers/specs/2026-12-06-booking-engine-design.md` (design), `docs/rfcs/` (seat ownership, booking and payment
+saga, failure and recovery), `CLAUDE.md` (rules and invariants).
+
+## Status
+
+| Area | State |
+|---|---|
+| Foundation (Compose, Kafka, Redis, Postgres, Keycloak, event envelope, CI) | done |
+| Seat Service and Waiting Room (Go) | done; the large k6 load run is still to do |
+| Ledger payment provider (merchant API, webhooks, refunds, failure tests) | done; provider failure suite passes (`docs/ledger/provider-failure-tests.md`) |
+| Booking, Payment, Notification (checkout saga, refunds, tickets) | in progress; services are skeletons plus shared platform libraries |
+| Audit, Catalog and TMDB seeding, customer site, admin console, Kubernetes and the final load test | planned |
+
+## Tests and CI
+
+GitHub Actions runs on every push to `main` and on pull requests: Go vet, gofmt, race tests and govulncheck per module;
+Java `mvn -B verify` with Testcontainers; the Ledger's own build and secret check; schema compatibility; Trivy over the
+repository and all seven images; OWASP dependency-check; and a Compose smoke job that starts the stack with the ledger
+profile and runs the infrastructure, service and provider checks plus the integration tests.
+
+Locally: `make lint`, `make test`, `make test-int`, `make smoke`, `make smoke-ledger`. The provider failure suite
+(`make -C services/ledger failure-test`, about 16 minutes) kills containers on purpose and uses its own Compose project.
+
+## Running locally
+
+### Prerequisites
 
 Docker (with Compose v2), Git Bash, GNU Make, Go 1.26+, JDK 21, Maven 3.9+, Node 20+ (used by check scripts).
 
-## Quickstart
+### Quickstart
 
 ```bash
 make up            # Postgres, Redis, Kafka (+topics), Keycloak (+dev users) and the five services (images are built)
