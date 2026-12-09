@@ -4,7 +4,10 @@ import dev.seatflow.payment.domain.Decision;
 import dev.seatflow.payment.domain.PaymentStatus;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import dev.seatflow.platform.work.LeaseClaims;
+import java.time.Duration;
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -23,10 +26,24 @@ public class PaymentStore {
 
     private static final RowMapper<PaymentRow> ROW = PaymentStore::map;
 
+    private static final String WORK_COLUMNS = COLUMNS + ", version, provider_payment_id, captured_at, retry_count, "
+            + "correlation_id, trace_id";
+    /** Due work: unleased rows whose retry time came; a CAPTURE_PENDING row only once its lease has expired. */
+    private static final String DUE = "(status IN ('INITIATED','UNKNOWN','CAPTURED') "
+            + "AND next_retry_at <= clock_timestamp()) OR status = 'CAPTURE_PENDING'";
+    private static final RowMapper<PaymentWork> WORK = (rs, n) -> {
+        OffsetDateTime capturedAt = rs.getObject("captured_at", OffsetDateTime.class);
+        return new PaymentWork(map(rs, n), rs.getLong("version"), rs.getObject("provider_payment_id", UUID.class),
+                capturedAt == null ? null : capturedAt.toInstant(), rs.getInt("retry_count"),
+                rs.getString("correlation_id"), rs.getString("trace_id"));
+    };
+
     private final JdbcTemplate jdbc;
+    private final LeaseClaims leases;
 
     public PaymentStore(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
+        this.leases = new LeaseClaims(jdbc);
     }
 
     private static PaymentRow map(ResultSet rs, int n) throws SQLException {
@@ -128,5 +145,152 @@ public class PaymentStore {
             }
         }
         return false;
+    }
+
+    // ---- worker: claims, reads and scheduling (no status is written by these) ----
+
+    /**
+     * Claims due payments for one worker (SKIP LOCKED, committed at once). A CAPTURE_PENDING row is claimable only
+     * once its lease has expired, which is how a crash after the provider call was sent is found.
+     */
+    public List<UUID> claimDue(String owner, Duration lease, int limit) {
+        return leases.claim("payment", "payment_id", DUE, owner, lease, limit);
+    }
+
+    /** Pushes the lease out; false when it was lost, in which case the caller stops. */
+    public boolean extendLease(UUID paymentId, String owner, Duration lease) {
+        return leases.extend("payment", "payment_id", paymentId, owner, lease);
+    }
+
+    public boolean leaseHeld(UUID paymentId, String owner) {
+        return leases.stillHeld("payment", "payment_id", paymentId, owner);
+    }
+
+    public void releaseLease(UUID paymentId, String owner) {
+        leases.release("payment", "payment_id", paymentId, owner);
+    }
+
+    /**
+     * Schedules the next attempt and ends the lease, but only for the lease holder, so a stale worker never
+     * overwrites a newer one's schedule.
+     */
+    public void defer(UUID paymentId, String owner, Duration delay) {
+        jdbc.update("UPDATE payment SET retry_count = retry_count + 1, "
+                + "next_retry_at = clock_timestamp() + make_interval(secs => ?), lease_owner = NULL, "
+                + "lease_expires_at = NULL WHERE payment_id = ? AND lease_owner = ?",
+                delay.toMillis() / 1000.0, paymentId, owner);
+    }
+
+    public Optional<PaymentWork> work(UUID paymentId) {
+        return jdbc.query("SELECT " + WORK_COLUMNS + " FROM payment WHERE payment_id = ?", WORK, paymentId)
+                .stream().findFirst();
+    }
+
+    /** Reads and row-locks the payment. Take the booking advisory lock first. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<PaymentWork> lockWork(UUID paymentId) {
+        return jdbc.query("SELECT " + WORK_COLUMNS + " FROM payment WHERE payment_id = ? FOR UPDATE", WORK, paymentId)
+                .stream().findFirst();
+    }
+
+    public Optional<UUID> bookingOf(UUID paymentId) {
+        return jdbc.query("SELECT booking_id FROM payment WHERE payment_id = ?",
+                (rs, n) -> rs.getObject("booking_id", UUID.class), paymentId).stream().findFirst();
+    }
+
+    /** The card token, held only until the payment ends; empty once it was cleared. Never log it. */
+    public Optional<String> cardToken(UUID paymentId) {
+        return jdbc.query("SELECT card_token FROM payment WHERE payment_id = ? AND card_token IS NOT NULL",
+                (rs, n) -> rs.getString("card_token"), paymentId).stream().findFirst();
+    }
+
+    /** The id of the PaymentInitiated event: the cause of the charge, for the provider metadata. */
+    public Optional<String> initiatedEventId(UUID paymentId) {
+        return jdbc.query("SELECT event_id FROM outbox WHERE aggregate_id = ? AND body->>'type' = 'PaymentInitiated' "
+                + "ORDER BY aggregate_seq LIMIT 1", (rs, n) -> rs.getString("event_id"), paymentId.toString())
+                .stream().findFirst();
+    }
+
+    // ---- status moves: each takes the machine's Decision and applies exactly that transition ----
+
+    /** P2: INITIATED -> CAPTURE_PENDING. The worker lease stays, so a crash is found when it expires. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean toCapturePending(Decision decision, PaymentWork w) {
+        if (decision.action() != Decision.Action.MOVE || !"P2".equals(decision.id())) throw wrong(decision, "P2");
+        return jdbc.update("UPDATE payment SET status = 'CAPTURE_PENDING', version = version + 1 "
+                + "WHERE payment_id = ? AND status = 'INITIATED' AND version = ?", w.paymentId(), w.version()) == 1;
+    }
+
+    /** P3: CAPTURE_PENDING or UNKNOWN -> CAPTURED. The 5 s grace before the status query starts here. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean toCaptured(Decision decision, PaymentWork w, UUID providerPaymentId, UUID ledgerTxnId) {
+        if (decision.action() != Decision.Action.MOVE || !"P3".equals(decision.id())) throw wrong(decision, "P3");
+        return jdbc.update("UPDATE payment SET status = 'CAPTURED', provider_payment_id = coalesce(?, provider_payment_id), "
+                + "ledger_txn_id = ?, captured_at = clock_timestamp(), retry_count = 0, "
+                + "next_retry_at = clock_timestamp() + interval '5 seconds', lease_owner = NULL, "
+                + "lease_expires_at = NULL, version = version + 1 "
+                + "WHERE payment_id = ? AND status = ? AND version = ?", providerPaymentId, ledgerTxnId,
+                w.paymentId(), w.status().name(), w.version()) == 1;
+    }
+
+    /** P4: CAPTURE_PENDING -> UNKNOWN. The next query is due after {@code retryIn}. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean toUnknown(Decision decision, PaymentWork w, Duration retryIn) {
+        if (decision.action() != Decision.Action.MOVE || !"P4".equals(decision.id())) throw wrong(decision, "P4");
+        return jdbc.update("UPDATE payment SET status = 'UNKNOWN', retry_count = retry_count + 1, "
+                + "next_retry_at = clock_timestamp() + make_interval(secs => ?), lease_owner = NULL, "
+                + "lease_expires_at = NULL, version = version + 1 "
+                + "WHERE payment_id = ? AND status = 'CAPTURE_PENDING' AND version = ?",
+                retryIn.toMillis() / 1000.0, w.paymentId(), w.version()) == 1;
+    }
+
+    /** P5 and P8: to FAILED. Definitive: the card token is dropped and nothing is scheduled again. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean toFailed(Decision decision, PaymentWork w, String failureCode) {
+        boolean ok = decision.action() == Decision.Action.MOVE && ("P5".equals(decision.id()) || "P8".equals(decision.id()));
+        if (!ok) throw wrong(decision, "P5 or P8");
+        return jdbc.update("UPDATE payment SET status = 'FAILED', failure_code = ?, card_token = NULL, "
+                + "next_retry_at = NULL, lease_owner = NULL, lease_expires_at = NULL, version = version + 1 "
+                + "WHERE payment_id = ? AND status = ? AND version = ?", failureCode, w.paymentId(),
+                w.status().name(), w.version()) == 1;
+    }
+
+    /** P6 and P7: to SETTLED, only on a matched posted record. {@code via} is the proof's source. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean toSettled(Decision decision, PaymentWork w, String via, UUID providerPaymentId, UUID ledgerTxnId) {
+        boolean ok = decision.action() == Decision.Action.MOVE && ("P6".equals(decision.id()) || "P7".equals(decision.id()));
+        if (!ok) throw wrong(decision, "P6 or P7");
+        return jdbc.update("UPDATE payment SET status = 'SETTLED', settled_via = ?, "
+                + "provider_payment_id = coalesce(?, provider_payment_id), ledger_txn_id = ?, "
+                + "captured_at = coalesce(captured_at, clock_timestamp()), card_token = NULL, next_retry_at = NULL, "
+                + "lease_owner = NULL, lease_expires_at = NULL, version = version + 1 "
+                + "WHERE payment_id = ? AND status = ? AND version = ?", via, providerPaymentId, ledgerTxnId,
+                w.paymentId(), w.status().name(), w.version()) == 1;
+    }
+
+    /** FLAG ESCALATE: records that the provider needs a human on this payment. No status change. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean escalate(Decision decision, PaymentWork w, String reason) {
+        if (decision.action() != Decision.Action.FLAG || decision.effect() != Decision.Effect.ESCALATE) {
+            throw wrong(decision, "FLAG ESCALATE");
+        }
+        return jdbc.update("UPDATE payment SET escalated_at = coalesce(escalated_at, clock_timestamp()), "
+                + "escalation_reason = coalesce(escalation_reason, ?), version = version + 1 "
+                + "WHERE payment_id = ? AND version = ?", reason, w.paymentId(), w.version()) == 1;
+    }
+
+    /** QUARANTINE VERIFY_P10: a posted record with a different amount or currency is to be verified by query. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean verifyDue(Decision decision, PaymentWork w) {
+        if (decision.action() != Decision.Action.QUARANTINE || decision.effect() != Decision.Effect.VERIFY_P10) {
+            throw wrong(decision, "QUARANTINE VERIFY_P10");
+        }
+        return jdbc.update("UPDATE payment SET verify_due_at = coalesce(verify_due_at, clock_timestamp()), "
+                + "version = version + 1 WHERE payment_id = ? AND version = ?", w.paymentId(), w.version()) == 1;
+    }
+
+    private static IllegalStateException wrong(Decision decision, String expected) {
+        return new IllegalStateException("expected " + expected + " but the machine said " + decision.action()
+                + " " + decision.id() + " " + decision.effect());
     }
 }

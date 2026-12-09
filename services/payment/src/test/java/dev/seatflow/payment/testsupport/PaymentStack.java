@@ -86,16 +86,23 @@ public final class PaymentStack {
     }
 
     public static ConfigurableApplicationContext start() {
+        return start(new String[0]);
+    }
+
+    /** Starts the application; later arguments win, so {@code extra} can override any default below. */
+    public static ConfigurableApplicationContext start(String... extra) {
         String database = "jdbc:postgresql://" + POSTGRES.getHost() + ":" + POSTGRES.getMappedPort(5432)
                 + "/" + POSTGRES.getDatabaseName();
-        return new SpringApplicationBuilder(PaymentApplication.class).run(
+        List<String> args = new java.util.ArrayList<>(List.of(
                 "--server.port=0",
                 "--PAYMENT_DB_URL=" + database, "--PAYMENT_DB_PASSWORD=" + PASSWORD,
                 "--PAYMENT_MIGRATE_DB_URL=" + database, "--PAYMENT_MIGRATE_DB_PASSWORD=" + PASSWORD,
                 "--KAFKA_BROKERS=127.0.0.1:1",
                 "--spring.kafka.listener.auto-startup=false", "--seatflow.outbox.relay.enabled=false",
                 "--KEYCLOAK_ISSUER=" + ISSUER,
-                "--KEYCLOAK_JWKS_URL=http://127.0.0.1:" + JWKS.getAddress().getPort() + "/jwks");
+                "--KEYCLOAK_JWKS_URL=http://127.0.0.1:" + JWKS.getAddress().getPort() + "/jwks"));
+        args.addAll(List.of(extra));
+        return new SpringApplicationBuilder(PaymentApplication.class).run(args.toArray(new String[0]));
     }
 
     /** A signed token: {@code azp} is the calling client, {@code roles} the realm roles. */

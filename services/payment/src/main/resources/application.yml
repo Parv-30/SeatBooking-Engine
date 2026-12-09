@@ -61,3 +61,33 @@ logging:
     json:
       add:
         service: payment
+
+# The Ledger provider (RFC 0002 section 9). The key comes from the environment only and is never logged.
+provider:
+  base-url: ${PROVIDER_BASE_URL:}
+  api-key: ${PROVIDER_API_KEY:}
+  connect-timeout: 500ms
+  read-timeout: 8s
+
+payment:
+  worker:
+    schedule: true   # tests turn the 1 s tick off and call tick() themselves
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      provider:
+        sliding-window-size: 20
+        minimum-number-of-calls: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        # only unavailability counts: I/O errors, timeouts and 5xx, never an answer such as 409 or 422
+        record-exceptions:
+          - java.io.IOException
+          - dev.seatflow.payment.provider.ProviderUnavailableException
+  bulkhead:
+    instances:
+      provider:
+        max-concurrent-calls: 10
+        max-wait-duration: 0
