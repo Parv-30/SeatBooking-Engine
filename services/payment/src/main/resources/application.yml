@@ -31,6 +31,8 @@ server:
   shutdown: graceful
 
 seatflow:
+  messaging:
+    producer: payment-service
   security:
     issuer: ${KEYCLOAK_ISSUER}
     jwks-url: ${KEYCLOAK_JWKS_URL}
