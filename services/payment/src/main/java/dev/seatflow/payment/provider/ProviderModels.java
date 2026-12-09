@@ -18,6 +18,11 @@ public final class ProviderModels {
                                   UUID ledgerTransactionId, String failureCode, boolean attention) {
     }
 
+    /** A provider refund as the merchant API returns it; {@code status} is the provider's own word. */
+    public record ProviderRefund(UUID refundId, UUID paymentId, String reference, String status, long amountMinor,
+                                 String currency, UUID ledgerTransactionId, String failureCode, boolean attention) {
+    }
+
     /** The body of {@code POST /v1/payments}. The card token is opaque and never leaves {@code toString}. */
     public record CreateProviderPayment(String reference, long amountMinor, String currency, String cardToken,
                                         Instant captureBy, Map<String, String> metadata) {

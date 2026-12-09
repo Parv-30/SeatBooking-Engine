@@ -7,6 +7,7 @@ import dev.seatflow.payment.provider.ProviderAnswer.NotFound;
 import dev.seatflow.payment.provider.ProviderAnswer.Uncertain;
 import dev.seatflow.payment.provider.ProviderModels.CreateProviderPayment;
 import dev.seatflow.payment.provider.ProviderModels.ProviderPayment;
+import dev.seatflow.payment.provider.ProviderModels.ProviderRefund;
 import dev.seatflow.platform.web.CorrelationFilter;
 import io.github.resilience4j.bulkhead.Bulkhead;
 import io.github.resilience4j.bulkhead.BulkheadFullException;
@@ -25,12 +26,14 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -99,6 +102,52 @@ public class ProviderClient {
                 .header("Idempotency-Key", "resolve:" + reference).POST(HttpRequest.BodyPublishers.noBody()), false);
     }
 
+    // ---- refunds and voids (RFC 0002 5.3, 5.6, 9.2) ------------------------------------------------------------
+
+    /**
+     * {@code POST /v1/payments/{providerPaymentId}/refunds}. The idempotency key is the reference, so a resend after a
+     * timeout, or after a crash, repeats the same refund and never makes a second one.
+     */
+    public RefundAnswer createRefund(String reference, UUID providerPaymentId, long amountMinor,
+                                     Map<String, String> metadata) {
+        ObjectNode json = JSON.createObjectNode().put("reference", reference).put("amountMinor", amountMinor);
+        ObjectNode meta = json.putObject("metadata");
+        metadata.forEach(meta::put);
+        String payload = json.toString();
+        return executeRefund("refund-create", () -> request("/v1/payments/" + providerPaymentId + "/refunds")
+                .header("Content-Type", "application/json").header("Idempotency-Key", reference)
+                .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8)), false);
+    }
+
+    /** {@code GET /v1/refunds/by-reference/{reference}}; a 404 is {@link RefundAnswer.NotFound}, not a failure. */
+    public RefundAnswer refundByReference(String reference) {
+        return executeRefund("refund-by-reference", () -> request("/v1/refunds/by-reference/" + segment(reference)).GET(),
+                true);
+    }
+
+    /** {@code POST /v1/refunds/{id}/retry}: reopens a failed or escalated provider refund. Same key on a resend. */
+    public RefundAnswer retryRefund(UUID providerRefundId, String idempotencyKey) {
+        return executeRefund("refund-retry", () -> request("/v1/refunds/" + providerRefundId + "/retry")
+                .header("Idempotency-Key", idempotencyKey).POST(HttpRequest.BodyPublishers.noBody()), false);
+    }
+
+    /**
+     * {@code POST /v1/payments/{id}/retry-void}: reopens an escalated void as {@code mode} ({@code VOID} or
+     * {@code REFUND}). {@code 409 NOT_ESCALATED} (what a repeat after a lost response gets) is
+     * {@code Uncertain("409:NOT_ESCALATED")}: the caller queries the payment and applies what it shows.
+     */
+    public ProviderAnswer retryVoid(UUID providerPaymentId, String mode, String idempotencyKey) {
+        String payload = JSON.createObjectNode().put("mode", mode).toString();
+        return execute("retry-void", () -> request("/v1/payments/" + providerPaymentId + "/retry-void")
+                .header("Content-Type", "application/json").header("Idempotency-Key", idempotencyKey)
+                .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8)), false);
+    }
+
+    private RefundAnswer executeRefund(String operation, Supplier<HttpRequest.Builder> request, boolean query) {
+        return exchange(operation, request, (status, body) -> refundAnswer(status, body, query),
+                (code, alert) -> new RefundAnswer.Uncertain(code, alert));
+    }
+
     private HttpRequest.Builder request(String path) {
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(baseUrl + path)).timeout(readTimeout)
                 .header("Authorization", authorization).header("Accept", "application/json");
@@ -114,42 +163,51 @@ public class ProviderClient {
     }
 
     private ProviderAnswer execute(String operation, Supplier<HttpRequest.Builder> request, boolean byReference) {
+        return exchange(operation, request, (status, body) -> answer(status, body, byReference),
+                (code, alert) -> new Uncertain(code, alert));
+    }
+
+    /**
+     * One call to the provider: built, bounded, behind the breaker and bulkhead, and turned into an answer of type
+     * {@code T}. Nothing here throws for a provider problem.
+     */
+    private <T> T exchange(String operation, Supplier<HttpRequest.Builder> request, BiFunction<Integer, String, T> parse,
+                           BiFunction<String, Boolean, T> uncertain) {
         HttpRequest built;
         try {
             built = request.get().build();          // a malformed base URL is an answer, not an exception
         } catch (IllegalArgumentException e) {
-            return counted(operation, new Uncertain("BAD_CONFIG", true), e);
+            return counted(operation, uncertain.apply("BAD_CONFIG", true), e);
         }
-        Callable<ProviderAnswer> call = () -> {
+        Callable<T> call = () -> {
             HttpResponse<String> response = send(built);
-            ProviderAnswer answer = answer(response.statusCode(), response.body(), byReference);
+            T answer = parse.apply(response.statusCode(), response.body());
             if (response.statusCode() >= 500) {
                 throw new ProviderUnavailableException(answer);   // recorded by the breaker
             }
             return answer;
         };
-        Callable<ProviderAnswer> guarded = Bulkhead.decorateCallable(bulkhead,
-                CircuitBreaker.decorateCallable(breaker, call));
-        ProviderAnswer result;
+        Callable<T> guarded = Bulkhead.decorateCallable(bulkhead, CircuitBreaker.decorateCallable(breaker, call));
+        T result;
         Exception unexpected = null;
         try {
             result = guarded.call();
         } catch (CallNotPermittedException | BulkheadFullException e) {
-            result = new Uncertain("PROVIDER_UNAVAILABLE", false);
+            result = uncertain.apply("PROVIDER_UNAVAILABLE", false);
         } catch (ProviderUnavailableException e) {
             result = e.answer();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            result = new Uncertain("INTERRUPTED", false);
+            result = uncertain.apply("INTERRUPTED", false);
         } catch (HttpConnectTimeoutException e) {
-            result = new Uncertain("CONNECT_TIMEOUT", false);
+            result = uncertain.apply("CONNECT_TIMEOUT", false);
         } catch (HttpTimeoutException e) {
-            result = new Uncertain("TIMEOUT", false);
+            result = uncertain.apply("TIMEOUT", false);
         } catch (IOException e) {
-            result = new Uncertain("IO_ERROR", false);
+            result = uncertain.apply("IO_ERROR", false);
         } catch (Exception e) {
             unexpected = e;
-            result = new Uncertain("CLIENT_ERROR", true);
+            result = uncertain.apply("CLIENT_ERROR", true);
         }
         return counted(operation, result, unexpected);
     }
@@ -177,8 +235,8 @@ public class ProviderClient {
         }
     }
 
-    private ProviderAnswer counted(String operation, ProviderAnswer result, Exception unexpected) {
-        if (result instanceof Uncertain u) {
+    private <T> T counted(String operation, T result, Exception unexpected) {
+        if (result instanceof Uncertainty u) {
             var log = LOG.atWarn().addKeyValue("operation", operation).addKeyValue("code", u.code())
                     .addKeyValue("alert", u.alert());
             if (unexpected != null) {
@@ -207,6 +265,38 @@ public class ProviderClient {
             return payment == null ? new Uncertain("BAD_BODY", true) : ProviderAnswer.classify(status, code, payment);
         }
         return ProviderAnswer.classify(status, code, null);
+    }
+
+    /** One HTTP answer of a refund call to one {@link RefundAnswer}; a bad body is {@code BAD_BODY}. */
+    static RefundAnswer refundAnswer(int status, String body, boolean query) {
+        JsonNode json = parse(body);
+        String code = json != null && json.path("code").isTextual() ? json.path("code").asText() : null;
+        if (query && status == 404) {
+            return new RefundAnswer.NotFound();
+        }
+        if (status / 100 == 2) {
+            ProviderRefund refund = json == null ? null : refund(json);
+            return refund == null ? new RefundAnswer.Uncertain(status + ":BAD_BODY", true)
+                    : RefundAnswer.ofBody(refund, status);
+        }
+        return RefundAnswer.ofError(status, code);
+    }
+
+    /** The refund object, or null when it is not one (no usable status, amount, reference or ids). */
+    static ProviderRefund refund(JsonNode json) {
+        if (!json.isObject() || !json.path("status").isTextual() || !json.path("amountMinor").canConvertToLong()
+                || !json.path("reference").isTextual()) {
+            return null;
+        }
+        try {
+            return new ProviderRefund(uuid(json.path("refundId")), uuid(json.path("paymentId")),
+                    json.path("reference").asText(), json.path("status").asText(), json.path("amountMinor").asLong(),
+                    json.path("currency").asText(null), uuid(json.path("ledgerTransactionId")),
+                    json.path("failureCode").isTextual() ? json.path("failureCode").asText() : null,
+                    json.path("attention").asBoolean(false));
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     /** The payment object, or null when it is not one (no usable status, amount or reference). */

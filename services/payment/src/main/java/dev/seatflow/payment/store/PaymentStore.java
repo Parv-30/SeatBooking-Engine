@@ -73,13 +73,35 @@ public class PaymentStore {
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public void reserve(UUID paymentId, long paise) {
-        int moved = jdbc.update("UPDATE payment SET refund_reserved_paise = refund_reserved_paise + ?, "
+        if (tryReserve(paymentId, paise) != 1) {
+            throw new IllegalStateException("refund cap changed under the payment lock");
+        }
+    }
+
+    /** Like {@link #reserve} but answers the rows changed: 0 means it does not fit under the cap (an admin retry, R7). */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public int tryReserve(UUID paymentId, long paise) {
+        return jdbc.update("UPDATE payment SET refund_reserved_paise = refund_reserved_paise + ?, "
                 + "version = version + 1 WHERE payment_id = ? "
                 + "AND refunded_paise + refund_reserved_paise + ? <= coalesce(posted_paise, amount_paise)",
                 paise, paymentId, paise);
+    }
+
+    /** R5: a refund of {@code amount} settled; {@code reserved} stops being reserved. The cap CHECK still holds. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void moveReservedToRefunded(UUID paymentId, long reserved, long amount) {
+        int moved = jdbc.update("UPDATE payment SET refund_reserved_paise = refund_reserved_paise - ?, "
+                + "refunded_paise = refunded_paise + ? WHERE payment_id = ?", reserved, amount, paymentId);
         if (moved != 1) {
-            throw new IllegalStateException("refund cap changed under the payment lock");
+            throw new IllegalStateException("payment missing for a settling refund");
         }
+    }
+
+    /** The provider's id of the payment, once learned from a status query; it never changes after that. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void recordProviderPaymentId(UUID paymentId, UUID providerPaymentId) {
+        jdbc.update("UPDATE payment SET provider_payment_id = ? WHERE payment_id = ? AND provider_payment_id IS NULL",
+                providerPaymentId, paymentId);
     }
 
     /** Bookings whose SETTLED payment is owed a refund that does not exist yet (refund_on_settle, no refund row). */

@@ -95,4 +95,61 @@ final class PaymentEvents {
         return new EventDraft("RefundFailedEscalated", row.paymentId().toString(), SYSTEM, causationId,
                 payload.toString());
     }
+
+    // ---- refund execution (RFC 0002 5.3) -----------------------------------------------------------------------
+
+    private static EventDraft refundEvent(String type, UUID refundId, UUID paymentId, UUID bookingId, long amountPaise,
+                                          Actor actor, String causationId, java.util.function.Consumer<
+                                          com.fasterxml.jackson.databind.node.ObjectNode> extra) {
+        var payload = JSON.createObjectNode().put("refundId", refundId.toString())
+                .put("paymentId", paymentId.toString()).put("bookingId", bookingId.toString())
+                .put("amountPaise", amountPaise);
+        extra.accept(payload);
+        return new EventDraft(type, paymentId.toString(), actor, causationId, payload.toString());
+    }
+
+    /** R4. */
+    static EventDraft refundUnknown(UUID refundId, UUID paymentId, UUID bookingId, long amountPaise) {
+        return refundEvent("RefundUnknown", refundId, paymentId, bookingId, amountPaise, SYSTEM, null, p -> { });
+    }
+
+    /** R5: the refund as the ledger posted it. */
+    static EventDraft refundSettled(UUID refundId, UUID paymentId, UUID bookingId, long amountPaise,
+                                    UUID ledgerTransactionId) {
+        return refundEvent("RefundSettled", refundId, paymentId, bookingId, amountPaise, SYSTEM, null,
+                p -> p.put("ledgerTransactionId", ledgerTransactionId.toString()));
+    }
+
+    /** R5: the SeatFlow record of the provider's matched refund posting. */
+    static EventDraft refundLedgerPosted(String reference, UUID paymentId, UUID bookingId, long amountPaise,
+                                         UUID ledgerTransactionId, String via) {
+        var payload = JSON.createObjectNode().put("ledgerTransactionId", ledgerTransactionId.toString())
+                .put("reference", reference).put("transactionType", "REFUND").put("amountPaise", amountPaise)
+                .put("currency", "INR").put("via", via).put("paymentId", paymentId.toString())
+                .put("bookingId", bookingId.toString());
+        return new EventDraft("LedgerTransactionPosted", paymentId.toString(), SYSTEM, null, payload.toString());
+    }
+
+    /** R6. */
+    static EventDraft refundEscalated(UUID refundId, UUID paymentId, UUID bookingId, String reason) {
+        var payload = JSON.createObjectNode().put("refundId", refundId.toString())
+                .put("paymentId", paymentId.toString()).put("bookingId", bookingId.toString()).put("reason", reason);
+        return new EventDraft("RefundFailedEscalated", paymentId.toString(), SYSTEM, null, payload.toString());
+    }
+
+    /** R7: the admin who retried is the actor. */
+    static EventDraft refundRetried(UUID refundId, UUID paymentId, UUID bookingId, long amountPaise, Actor admin,
+                                    String reasonCode) {
+        return refundEvent("RefundRetried", refundId, paymentId, bookingId, amountPaise, admin, null, p -> {
+            if (reasonCode != null) {
+                p.put("reasonCode", reasonCode);
+            }
+        });
+    }
+
+    /** A new refund policy version became the active one. */
+    static EventDraft policyPublished(UUID policyId, int version, Actor admin) {
+        var payload = JSON.createObjectNode().put("policyId", policyId.toString()).put("policyVersion", version);
+        return new EventDraft("RefundPolicyPublished", policyId.toString(), admin, null, payload.toString());
+    }
 }

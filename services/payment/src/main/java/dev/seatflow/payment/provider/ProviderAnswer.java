@@ -41,7 +41,7 @@ public sealed interface ProviderAnswer {
     }
 
     /** Timeouts, I/O errors, an open breaker, 5xx and every answer outside the closed lists. */
-    record Uncertain(String code, boolean alert) implements ProviderAnswer {
+    record Uncertain(String code, boolean alert) implements ProviderAnswer, Uncertainty {
     }
 
     static ProviderAnswer classify(int status, String code, ProviderPayment body) {

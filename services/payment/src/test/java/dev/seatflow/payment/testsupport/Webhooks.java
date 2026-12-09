@@ -82,4 +82,26 @@ public final class Webhooks {
             return new Reply(response.statusCode(), response.body());
         }
     }
+
+    public static final UUID PROVIDER_REFUND = UUID.fromString("5c000000-0000-4000-8000-000000000001");
+    public static final UUID REFUND_TXN = UUID.fromString("7e000000-0000-4000-8000-000000000002");
+
+    /** A refund notification as the provider sends it: the object is the refund, {@code paymentId} the charge. */
+    public static String refund(UUID eventId, String type, UUID booking, String status, long amount, String currency,
+                                UUID providerPayment, UUID ledgerTxn, boolean attention) {
+        StringBuilder data = new StringBuilder("{\"objectId\":\"" + PROVIDER_REFUND + "\",\"paymentId\":\""
+                + providerPayment + "\",\"reference\":\"refund:" + booking + "\",\"status\":\"" + status
+                + "\",\"attention\":" + attention + ",\"amountMinor\":" + amount + ",\"currency\":\"" + currency
+                + "\",\"method\":\"CARD\"");
+        if (ledgerTxn != null) {
+            data.append(",\"ledgerTransactionId\":\"").append(ledgerTxn).append('"');
+        }
+        data.append(",\"metadata\":{\"bookingId\":\"").append(booking).append("\"}}");
+        return "{\"id\":\"" + eventId + "\",\"type\":\"" + type + "\",\"createdAt\":\"2026-12-07T10:00:00Z\",\"data\":"
+                + data + "}";
+    }
+
+    public static String refundSucceeded(UUID eventId, UUID booking, long amount) {
+        return refund(eventId, "refund.succeeded", booking, "succeeded", amount, "INR", PROVIDER_PAYMENT, REFUND_TXN, false);
+    }
 }
