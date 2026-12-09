@@ -248,8 +248,10 @@ public class TransactionPoster {
         transactionRepository.saveAndFlush(transaction);
 
         // JdbcTemplate shares this transaction's connection; these columns are not JPA-mapped.
+        // created_at is restamped with the database clock: the merchant report's hold-back compares it with
+        // the database's now(), and the JVM's clock may differ.
         jdbc.update("UPDATE transactions SET reference = ?, metadata = ?::jsonb, charged_minor = ?, "
-                        + "refund_of_transaction_id = ? WHERE id = ?",
+                        + "refund_of_transaction_id = ?, created_at = clock_timestamp() WHERE id = ?",
                 options.reference(), options.metadataJson(),
                 options.charge() ? request.amountMinor() : null, options.refundOf(), transactionId);
         if (options.refundOf() != null) {

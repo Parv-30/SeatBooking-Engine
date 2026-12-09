@@ -2,6 +2,7 @@ package com.ledger.ledgerservice.provider;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.ledger.ledgerservice.merchant.MerchantContext;
+import com.ledger.ledgerservice.merchant.ProviderError;
 import com.ledger.ledgerservice.reconciliation.ReconciliationService;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -18,6 +19,7 @@ import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Semaphore;
 
 /**
  * The reports of the merchant API (RFC 0002 section 9.2): what a merchant checks its own records
@@ -114,6 +116,12 @@ public class ReportController {
         }
     }
 
+    /*
+     * A run scans every transaction, entry and account on a pooled connection, so an API caller may not
+     * start several. One run per instance; the permit is taken before any database work, so a refused
+     * caller waits on nothing and holds no connection.
+     */
+    private final Semaphore freshRun = new Semaphore(1);
     private final JdbcTemplate jdbc;
     private final ReconciliationService reconciliation;
 
@@ -152,7 +160,7 @@ public class ReportController {
         }
         // A run still going has no result yet, so it is not the last one.
         UUID runId = "true".equals(fresh)
-                ? reconciliation.runReconciliation().getId()
+                ? freshRunId()
                 : jdbc.queryForList("SELECT id FROM reconciliation_runs WHERE status <> 'RUNNING' "
                                 + "ORDER BY started_at DESC LIMIT 1", UUID.class)
                         .stream().findFirst().orElseThrow(PaymentController::notFound);
@@ -174,6 +182,21 @@ public class ReportController {
                     completed ? rs.getInt("currency") : null,
                     deadWebhooks, overdue);
         }, runId);
+    }
+
+    /**
+     * Another caller's run is not served as this one's result (it may have started before this request, and
+     * may fail), and waiting would hold a request thread: the caller is refused with 429 and retries.
+     */
+    private UUID freshRunId() {
+        if (!freshRun.tryAcquire()) {
+            throw new ProviderError(429, "RECONCILIATION_RUNNING");
+        }
+        try {
+            return reconciliation.runReconciliation().getId();
+        } finally {
+            freshRun.release();
+        }
     }
 
     private static int limit(String limit) {
