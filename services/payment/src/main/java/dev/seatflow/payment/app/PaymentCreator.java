@@ -8,6 +8,8 @@ import dev.seatflow.payment.store.BookingFlagStore;
 import dev.seatflow.payment.store.Locks;
 import dev.seatflow.payment.store.PaymentRow;
 import dev.seatflow.payment.store.PaymentStore;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,6 +19,8 @@ import org.springframework.transaction.annotation.Transactional;
 public class PaymentCreator {
 
     static final String CURRENCY = "INR";
+    static final java.time.Duration MAX_PAY_WINDOW = java.time.Duration.ofHours(1);
+    private static final Logger LOG = LoggerFactory.getLogger(PaymentCreator.class);
 
     private final Locks locks;
     private final PaymentStore payments;
@@ -35,13 +39,22 @@ public class PaymentCreator {
         locks.booking(c.bookingId());                                  // always first, row or no row
         var existing = payments.findByBooking(c.bookingId());
         if (existing.isPresent()) {
-            return existing.get();                                     // before pay_by, flag, token, state checks
+            PaymentRow stored = existing.get();
+            if (stored.amountPaise() != c.amountPaise() || !stored.userId().equals(c.userId())) {
+                // Still the stored payment (RFC 0002 6.4), but a differing request is a caller bug worth seeing.
+                LOG.atWarn().addKeyValue("bookingId", c.bookingId())
+                        .log("create replay differs from the stored payment");
+            }
+            return stored;                                             // before pay_by, flag, token, state checks
         }
         if (flags.exists(c.bookingId())) {
             throw new ApiException(409, "BOOKING_CLOSED");
         }
         if (!payments.dbNow().isBefore(c.payBy())) {
             throw new ApiException(409, "PAY_BY_EXPIRED");
+        }
+        if (c.payBy().isAfter(payments.dbNow().plus(MAX_PAY_WINDOW))) {
+            throw new ApiException(400, "INVALID_REQUEST");
         }
         String correlationId = orElse(MDC.get(CorrelationFilter.CORRELATION_ID), Ids.correlationId());
         String traceId = orElse(MDC.get(CorrelationFilter.TRACE_ID), Ids.traceId());

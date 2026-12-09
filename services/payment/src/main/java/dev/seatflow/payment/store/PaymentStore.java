@@ -89,8 +89,13 @@ public class PaymentStore {
                 if (decision.effect() == Decision.Effect.SET_REFUND_ON_SETTLE) {
                     jdbc.update("UPDATE payment SET refund_on_settle = true, version = version + 1 "
                             + "WHERE payment_id = ? AND NOT refund_on_settle", row.paymentId());
+                } else if (decision.effect() == Decision.Effect.CREATE_REFUND_R1) {
+                    // A SETTLED payment whose booking is compensating: record durably that a refund is owed, so
+                    // the refund sweep (Task 24) creates it even though this event is never reprocessed.
+                    jdbc.update("UPDATE payment SET refund_on_settle = true, version = version + 1 "
+                            + "WHERE payment_id = ? AND NOT refund_on_settle", row.paymentId());
                 } else if (decision.effect() == Decision.Effect.SET_REFUND_ON_SETTLE_AND_RESOLVE) {
-                    jdbc.update("UPDATE payment SET refund_on_settle = true, next_retry_at = now(), "
+                    jdbc.update("UPDATE payment SET refund_on_settle = true, next_retry_at = clock_timestamp(), "
                             + "version = version + 1 WHERE payment_id = ?", row.paymentId());
                 }
             }

@@ -137,4 +137,23 @@ class PaymentCreateIT {
         }
         assertThat(events("PaymentInitiated", booking)).isEqualTo(1);
     }
+
+    @Test
+    void inputBoundsAreEnforced() throws Exception {
+        String token = PaymentStack.token("seatflow-booking", "service");
+        String far = Instant.now().plusSeconds(7200).toString();
+        String near = Instant.now().plusSeconds(600).toString();
+        String[][] bad = {
+            {"1000000001", "u", "t", near}, {"100", "u".repeat(129), "t", near}, {"100", "u", "t".repeat(257), near},
+            {"100", "u", "t", far}};
+        for (String[] b : bad) {
+            UUID booking = UUID.randomUUID();
+            Reply r = PaymentStack.call(app, "POST", "/internal/v1/payments", token, "booking:" + booking + ":charge",
+                    "{\"bookingId\":\"" + booking + "\",\"userId\":\"" + b[1] + "\",\"amountPaise\":" + b[0]
+                            + ",\"currency\":\"INR\",\"cardToken\":\"" + b[2] + "\",\"payBy\":\"" + b[3] + "\"}");
+            assertThat(r.status()).isEqualTo(400);
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM payment WHERE booking_id = ?", Integer.class,
+                    booking)).isZero();
+        }
+    }
 }
