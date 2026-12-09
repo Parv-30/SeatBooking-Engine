@@ -77,16 +77,21 @@ class BookingApplicationIT {
     void migrationsApplyAsOwnerAndASecondStartChangesNothing() throws SQLException {
         start().close();
         List<String> history = history();
-        assertThat(history).hasSize(2);
+        assertThat(history).hasSize(3);
         assertThat(history.get(0)).startsWith("1|messaging|true|");
         assertThat(history.get(1)).startsWith("2|protect schema history|true|");
+        assertThat(history.get(2)).startsWith("3|booking|true|");
         assertThat(asAdmin("SELECT tablename || ':' || tableowner FROM pg_tables WHERE schemaname = '"
                 + SERVICE + "' ORDER BY tablename"))
                 .containsExactly(
                         "aggregate_seq:" + SERVICE + "_owner",
+                        "booking:" + SERVICE + "_owner",
+                        "booking_seat:" + SERVICE + "_owner",
                         "flyway_schema_history:" + SERVICE + "_owner",
                         "outbox:" + SERVICE + "_owner",
-                        "processed_event:" + SERVICE + "_owner");
+                        "processed_event:" + SERVICE + "_owner",
+                        "saga_state:" + SERVICE + "_owner",
+                        "ticket:" + SERVICE + "_owner");
 
         start().close();
         assertThat(history()).isEqualTo(history);
