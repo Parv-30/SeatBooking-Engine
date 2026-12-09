@@ -7,6 +7,7 @@ import dev.seatflow.booking.domain.BookingMachine;
 import dev.seatflow.booking.domain.BookingStatus;
 import dev.seatflow.booking.domain.Code;
 import dev.seatflow.booking.domain.Code.Kind;
+import dev.seatflow.booking.domain.Facts;
 import dev.seatflow.booking.domain.Saga;
 import dev.seatflow.booking.domain.Step;
 import dev.seatflow.booking.domain.Trigger;
@@ -408,5 +409,24 @@ class BookingStoreIT {
 
     private static Map<String, Object> saga(UUID id) {
         return jdbc.queryForMap("SELECT * FROM saga_state WHERE booking_id = ?", id);
+    }
+
+    @Test
+    void createTakesOnlyTheCreationCodeAndNeverAnotherTransitionOrAStaleCell() {
+        var newBooking = new dev.seatflow.booking.store.NewBooking(UUID.randomUUID(), "u-create", null, null, "show-1", 1,
+                Instant.now().plus(Duration.ofDays(3)), "Asia/Kolkata", 100, "INR", "hold-1", 1, 1, SNAPSHOT,
+                UUID.randomUUID(), 1, UUID.randomUUID().toString(), "a".repeat(64), "corr", "trace",
+                List.of(new dev.seatflow.booking.store.SeatLine("A1", "GOLD", 100)));
+        Code reserve = BookingMachine.decide(BookingStatus.PENDING, Trigger.RESERVE_START, Facts.NONE);   // B2
+        Code stale = BookingMachine.decide(BookingStatus.CONFIRMED, Trigger.RESERVE_START, Facts.NONE);
+        assertThatThrownBy(() -> tx.executeWithoutResult(s -> bookings.create(newBooking, reserve, Duration.ofMinutes(10))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> tx.executeWithoutResult(s -> bookings.create(newBooking, stale, Duration.ofMinutes(10))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM booking WHERE booking_id = ?", Long.class,
+                newBooking.bookingId())).isZero();
+        tx.executeWithoutResult(s -> bookings.create(newBooking, BookingMachine.created(), Duration.ofMinutes(10)));
+        assertThat(jdbc.queryForObject("SELECT status FROM booking WHERE booking_id = ?", String.class,
+                newBooking.bookingId())).isEqualTo("PENDING");
     }
 }

@@ -256,6 +256,8 @@ services:
       KAFKA_BROKERS: kafka:19092
       KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_HOST_PORT:-8080}/realms/seatflow
       KEYCLOAK_JWKS_URL: http://keycloak:8080/realms/seatflow/protocol/openid-connect/certs
+      # Payment's internal API (the active refund policy); the pricing fixture is the classpath default.
+      PAYMENT_BASE_URL: http://payment:8080
       JAVA_TOOL_OPTIONS: &java-tool-options "-XX:MaxRAMPercentage=60 -XX:+UseSerialGC -Xss512k"
     ports:
       - "127.0.0.1:${BOOKING_HOST_PORT:-8092}:8080"
