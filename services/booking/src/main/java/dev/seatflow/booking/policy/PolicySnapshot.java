@@ -27,5 +27,16 @@ public record PolicySnapshot(UUID policyId, int version, List<Slab> slabs) {
             throw new IllegalArgumentException("refund policy needs an id, a version and 1.." + MAX_SLABS + " slabs");
         }
         slabs = List.copyOf(slabs);
+        // the same order rules Payment enforces when an admin publishes (PolicyService.parseSlabs); values are never changed
+        for (int i = 1; i < slabs.size(); i++) {
+            if (slabs.get(i).minSeconds() >= slabs.get(i - 1).minSeconds()
+                    || slabs.get(i).percent() > slabs.get(i - 1).percent()) {
+                throw new IllegalArgumentException("refund slabs must have decreasing minSeconds and non-increasing percent");
+            }
+        }
+        Slab last = slabs.get(slabs.size() - 1);
+        if (last.minSeconds() == 0 && last.percent() > 0) {
+            throw new IllegalArgumentException("the last slab must not refund at the moment the show starts");
+        }
     }
 }
