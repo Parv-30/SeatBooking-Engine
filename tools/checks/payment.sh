@@ -43,6 +43,8 @@ if [ -n "$(compose "${PROFILES[@]}" ps --status running -q ledger-postgres 2>/de
     sleep 1
   done
   assert_eq "the payment with the decline test card ends FAILED (Payment reached the provider)" "FAILED" "$status"
+  # pay_status ran in a command substitution (a subshell), so read the payment again here to have HTTP_BODY in this shell
+  pay_status > /dev/null || true
   assert_eq "... with failureCode DECLINED" "DECLINED" "$(printf '%s' "$HTTP_BODY" | jget failureCode)"
 
   # The Ledger posts a webhook to http://payment:8080/v1/provider/webhooks; DELIVERED means Payment answered 2xx,
