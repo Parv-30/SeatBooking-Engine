@@ -227,9 +227,12 @@ class BookingFlagIT {
         assertThat(status(booking)).isEqualTo("SETTLED");
         assertThat(jdbc.queryForObject("SELECT refund_on_settle FROM payment WHERE booking_id = ?", Boolean.class,
                 booking)).isTrue();
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM refund WHERE booking_id = ?", Integer.class, booking))
-                .isZero();
+        // Task 24: the 100% refund (R1) is created in the same inbox transaction; the flag stays as the durable marker.
+        assertThat(jdbc.queryForObject("SELECT amount_paise FROM refund WHERE booking_id = ?", Long.class, booking))
+                .isEqualTo(1000L);
         compensating(booking, eventId);                     // redelivery: deduplicated, marker survives
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM refund WHERE booking_id = ?", Integer.class, booking))
+                .isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT refund_on_settle FROM payment WHERE booking_id = ?", Boolean.class,
                 booking)).isTrue();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM processed_event WHERE consumer = ? AND event_id = ?",

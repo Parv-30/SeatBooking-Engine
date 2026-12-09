@@ -33,16 +33,19 @@ public class BookingEventConsumer {
     public static final String GROUP = "payment-service-booking";
     public static final String TOPIC = "booking.events";
     static final String COMPENSATING = "BookingCompensating";
-    private static final Set<String> TYPES = Set.of(COMPENSATING, "BookingExpired", "BookingFailed");
+    static final String REFUND_REQUESTED = "RefundRequested";
+    private static final Set<String> TYPES = Set.of(COMPENSATING, "BookingExpired", "BookingFailed", REFUND_REQUESTED);
 
     private final InboxGuard inbox;
     private final Locks locks;
     private final PaymentStore payments;
     private final BookingFlagStore flags;
     private final OutboxWriter outbox;
+    private final RefundCreator refunds;
 
     public BookingEventConsumer(InboxGuard inbox, Locks locks, PaymentStore payments, BookingFlagStore flags,
-                                OutboxWriter outbox) {
+                                OutboxWriter outbox, RefundCreator refunds) {
+        this.refunds = refunds;
         this.inbox = inbox;
         this.locks = locks;
         this.payments = payments;
@@ -59,6 +62,11 @@ public class BookingEventConsumer {
         InboundEvent event = read.get();
         UUID bookingId = bookingId(event);
         String type = event.envelope().type();
+        if (REFUND_REQUESTED.equals(type)) {
+            RefundCommand command = refundCommand(event, bookingId);
+            inbox.once(GROUP, event.eventId(), () -> refund(command));
+            return;
+        }
         boolean compensating = COMPENSATING.equals(type);
         String reason = reason(event, type);
         inbox.once(GROUP, event.eventId(), () -> close(event, bookingId, compensating, reason));
@@ -89,6 +97,33 @@ public class BookingEventConsumer {
             outbox.add(PaymentEvents.failed(payment.paymentId(), bookingId, "BOOKING_CLOSED", causation),
                     PaymentEvents.TOPIC, payment.paymentId().toString());
         }
+        if (decision.action() == Decision.Action.FLAG && decision.effect() == Decision.Effect.CREATE_REFUND_R1) {
+            // SETTLED and compensating: the whole payment goes back, in this transaction. EXISTS if a refund
+            // was already made, so refund_on_settle followed by BookingCompensating raises nothing.
+            refunds.create(payment, RefundCommand.full(bookingId, OwedRefunds.TRIGGER, new EventContext(causation)));
+        }
+    }
+
+    /** RefundRequested: Payment recomputes the policy amount; a wrong or over-cap request is recorded, not paid. */
+    private void refund(RefundCommand command) {
+        locks.booking(command.bookingId());
+        PaymentRow payment = payments.lockByBooking(command.bookingId()).orElseThrow(
+                () -> new ImpossibleEventException("refund requested for a booking without a payment"));
+        refunds.create(payment, command);
+    }
+
+    private RefundCommand refundCommand(InboundEvent event, UUID bookingId) {
+        JsonNode payload = event.envelope().payload();
+        JsonNode amount = payload.path("amountPaise");
+        JsonNode slab = payload.path("slabPercent");
+        JsonNode trigger = payload.path("trigger");
+        if (!amount.isIntegralNumber() || !amount.canConvertToLong() || amount.asLong() < 0 || !slab.isIntegralNumber()
+                || slab.asInt(-1) < 0 || slab.asInt(-1) > 100 || !trigger.isTextual()
+                || trigger.asText().isBlank() || trigger.asText().length() > 32) {
+            throw new InvalidMessageException("RefundRequested has an invalid amount, slab or trigger");
+        }
+        return new RefundCommand(bookingId, RefundCommand.Basis.POLICY, amount.asLong(), slab.asInt(),
+                trigger.asText(), new EventContext(event.eventId().toString()));
     }
 
     private static UUID bookingId(InboundEvent event) {
