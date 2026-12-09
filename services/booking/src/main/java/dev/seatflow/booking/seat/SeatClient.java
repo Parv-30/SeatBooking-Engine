@@ -21,6 +21,7 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -54,7 +55,7 @@ public class SeatClient {
     private static final Logger LOG = LoggerFactory.getLogger(SeatClient.class);
     private static final ObjectMapper JSON = new ObjectMapper()
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
-    private static final int MAX_BODY_CHARS = 64 * 1024;
+    private static final int MAX_BODY_BYTES = 64 * 1024;
     private static final Set<String> REJECTED = Set.of("SEAT_CONFLICT", "HOLD_INVALID", "SHOW_VERSION_MISMATCH",
             "SHOW_NOT_BOOKABLE", "RESERVATION_EXPIRED");
 
@@ -99,6 +100,7 @@ public class SeatClient {
         return switch (a.status) {
             case 200 -> reserved(c.bookingId(), a);
             case 401 -> new ReserveResult.Retry("UNAUTHORIZED");
+            case 408, 425, 429 -> new ReserveResult.Retry("HTTP_" + a.status); // transient by definition, never a permanent B4
             case 404 -> "SHOW_NOT_FOUND".equals(a.code) ? new ReserveResult.Rejected(a.code) : bug(a);
             case 409 -> {
                 if ("RESERVE_IN_PROGRESS".equals(a.code)) {
@@ -123,7 +125,7 @@ public class SeatClient {
         if (a.status == 200) {
             return ConfirmResult.CONFIRMED;
         }
-        if (a.status == 401) {
+        if (a.status == 401 || a.status == 408 || a.status == 425 || a.status == 429) {
             return ConfirmResult.RETRY;
         }
         if (a.status == 409 && "RESERVATION_LOST".equals(a.code)) {
@@ -268,8 +270,8 @@ public class SeatClient {
 
     /** {@code HttpRequest.timeout} ends at the headers; this bounds the body too. */
     private Answer send(HttpRequest built) throws IOException, InterruptedException {
-        CompletableFuture<HttpResponse<String>> future = http.sendAsync(built, HttpResponse.BodyHandlers.ofString());
-        HttpResponse<String> response;
+        CompletableFuture<HttpResponse<byte[]>> future = http.sendAsync(built, info -> new CappedBody(MAX_BODY_BYTES));
+        HttpResponse<byte[]> response;
         try {
             response = future.get(overallTimeout.toMillis(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
@@ -284,10 +286,11 @@ public class SeatClient {
             future.cancel(true);
             throw e;
         }
-        String text = response.body();
+        byte[] raw = response.body();
+        String text = raw == null ? null : new String(raw, java.nio.charset.StandardCharsets.UTF_8);
         JsonNode body = null;
         String code = null;
-        if (text != null && !text.isBlank() && text.length() <= MAX_BODY_CHARS) {
+        if (text != null && !text.isBlank()) {
             try {
                 body = JSON.readTree(text);
                 code = body != null && body.path("code").isTextual() ? body.path("code").asText() : null;
@@ -296,5 +299,60 @@ public class SeatClient {
             }
         }
         return new Answer(response.statusCode(), code, body);
+    }
+
+    /**
+     * Reads at most {@code cap} bytes of a body, then cancels the stream: a larger body arrives as null (unusable), so
+     * a misbehaving peer cannot make Booking buffer more than the cap.
+     */
+    private static final class CappedBody implements HttpResponse.BodySubscriber<byte[]> {
+        private final int cap;
+        private final CompletableFuture<byte[]> result = new CompletableFuture<>();
+        private final java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        private java.util.concurrent.Flow.Subscription subscription;
+        private boolean tooLarge;
+
+        CappedBody(int cap) {
+            this.cap = cap;
+        }
+
+        @Override
+        public CompletableFuture<byte[]> getBody() {
+            return result;
+        }
+
+        @Override
+        public void onSubscribe(java.util.concurrent.Flow.Subscription s) {
+            subscription = s;
+            s.request(Long.MAX_VALUE);
+        }
+
+        @Override
+        public void onNext(List<java.nio.ByteBuffer> buffers) {
+            if (tooLarge) {
+                return;
+            }
+            for (java.nio.ByteBuffer buffer : buffers) {
+                if (out.size() + buffer.remaining() > cap) {
+                    tooLarge = true;
+                    subscription.cancel();
+                    result.complete(null);
+                    return;
+                }
+                byte[] chunk = new byte[buffer.remaining()];
+                buffer.get(chunk);
+                out.write(chunk, 0, chunk.length);
+            }
+        }
+
+        @Override
+        public void onError(Throwable t) {
+            result.completeExceptionally(t);
+        }
+
+        @Override
+        public void onComplete() {
+            result.complete(tooLarge ? null : out.toByteArray());
+        }
     }
 }

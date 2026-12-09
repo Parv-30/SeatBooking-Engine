@@ -53,6 +53,7 @@ class SagaLeaseIT {
     @Test
     void twoSweepsMakeOneSeatCallPerStep() throws Exception {
         List<UUID> ids = new ArrayList<>();
+        h.seat.reserveLatency(Duration.ofMillis(250)); // long enough that overlapping workers would both call Seat
         for (int i = 0; i < 8; i++) {
             ids.add(h.create("hold-lease-" + i, "A1"));
         }
@@ -73,6 +74,7 @@ class SagaLeaseIT {
             f.get(60, TimeUnit.SECONDS);
         }
         pool.shutdownNow();
+        h.seat.reserveLatency(Duration.ZERO);
 
         Map<String, Long> perBooking = h.seat.reserveCalls().stream()
                 .filter(c -> ids.stream().anyMatch(id -> id.toString().equals(c.body().path("bookingId").asText())))
@@ -112,6 +114,34 @@ class SagaLeaseIT {
                 .as("its booking snapshot is out of date: the version guard refuses").isFalse();
         assertThat(h.status(id)).isEqualTo("AWAITING_PAYMENT");
         assertThat(h.events(id)).containsExactly("BookingCreated", "BookingAwaitingPayment");
+    }
+
+    /** The {@code lease_owner = ?} guard on its own: the step is ACTIVE and leased to B, so only B's writes land. */
+    @Test
+    void aLateWorkerCannotWriteAStepAnotherWorkerLeased() throws Exception {
+        UUID id = h.create("hold-owner", "A1");
+        SagaStore sagas = h.app.getBean(SagaStore.class);
+        TransactionTemplate tx = new TransactionTemplate(h.app.getBean(PlatformTransactionManager.class));
+        assertThat(sagas.claim(id, "worker-A", Duration.ofSeconds(30), List.of(Step.RESERVE_SEATS))).isPresent();
+        h.jdbc.update("UPDATE saga_state SET lease_expires_at = now() - interval '1 second' WHERE booking_id = ?", id);
+        assertThat(sagas.claim(id, "worker-B", Duration.ofSeconds(30), List.of(Step.RESERVE_SEATS))).isPresent();
+        Map<String, Object> before = h.saga(id);
+        assertThat(before).containsEntry("status", "ACTIVE").containsEntry("lease_owner", "worker-B");
+
+        assertThat(Boolean.TRUE.equals(tx.execute(s -> sagas.retry(id, Step.RESERVE_SEATS, "worker-A", "LATE", Duration.ofSeconds(1))))).isFalse();
+        assertThat(Boolean.TRUE.equals(tx.execute(s -> sagas.done(id, Step.RESERVE_SEATS, "worker-A")))).isFalse();
+        assertThat(Boolean.TRUE.equals(tx.execute(s -> sagas.stuck(id, Step.RESERVE_SEATS, "worker-A", "LATE")))).isFalse();
+        assertThat(h.saga(id)).as("nothing A wrote landed").isEqualTo(before);
+
+        assertThat(Boolean.TRUE.equals(tx.execute(s -> sagas.retry(id, Step.RESERVE_SEATS, "worker-B", "OK", Duration.ofSeconds(1))))).isTrue();
+    }
+
+    @Test
+    void everyClaimGetsItsOwnLeaseToken() {
+        var runner = h.runner();
+        String first = runner.newClaimToken();
+        String second = runner.newClaimToken();
+        assertThat(first).isNotEqualTo(second).startsWith(runner.owner()).isNotEqualTo(runner.owner());
     }
 
     @Test

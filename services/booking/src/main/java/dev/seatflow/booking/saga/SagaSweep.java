@@ -4,7 +4,6 @@ import dev.seatflow.booking.domain.Step;
 import dev.seatflow.booking.store.SagaStore;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Duration;
-import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -21,7 +20,11 @@ import org.springframework.stereotype.Component;
 public class SagaSweep {
 
     static final Duration STUCK_GRACE = Duration.ofMinutes(5);
-    static final int BATCH = 5;
+    /**
+     * Steps claimed at once. They run one after another under one 30 s lease; a step is bounded by its Seat call
+     * (about 3.5 s) plus a few database round trips, so keep {@code BATCH x worst step <= lease / 2}.
+     */
+    static final int BATCH = 2;
     private static final Logger LOG = LoggerFactory.getLogger(SagaSweep.class);
 
     private final SagaStore sagas;
@@ -29,14 +32,40 @@ public class SagaSweep {
     private final SagaAlerts alerts;
     private final MeterRegistry meters;
     private final boolean enabled;
+    private final Duration stuckAlertEvery;
+    private final java.util.Map<Step, java.util.concurrent.atomic.AtomicLong> stuckNow = new java.util.EnumMap<>(Step.class);
+    private java.time.Instant lastStuckAlert = java.time.Instant.MIN;
 
     public SagaSweep(SagaStore sagas, SagaRunner runner, SagaAlerts alerts, MeterRegistry meters,
-            @Value("${booking.saga.sweep.enabled:true}") boolean enabled) {
+            @Value("${booking.saga.sweep.enabled:true}") boolean enabled,
+            @Value("${booking.saga.stuck-alert-interval:5m}") Duration stuckAlertEvery) {
         this.sagas = sagas;
         this.runner = runner;
         this.alerts = alerts;
         this.meters = meters;
         this.enabled = enabled;
+        this.stuckAlertEvery = stuckAlertEvery;
+        for (Step step : Step.values()) {
+            java.util.concurrent.atomic.AtomicLong value = new java.util.concurrent.atomic.AtomicLong();
+            stuckNow.put(step, value);
+            meters.gauge("saga_stuck_current", io.micrometer.core.instrument.Tags.of("step", step.name()), value);
+        }
+    }
+
+    /** Refreshes the standing gauge and repeats an ERROR alert (every {@code stuck-alert-interval}) while any step is STUCK. */
+    private void reportStuck() {
+        java.util.Map<Step, Long> counts = sagas.countStuck();
+        long total = 0;
+        for (Step step : Step.values()) {
+            long n = counts.getOrDefault(step, 0L);
+            stuckNow.get(step).set(n);
+            total += n;
+        }
+        java.time.Instant now = java.time.Instant.now();
+        if (total > 0 && !now.isBefore(lastStuckAlert.plus(stuckAlertEvery))) {
+            lastStuckAlert = now;
+            alerts.raise("saga_stuck_standing", null, total + " stuck " + counts + " e.g. " + sagas.stuckSample(5));
+        }
     }
 
     @Scheduled(fixedDelayString = "${booking.saga.sweep.interval-ms:5000}", initialDelayString = "${booking.saga.sweep.interval-ms:5000}")
@@ -49,11 +78,11 @@ public class SagaSweep {
     /** One pass; public so a test (or an operator console) can drive it. @return the steps run */
     public int tick() {
         try {
-            List<Step> overdue = sagas.markOverdueStuck(STUCK_GRACE);
-            for (Step step : overdue) {
-                meters.counter("saga_stuck", "step", step.name()).increment();
-                alerts.raise("saga_overdue", null, step.name());
+            for (SagaStore.Overdue overdue : sagas.markOverdueStuck(STUCK_GRACE)) {
+                meters.counter("saga_stuck", "step", overdue.step().name()).increment();
+                alerts.raise("saga_overdue", overdue.bookingId(), overdue.step().name());
             }
+            reportStuck();
             int total = 0;
             long end = System.nanoTime() + Duration.ofSeconds(4).toNanos();
             int ran;

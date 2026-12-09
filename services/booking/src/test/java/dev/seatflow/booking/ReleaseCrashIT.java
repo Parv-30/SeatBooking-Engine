@@ -86,6 +86,14 @@ class ReleaseCrashIT {
         assertThat(moved).isTrue();
     }
 
+    // TODO(Task 33/34/35): the decisions below are SIMULATED here (decide + move + schedule in one transaction); each task
+    // must replace its own with the real code and a crash test that also asserts card_token is null afterwards:
+    //   B7  (payment failed)          Task 33 (start-payment definitive rejection) and Task 34 (PaymentFailed consumer)
+    //   B9  (unpaid expiry)           Task 35 (deadline sweep)
+    //   B12 (SeatsExpired, paid)      Task 34 (SeatsExpired consumer)
+    //   B13 (unknown deadline)        Task 35 (deadline sweep)
+    //   B16 (mismatch / refundForced) Task 34 (PaymentMismatched consumer)
+    // B4 is real in ReserveStep (ReserveDefinitiveIT.tooLittleTimeLeftFailsTheBookingAndReleasesOnce).
     @Test
     void eachDecision() throws Exception {
         List<Decision> decisions = List.of(

@@ -40,6 +40,7 @@ public class SagaRunner {
     private final SagaAlerts alerts;
     private final Duration lease;
     private final String owner;
+    private final java.util.concurrent.atomic.AtomicLong claims = new java.util.concurrent.atomic.AtomicLong();
 
     public SagaRunner(SagaStore sagas, List<SagaStepHandler> handlers, PlatformTransactionManager transactions,
             MeterRegistry meters, SagaAlerts alerts, @Value("${booking.saga.lease:30s}") Duration lease) {
@@ -83,6 +84,14 @@ public class SagaRunner {
     }
 
     /**
+     * A lease token unique per claim ({@code owner-n}), so the owner check of the store separates two threads of this
+     * process, and a worker whose lease expired from the one that took over, as well as two processes.
+     */
+    public String newClaimToken() {
+        return owner + "-" + claims.incrementAndGet();
+    }
+
+    /**
      * Runs this booking's due step, and the steps it schedules next while they are due, until nothing is due or
      * {@code budget} is used up (checked between steps; one step is bounded by its own timeouts). Never throws: a
      * failure is a retry for the sweep.
@@ -91,8 +100,9 @@ public class SagaRunner {
         long end = System.nanoTime() + budget.toNanos();
         try {
             do {
-                Optional<Claimed> claimed = sagas.claim(bookingId, owner, lease, handlers.keySet());
-                if (claimed.isEmpty() || !execute(claimed.get())) {
+                String token = newClaimToken();
+                Optional<Claimed> claimed = sagas.claim(bookingId, token, lease, handlers.keySet());
+                if (claimed.isEmpty() || !execute(claimed.get(), token)) {
                     return;
                 }
             } while (System.nanoTime() < end);
@@ -105,9 +115,10 @@ public class SagaRunner {
     /** One sweep pass: claims up to {@code limit} due steps and runs them. @return how many ran */
     public int sweepOnce(int limit) {
         int ran = 0;
-        for (Claimed claimed : sagas.claimDue(owner, lease, limit, handlers.keySet())) {
+        String token = newClaimToken();
+        for (Claimed claimed : sagas.claimDue(token, lease, limit, handlers.keySet())) {
             try {
-                execute(claimed);
+                execute(claimed, token);
             } catch (RuntimeException e) {
                 LOG.atWarn().addKeyValue("bookingId", claimed.bookingId())
                         .addKeyValue("exceptionType", e.getClass().getSimpleName()).log("saga step failed to apply");
@@ -118,7 +129,7 @@ public class SagaRunner {
     }
 
     /** @return true when the step finished, so the next one it scheduled may be due */
-    private boolean execute(Claimed claimed) {
+    private boolean execute(Claimed claimed, String owner) {
         StepOutcome outcome;
         OWNER.set(owner);
         try {

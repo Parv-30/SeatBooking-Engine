@@ -119,6 +119,9 @@ class SeatClientTest {
         expected.put("502 null", new ReserveResult.Retry("HTTP_502"));
         expected.put("409 RESERVE_IN_PROGRESS", new ReserveResult.Retry("RESERVE_IN_PROGRESS"));
         expected.put("401 UNAUTHORIZED", new ReserveResult.Retry("UNAUTHORIZED"));
+        expected.put("408 null", new ReserveResult.Retry("HTTP_408"));
+        expected.put("425 null", new ReserveResult.Retry("HTTP_425"));
+        expected.put("429 RATE_LIMITED", new ReserveResult.Retry("HTTP_429"));
         for (String code : List.of("SEAT_CONFLICT", "HOLD_INVALID", "SHOW_VERSION_MISMATCH", "SHOW_NOT_BOOKABLE",
                 "RESERVATION_EXPIRED")) {
             expected.put("409 " + code, new ReserveResult.Rejected(code));
@@ -148,6 +151,17 @@ class SeatClientTest {
             body = bad;
             assertThat(client.reserve(CMD)).as(bad).isEqualTo(new ReserveResult.Retry("BAD_RESPONSE"));
         }
+    }
+
+    @Test
+    void aBodyOverTheCapIsNotBufferedAndIsUnusable() {
+        status = 200;
+        body = "{\"bookingId\":\"" + BOOKING + "\",\"pad\":\"" + "x".repeat(80_000) + "\"}";
+        assertThat(client.reserve(CMD)).isEqualTo(new ReserveResult.Retry("BAD_RESPONSE"));
+        status = 409;
+        body = "{\"code\":\"SEAT_CONFLICT\",\"pad\":\"" + "x".repeat(80_000) + "\"}";
+        assertThat(client.reserve(CMD)).as("the code is not read from an oversized body")
+                .isEqualTo(new ReserveResult.ContractBug("HTTP_409"));
     }
 
     @Test
@@ -202,6 +216,8 @@ class SeatClientTest {
         expected.put("503 DB_UNAVAILABLE", ConfirmResult.RETRY);
         expected.put("500 INTERNAL", ConfirmResult.RETRY);
         expected.put("401 UNAUTHORIZED", ConfirmResult.RETRY);
+        expected.put("408 null", ConfirmResult.RETRY);
+        expected.put("429 RATE_LIMITED", ConfirmResult.RETRY);
         expected.put("400 VALIDATION_ERROR", ConfirmResult.BUG);
         expected.put("403 FORBIDDEN", ConfirmResult.BUG);
         for (var e : expected.entrySet()) {

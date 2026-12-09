@@ -7,6 +7,7 @@ import dev.seatflow.booking.domain.Code;
 import dev.seatflow.booking.domain.Saga;
 import dev.seatflow.booking.domain.Step;
 import dev.seatflow.booking.domain.Trigger;
+import dev.seatflow.booking.seat.ReleaseResult;
 import dev.seatflow.booking.seat.ReserveCommand;
 import dev.seatflow.booking.seat.ReserveResult;
 import dev.seatflow.booking.seat.SeatClient;
@@ -39,8 +40,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <ul>
  *   <li>{@code Reserved}, same seat set, more than the pay margin left: B3 (versions, {@code reserved_until},
  *       {@code pay_by = reservedUntil - margin}, {@code BookingAwaitingPayment}).</li>
- *   <li>{@code Reserved} with another seat set or too little time: B4 and a {@code RELEASE_SEATS} step
- *       ({@code RESERVE_FAILED}) for the seats whose versions are known.</li>
+ *   <li>{@code Reserved} with too little time: B4 and a {@code RELEASE_SEATS} step ({@code RESERVE_FAILED}).
+ *       With another seat set: B4, and the whole answer is released directly after the commit (Seat refuses a
+ *       release that does not name every seat of the booking).</li>
  *   <li>{@code Rejected}: B4. {@code ContractBug}: B4 {@code INTERNAL_CONTRACT} and an alert.</li>
  *   <li>{@code Retry}: the step is retried with back-off and the booking does not move (the hold is kept, RFC 0001
  *       amendment 1), until {@code reserve_deadline}; then B4. Rows Booking never learned about expire by themselves.</li>
@@ -60,6 +62,12 @@ public class ReserveStep implements SagaStepHandler {
     private static final Set<BookingStatus> DEAD = Set.of(BookingStatus.FAILED_SEATS_UNAVAILABLE,
             BookingStatus.FAILED_PAYMENT, BookingStatus.EXPIRED, BookingStatus.CANCELLED,
             BookingStatus.CANCELLATION_PENDING, BookingStatus.REFUNDED, BookingStatus.REFUND_PENDING);
+    /**
+     * Seat answers 400 when less than a second is left (RFC 0002 6.3) and its clock is the database's, not ours: within
+     * this margin of {@code reserve_deadline} the booking is treated as past it, so that edge is a B4 and not a false
+     * {@code INTERNAL_CONTRACT} alert.
+     */
+    static final Duration DEADLINE_MARGIN = Duration.ofMillis(1500);
     private static final Actor SYSTEM = new Actor("booking", "system");
 
     private record Work(Booking booking, Set<String> seatIds) {
@@ -101,13 +109,25 @@ public class ReserveStep implements SagaStepHandler {
         }
         Booking b = work.booking();
         ReserveResult result;
-        if (!clock.instant().isBefore(b.reserveDeadline())) {
+        if (!clock.instant().isBefore(b.reserveDeadline().minus(DEADLINE_MARGIN))) {
             result = new ReserveResult.Retry("RESERVE_DEADLINE"); // Seat would answer 400; conclude fails the booking
         } else {
             result = seat.reserve(new ReserveCommand(bookingId, b.showId(), b.holdId(), b.userId(), b.showVersion(),
                     b.fencingGeneration(), b.fencingCounter(), b.reserveDeadline()));
         }
-        return tx.execute(s -> conclude(bookingId, owner, work.seatIds(), result, s));
+        var mismatched = new java.util.concurrent.atomic.AtomicReference<Map<String, Long>>();
+        StepOutcome outcome = tx.execute(s -> conclude(bookingId, owner, work.seatIds(), result, s, mismatched));
+        Map<String, Long> toFree = mismatched.get();
+        if (toFree != null) {
+            // Seat refuses a partial release (it must name every seat of the booking), so the full answer is released
+            // here, after the commit, and not through a step that only knows the booking's own seats. Best effort: a
+            // failure leaves the rows to expire with the reservation window.
+            ReleaseResult freed = seat.release(bookingId, toFree, RELEASE_REASON);
+            if (freed != ReleaseResult.RELEASED) {
+                alerts.raise("seat_set_mismatch_release_failed", bookingId, freed.name());
+            }
+        }
+        return outcome;
     }
 
     /** B2 (PENDING to RESERVING_SEATS) if needed; null when the booking is past reserving. */
@@ -128,7 +148,8 @@ public class ReserveStep implements SagaStepHandler {
     }
 
     private StepOutcome conclude(UUID bookingId, String owner, Set<String> seatIds, ReserveResult result,
-            org.springframework.transaction.TransactionStatus txStatus) {
+            org.springframework.transaction.TransactionStatus txStatus,
+            java.util.concurrent.atomic.AtomicReference<Map<String, Long>> mismatched) {
         Booking b = bookings.lock(bookingId).orElseThrow();
         Instant now = clock.instant();
         if (b.status() != BookingStatus.RESERVING_SEATS) {
@@ -139,7 +160,11 @@ public class ReserveStep implements SagaStepHandler {
                 boolean sameSet = reserved.versions().keySet().equals(seatIds);
                 if (!sameSet) {
                     alerts.raise("seat_set_mismatch", bookingId, "seat answered another seat set");
-                    yield fail(b, owner, "SEAT_SET_MISMATCH", reserved.versions(), txStatus, now);
+                    StepOutcome failed = fail(b, owner, "SEAT_SET_MISMATCH", Map.of(), txStatus, now);
+                    if (!txStatus.isRollbackOnly()) {
+                        mismatched.set(reserved.versions());
+                    }
+                    yield failed;
                 }
                 if (!reserved.reservedUntil().isAfter(now.plus(payMargin))) {
                     yield fail(b, owner, "RESERVATION_TOO_SHORT", reserved.versions(), txStatus, now);
@@ -151,7 +176,7 @@ public class ReserveStep implements SagaStepHandler {
                 alerts.raise("seat_contract_bug", bookingId, bug.code());
                 yield fail(b, owner, "INTERNAL_CONTRACT", Map.of(), txStatus, now);
             }
-            case ReserveResult.Retry retry -> now.isBefore(b.reserveDeadline())
+            case ReserveResult.Retry retry -> now.isBefore(b.reserveDeadline().minus(DEADLINE_MARGIN))
                     ? new StepOutcome.Retry(retry.code())
                     : fail(b, owner, "RESERVE_DEADLINE", Map.of(), txStatus, now);
         };
