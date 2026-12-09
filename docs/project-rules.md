@@ -156,7 +156,7 @@ pom.xml             Maven parent and reactor (Spring Boot 4.1.3, Java 21) for li
 
 ## 7. Local environment
 
-- **Docker Compose profiles:** `core` (Postgres, Redis, Kafka + topics, Keycloak, seat, waiting-room, booking, payment, notification, later the other services), `obs` (Prometheus, Grafana, Loki, Tempo, OTel collector), `ledger` (the payment provider: ledger-service, gateway-simulator, its own Postgres and network; not yet added). k6 runs outside Compose.
+- **Docker Compose profiles:** `core` (Postgres, Redis, Kafka + topics, Keycloak, seat, waiting-room, booking, payment, notification, later the other services), `obs` (Prometheus, Grafana, Loki, Tempo, OTel collector), `ledger` (the payment provider: ledger-service, gateway-simulator, its own Postgres `ledger-postgres` and networks `provider` and `provider-edge`; start with `make up-ledger`, which runs core plus ledger; the simulator's public tokenize connector is on `127.0.0.1:8095`, its internal port is never published). k6 runs outside Compose.
 - **Memory budget is 16 GB total.** Do not start `obs` and `ledger` together with everything else unless needed. One Postgres container with a separate schema per service (the Ledger provider has its own Postgres container). If Kafka is too heavy, switch to Redpanda rather than trimming other services.
 - **Database per service** means separate schemas and separate DB roles. Services must never query another service's schema.
 - **Service images:** multi-stage Dockerfiles (`services/<svc>/Dockerfile`, build context = repo root because of the `replace` directives and the Maven reactor into `libs/`). Go: `CGO_ENABLED=0 -trimpath -ldflags "-s -w"`, `golang:1.26-bookworm` and `gcr.io/distroless/static-debian12:nonroot`, both pinned by digest. Distroless has no shell or curl, so each binary has a `-healthcheck` flag (GET `/readyz` on `LISTEN_ADDR`) used by the Compose healthcheck. Seat migrates as `seat_owner` on start (`SEAT_RUN_MIGRATIONS=1`, `SEAT_MIGRATE_DB_URL`) and then runs as `seat_app`. Host ports (bound to 127.0.0.1): `SEAT_HOST_PORT` 8090, `WAITING_ROOM_HOST_PORT` 8091; the Ledger's standalone stack publishes 8090 by default, which clashes with Seat: set `LEDGER_HOST_PORT` or do not run both (Keycloak/Postgres overrides: `KEYCLOAK_HOST_PORT`, `POSTGRES_HOST_PORT`). Services get explicit `environment:` entries, never the whole `.env`.
@@ -182,7 +182,7 @@ make loadtest      # k6 (outside Compose) on the hot show: SCRIPT=hot-show.js|wa
 make reconcile     # loadtest/invariants.sql + Redis-vs-Postgres comparison (Postgres wins, nothing repaired); exit 1 on any discrepancy; SHOW=id limits the Redis comparison
 ```
 
-Targets `up-obs`, `up-ledger`, `seed` are added by later sub-projects; do not stub them earlier. The Ledger's standalone stack has its own targets: `make -C services/ledger env up smoke-test`, then `make -C services/ledger down` (also deletes its data volumes).
+`make up-ledger` (core plus the ledger profile) and `make smoke-ledger` (provider checks, `tools/checks/ledger.sh`; needs the ledger profile up) exist; `smoke` stays core only. A second stack beside the first uses `SEATFLOW_ENV_FILE`, `SEATFLOW_PROJECT` and `SEATFLOW_COMPOSE_OVERRIDE` (honoured by `tools/lib.sh`); the Compose file hard-codes the `seatflow/*:dev` image tags and the Redis 6379 / Kafka 9092 host ports, so an override must change them. `make env` must have run once for the ledger secrets (`down`, `reset`, `ps`, `logs`, `smoke` and `test-int` run it first). Targets `up-obs`, `seed` are added by later sub-projects; do not stub them earlier. The Ledger's standalone stack has its own targets: `make -C services/ledger env up smoke-test`, then `make -C services/ledger down` (also deletes its data volumes).
 
 Makefile recipes use `.RECIPEPREFIX := >` (not tabs); run `make` from Git Bash.
 
@@ -266,6 +266,8 @@ SeatFlow's own fork of Ledger Platform V6 (separate from the owner's main Ledger
 
 The `gateway-simulator` gets card tokenization (the only public route), authorize/capture/void/refund and failure modes. Upstream demo credentials are removed before the folder is pushed. Changes to the fork are commits in this repo; say so when a change touches it, and ask before changing its public API or webhook contract.
 
+Built so far (sub-project 3, Part B): merchant API-key authentication with the legacy API off (`LEDGER_API_LEGACY_ENABLED=false` in Compose), `POST /v1/payments`, status, resolve, refunds (cumulative cap enforced atomically in the posting), signed webhooks with retries and a dead-letter state, tracked voids, `GET /v1/reports/transactions|integrity` (`fresh=true` answers 429 `RECONCILIATION_RUNNING` while another run is in flight), and a card-gateway client with recovery sweeps against the simulator. Flyway callback `afterMigrate__protect_schema_history.sql` revokes writes on `flyway_schema_history` from `ledger_app` when that role exists. Contract fixtures: `tests/contracts/provider`.
+
 ## 13. Build order
 
 Each sub-project gets its own plan and implementation cycle. Work in this order and do not start a later phase while an earlier one lacks its tests:
@@ -287,8 +289,8 @@ GitHub Actions free tier: lint, test, build, scan. Pushing images to GHCR and a 
 
 Jobs in `.github/workflows/ci.yml` (runs on pushes to `main` and on pull requests):
 
-- `go` (vet, gofmt, race tests, govulncheck per module), `java` (`mvn -B verify` at the root, unit and Testcontainers tests), `schema-compat` (pull requests), `compose-smoke` (`make up smoke test-int`).
-- `ledger`: the Ledger's `mvn verify` and `check-no-literal-secrets.sh`, on `main` and when `services/ledger/**` or the workflow changed. CI has no literal list, so only the pattern layer of the secret check runs there.
+- `go` (vet, gofmt, race tests, govulncheck per module), `java` (`mvn -B verify` at the root, unit and Testcontainers tests), `schema-compat` (pull requests), `compose-smoke` (`make up-ledger smoke smoke-ledger`, then the ledger profile is stopped, then `make test-int`).
+- `ledger`: the Ledger's `mvn verify` and `check-no-literal-secrets.sh`, on `main` and when `services/ledger/**`, `tests/contracts/provider/**` or the workflow changed. CI has no literal list, so only the pattern layer of the secret check runs there.
 - `scan`: Trivy over the repository, offline for Maven. It first runs `mvn package` for every Maven build, then `tools/ci/trivycoverage` fails the job if the listing lacks a dependency Maven resolves. A new Maven build must be added to that loop.
 - `scan-images`: Trivy over all seven images (five SeatFlow, two Ledger). A new service image must be added to the matrix.
 - `dependency-check`: OWASP dependency-check on both Maven builds, fails at CVSS 7. It needs the `NVD_API_KEY` repository secret; without it the job is **skipped** (never passed) and `gates` raises a warning. A suppression needs a written, dated reason.
