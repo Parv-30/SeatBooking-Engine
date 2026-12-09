@@ -92,7 +92,7 @@ assert_eq "05D: stays processing while the capture cannot be answered" PROCESSIN
 api 1 POST "/v1/payments/by-reference/$ref/resolve" "resolve:$ref" >/dev/null
 wait_until 60 "payment $ref failed after resolve" status_is "$ref" FAILED
 pid="$(payment_id_of "$ref")"
-wait_until 120 "the authorization of $ref released" test "$(card_successes "$pid:void")" = 1
+wait_eq 120 "the authorization of $ref released" 1 card_successes "$pid:void"
 assert_eq "05D: authorized once, never captured, voided once, no posting" "authorize=1 capture=0 void=1 0" "$(card_ops "$pid" authorize capture void) $(charges_of "$pid")"
 
 # ---- E: refund and void never applied: they keep retrying under the same key, and finish once the gateway can ----

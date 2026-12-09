@@ -12,7 +12,7 @@ dc stop webhook-sink >/dev/null
 t0=$SECONDS
 for i in $(seq 1 $N); do ( api 1 POST /v1/payments "booking:$RUN-$i:charge" "$W/body-$i.json" > "$W/out-$i" ) & done
 wait
-wait_until 90 "all $N payments succeeded" test "$(ledger_sql "SELECT count(*) FROM provider_payment WHERE reference LIKE '$RUN-%' AND status='SUCCEEDED'")" = "$N"
+wait_eq 90 "all $N payments succeeded" "$N" count_succeeded_of "$RUN"
 assert_eq "06: $N payments succeeded while the receiver is down" "$N" "$(ledger_sql "SELECT count(*) FROM provider_payment WHERE reference LIKE '$RUN-%' AND status='SUCCEEDED'")"
 assert_eq "06: their $N webhooks are owed" "$N" "$(ledger_sql "SELECT count(*) FROM webhook_event WHERE status='PENDING' AND body::jsonb->'data'->>'reference' LIKE '$RUN-%'")"
 

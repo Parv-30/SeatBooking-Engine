@@ -53,7 +53,7 @@ refund_job() {
 # Phase 1: the base payments (their refunds come later).
 for i in $(seq 1 $BASE); do pay_job "$i" & [ $((i % PAR)) -ne 0 ] || wait -n; done
 wait
-wait_until 180 "the $BASE base payments are succeeded" test "$(ledger_sql "SELECT count(*) FROM provider_payment WHERE reference LIKE '$RUN-%' AND status='SUCCEEDED'")" = "$BASE"
+wait_eq 180 "the $BASE base payments are succeeded" "$BASE" count_succeeded_of "$RUN"
 
 # Phase 2: 140 new payments and 60 refunds of the base payments, mixed; replica 1 is killed at operation 100.
 ops=()
@@ -98,7 +98,7 @@ done
 wait
 
 open_work() { ledger_sql "SELECT (SELECT count(*) FROM provider_payment WHERE reference LIKE '$RUN-%' AND status NOT IN ('SUCCEEDED','FAILED')) + (SELECT count(*) FROM provider_refund WHERE reference LIKE 'refund:$RUN-%' AND status NOT IN ('SUCCEEDED','FAILED'))"; }
-wait_until 300 "no payment or refund of the run is still open" test "$(open_work)" = 0
+wait_eq 300 "no payment or refund of the run is still open" 0 open_work
 assert_eq "07: no payment or refund left open" 0 "$(open_work)"
 
 total=$((BASE + NEW))

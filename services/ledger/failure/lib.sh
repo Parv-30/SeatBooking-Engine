@@ -301,3 +301,9 @@ kill_replica() {
   done
   return 1
 }
+
+# wait_eq <seconds> <description> <expected> <command...> : polls until the command's output equals expected.
+# (wait_until with test "$(cmd)" = x would run cmd once, while the arguments are built.)
+eq_now() { local want="$1"; shift; [ "$("$@")" = "$want" ]; }
+wait_eq() { local limit="$1" what="$2" want="$3"; shift 3; wait_until "$limit" "$what" eq_now "$want" "$@"; }
+count_succeeded_of() { ledger_sql "SELECT count(*) FROM provider_payment WHERE reference LIKE '$1-%' AND status='SUCCEEDED'"; }
