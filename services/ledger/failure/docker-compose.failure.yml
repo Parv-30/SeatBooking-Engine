@@ -11,6 +11,8 @@ services:
       LEDGER_FAILPOINTS_ENABLED: "true"
       # Empty = armed nowhere. A scenario recreates the service with a point name to kill it there.
       LEDGER_FAILPOINT: ${T17_FAILPOINT:-}
+    # A halted process stays down: the deployment's unless-stopped would restart it with the failpoint still armed.
+    restart: "no"
     networks: [provider, provider-edge]
     ports:
       - "127.0.0.1:${T17_LEDGER_PORT_A:-28097}:8080"

@@ -26,7 +26,7 @@ SCENARIOS=(00-failpoint-guard 01-db-lost-during-posting 02-kill-after-capture 03
 preflight() {
   local hits
   # The failpoint exists only behind the failure override: no deployment file may arm or enable it.
-  hits="$(cd "$ROOT" && grep -rIil 'failpoint' deploy services/ledger/docker-compose.yml Makefile 2>/dev/null | grep -v '^deploy/helm/.*README' || true)"
+  hits="$(cd "$ROOT" && grep -rIil 'failpoint' deploy services/ledger/docker-compose.yml services/ledger/.env.example services/ledger/ledger-service/Dockerfile services/ledger/gateway-simulator/Dockerfile .github Makefile 2>/dev/null || true)"
   if [ -n "$hits" ]; then echo "FAIL: failpoint settings found in deployment files: $hits"; return 1; fi
   if ! guard_out="$(MSYS_NO_PATHCONV=1 docker compose -p "$T17_PROJECT" -f "$BASE_COMPOSE" --env-file "$(to_native "$T17_ENV_FILE")" \
         --profile ledger --profile core config 2>/dev/null)"; then
@@ -37,7 +37,11 @@ preflight() {
 }
 
 cleanup() {
-  if [ "$keep" -eq 0 ]; then dc down -v --remove-orphans >/dev/null 2>&1 || true; fi
+  if [ "$keep" -eq 0 ]; then
+    dc down -v --remove-orphans >/dev/null 2>&1 || true
+    # the generated secrets and the API header are not kept after a run
+    rm -f "$T17_ENV_FILE" "$AUTH_HDR"
+  fi
 }
 trap cleanup EXIT
 
