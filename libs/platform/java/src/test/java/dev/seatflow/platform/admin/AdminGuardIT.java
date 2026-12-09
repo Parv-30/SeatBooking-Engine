@@ -68,6 +68,12 @@ class AdminGuardIT {
             });
         }
 
+        @PostMapping("/admin/v1/bookings/{id}/in-tx")
+        Map<String, String> inTransaction(@PathVariable("id") String id, Authentication auth) {
+            // Wrong on purpose: the guard inside an open transaction.
+            return tx.execute(status -> guard.run(auth, "InTx", id, null, () -> Map.of("ok", id)));
+        }
+
         @PostMapping("/admin/v1/bookings/{id}/ok")
         Map<String, String> ok(@PathVariable("id") String id, Authentication auth) {
             return guard.run(auth, "OkBooking", id, null, () -> Map.of("ok", id));
@@ -187,6 +193,40 @@ class AdminGuardIT {
 
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM outbox", Long.class)).isZero();
+    }
+
+    @Test
+    void theGuardRefusesToRunInsideATransaction() {
+        var response = call("POST", "/admin/v1/bookings/b-3/in-tx", issuer.token("admin"));
+
+        // Fails fast with a generic 500, no lock wait and no event.
+        assertThat(response.statusCode()).isEqualTo(500);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM outbox", Long.class)).isZero();
+    }
+
+    @Test
+    void theEnvelopeIsCompleteAndRepeatedDenialsAreSequenced() throws Exception {
+        UUID booking = UUID.randomUUID();
+        for (int i = 0; i < 2; i++) {
+            assertThat(call("GET", "/admin/v1/bookings/" + booking + "?email=a@b.test", issuer.token("customer"))
+                    .statusCode()).isEqualTo(403);
+        }
+
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        List<String> bodies = jdbc.queryForList("SELECT body::text FROM outbox ORDER BY id", String.class);
+        assertThat(bodies).hasSize(2);
+        for (int i = 0; i < 2; i++) {
+            var event = mapper.readTree(bodies.get(i));
+            assertThat(UUID.fromString(event.get("eventId").asText())).isNotNull();
+            assertThat(event.get("producer").asText()).isEqualTo("booking-service");
+            assertThat(event.get("version").asInt()).isEqualTo(1);
+            assertThat(event.get("aggregateSeq").asLong()).isEqualTo(i + 1);
+            assertThat(event.get("correlationId").asText()).isNotBlank();
+            assertThat(event.get("traceId").asText()).matches("[0-9a-f]{32}");
+            assertThat(event.get("occurredAt").asText()).isNotBlank();
+            // The query string never reaches the record.
+            assertThat(event.toString()).doesNotContain("a@b.test");
+        }
     }
 
     @Test

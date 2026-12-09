@@ -11,6 +11,17 @@ import org.springframework.jdbc.core.JdbcTemplate;
  * take the same row ({@code FOR UPDATE SKIP LOCKED}). The table needs {@code lease_owner},
  * {@code lease_expires_at} and {@code next_retry_at}. A crashed worker's lease simply expires.
  *
+ * <p>Rules for callers:
+ * <ul>
+ *   <li>Call {@link #claim} outside a transaction (it commits at once). Times use
+ *       {@code clock_timestamp()}, not {@code now()}, so a long enclosing transaction cannot skew
+ *       the expiry, but an uncommitted claim would still hide the rows from other workers.</li>
+ *   <li>The owner string must be unique per worker (host plus a random id).</li>
+ *   <li>A worker that may outlast its lease must call {@link #extend} and stop if it returns false;
+ *       its state updates must include {@code lease_owner = ?}. The claim does not touch retry counts.</li>
+ *   <li>{@code RETURNING} order is not the claim order.</li>
+ * </ul>
+ *
  * <p>Table, column and {@code dueSql} are spliced into the statement: pass constants, never input.
  */
 public final class LeaseClaims {
@@ -31,12 +42,37 @@ public final class LeaseClaims {
                 || lease.isZero() || lease.isNegative() || limit < 1) {
             throw new IllegalArgumentException("lease claim: dueSql, owner, a positive lease and limit are required");
         }
-        String sql = "UPDATE " + table + " SET lease_owner = ?, lease_expires_at = now() + make_interval(secs => ?) "
+        String sql = "UPDATE " + table + " SET lease_owner = ?, lease_expires_at = clock_timestamp() + make_interval(secs => ?) "
                 + "WHERE " + idColumn + " IN (SELECT " + idColumn + " FROM " + table
-                + " WHERE (" + dueSql + ") AND (lease_expires_at IS NULL OR lease_expires_at < now()) "
+                + " WHERE (" + dueSql + ") AND (lease_expires_at IS NULL OR lease_expires_at < clock_timestamp()) "
                 + "ORDER BY next_retry_at NULLS FIRST LIMIT ? FOR UPDATE SKIP LOCKED) "
                 + "RETURNING " + idColumn;
         return jdbc.queryForList(sql, UUID.class, owner, lease.toMillis() / 1000.0, limit);
+    }
+
+    /**
+     * Pushes the lease out by {@code lease} from now, if {@code owner} still holds an unexpired lease.
+     *
+     * @return false if the lease was lost (expired or taken by another worker): stop working on the row
+     */
+    public boolean extend(String table, String idColumn, UUID id, String owner, Duration lease) {
+        identifier(table);
+        identifier(idColumn);
+        if (lease.isZero() || lease.isNegative()) {
+            throw new IllegalArgumentException("lease claim: a positive lease is required");
+        }
+        return jdbc.update("UPDATE " + table + " SET lease_expires_at = clock_timestamp() + make_interval(secs => ?) "
+                + "WHERE " + idColumn + " = ? AND lease_owner = ? AND lease_expires_at > clock_timestamp()",
+                lease.toMillis() / 1000.0, id, owner) == 1;
+    }
+
+    /** True while {@code owner} holds an unexpired lease on the row. */
+    public boolean stillHeld(String table, String idColumn, UUID id, String owner) {
+        identifier(table);
+        identifier(idColumn);
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM " + table + " WHERE "
+                + idColumn + " = ? AND lease_owner = ? AND lease_expires_at > clock_timestamp())",
+                Boolean.class, id, owner));
     }
 
     /** Ends the lease early; does nothing if another owner has meanwhile claimed the row. */

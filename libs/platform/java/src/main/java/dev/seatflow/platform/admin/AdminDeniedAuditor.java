@@ -19,13 +19,15 @@ public final class AdminDeniedAuditor implements AdminDenialAudit {
 
     @Override
     public void denied(AdminDenial denial) {
-        var segment = UUID_SEGMENT.matcher(denial.path());
-        String target = denial.path();
-        String path = denial.path();
+        // Only the route: never a query string, fragment or path parameters.
+        String path = denial.path().split("[?#;]", 2)[0];
+        var segment = UUID_SEGMENT.matcher(path);
+        String target = path;
         if (segment.find()) {
             target = segment.group();
             path = path.substring(0, segment.start()) + "{id}" + path.substring(segment.end());
         }
+        // The brief: support or customer if held, else system (an admin refused by a narrowing rule is "system").
         String role = denial.actorRoles().contains("support") ? "support"
                 : denial.actorRoles().contains("customer") ? "customer" : "system";
         audit.write("AdminActionDenied", new Actor(denial.actorId(), role),

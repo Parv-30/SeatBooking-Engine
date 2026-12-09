@@ -18,6 +18,8 @@ final class AdminAudit {
     private static final Pattern CODE = Pattern.compile("[A-Za-z0-9_.:-]{1,128}");
     private static final ObjectMapper JSON = new ObjectMapper();
 
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(AdminAudit.class);
+
     private final OutboxWriter outbox;
     private final TransactionTemplate transaction;
 
@@ -46,6 +48,11 @@ final class AdminAudit {
     }
 
     private static String code(String value, String fallback) {
-        return value != null && CODE.matcher(value).matches() ? value : fallback;
+        if (value != null && CODE.matcher(value).matches()) {
+            return value;
+        }
+        // The value is not logged: it can come from input.
+        LOG.atWarn().log("admin audit: a result or reason code is not a valid code, recorded as {}", fallback);
+        return fallback;
     }
 }

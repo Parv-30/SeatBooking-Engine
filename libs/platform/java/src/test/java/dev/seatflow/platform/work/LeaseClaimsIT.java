@@ -69,7 +69,7 @@ class LeaseClaimsIT {
     }
 
     @Test
-    void twoWorkersClaimDisjointSets() throws Exception {
+    void concurrentClaimsNeverOverlapAndCoverEveryRow() throws Exception {
         List<UUID> all = insert(100, "DUE");
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
@@ -88,6 +88,68 @@ class LeaseClaimsIT {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    void lockedRowsAreSkippedNotWaitedFor() throws Exception {
+        List<UUID> all = insert(10, "DUE");
+        try (var connection = jdbc.getDataSource().getConnection()) {
+            connection.setAutoCommit(false);
+            try (var lock = connection.createStatement()) {
+                // Another worker's open claim: five rows locked, not yet committed.
+                lock.execute("SELECT id FROM saga WHERE state = 'DUE' ORDER BY id LIMIT 5 FOR UPDATE");
+            }
+            List<UUID> locked = new ArrayList<>();
+            try (var ids = connection.createStatement().executeQuery(
+                    "SELECT id FROM saga WHERE state = 'DUE' ORDER BY id LIMIT 5")) {
+                while (ids.next()) {
+                    locked.add(ids.getObject(1, UUID.class));
+                }
+            }
+            List<UUID> claimed = leases.claim("saga", "id", "state = 'DUE'", "w", Duration.ofMinutes(1), 10);
+
+            assertThat(claimed).hasSize(5).doesNotContainAnyElementsOf(locked);
+            connection.commit();
+            assertThat(leases.claim("saga", "id", "state = 'DUE'", "w", Duration.ofMinutes(1), 10))
+                    .containsExactlyInAnyOrderElementsOf(locked);
+        }
+        assertThat(all).hasSize(10);
+    }
+
+    @Test
+    void extendAndStillHeldFenceTheWorker() {
+        UUID id = insert(1, "DUE").get(0);
+        leases.claim("saga", "id", "state = 'DUE'", "w1", Duration.ofMinutes(1), 1);
+
+        assertThat(leases.stillHeld("saga", "id", id, "w1")).isTrue();
+        assertThat(leases.stillHeld("saga", "id", id, "w2")).isFalse();
+        assertThat(leases.extend("saga", "id", id, "w2", Duration.ofMinutes(5))).isFalse();
+        assertThat(leases.extend("saga", "id", id, "w1", Duration.ofMinutes(5))).isTrue();
+        assertThat(jdbc.queryForObject(
+                "SELECT lease_expires_at > clock_timestamp() + interval '4 minutes' FROM saga WHERE id = ?",
+                Boolean.class, id)).isTrue();
+
+        // Lease lost: expired, then taken over. The first worker can no longer extend or claim to hold it.
+        jdbc.update("UPDATE saga SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE id = ?", id);
+        assertThat(leases.stillHeld("saga", "id", id, "w1")).isFalse();
+        assertThat(leases.extend("saga", "id", id, "w1", Duration.ofMinutes(1))).isFalse();
+        leases.claim("saga", "id", "state = 'DUE'", "w2", Duration.ofMinutes(1), 1);
+        assertThat(leases.stillHeld("saga", "id", id, "w2")).isTrue();
+        assertThat(leases.extend("saga", "id", id, "w1", Duration.ofMinutes(1))).isFalse();
+    }
+
+    @Test
+    void aLongEnclosingTransactionDoesNotSkewTheExpiry() {
+        UUID id = insert(1, "DUE").get(0);
+        var tx = new org.springframework.jdbc.support.JdbcTransactionManager(jdbc.getDataSource());
+        new org.springframework.transaction.support.TransactionTemplate(tx).executeWithoutResult(status -> {
+            jdbc.queryForObject("SELECT now()", Object.class);
+            jdbc.execute("SELECT pg_sleep(1.2)");
+            leases.claim("saga", "id", "state = 'DUE'", "w", Duration.ofSeconds(1), 1);
+            // now() would be about 1.2 s old here; the lease must still be in the future.
+            assertThat(jdbc.queryForObject("SELECT lease_expires_at > clock_timestamp() FROM saga WHERE id = ?",
+                    Boolean.class, id)).isTrue();
+        });
     }
 
     @Test
