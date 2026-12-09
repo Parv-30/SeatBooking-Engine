@@ -1,7 +1,7 @@
 # Ledger provider failure tests (Task 17, the integration gate)
 
-Date: 2026-12-09. Subject: `services/ledger` at the commit that carries `services/ledger/failure` (see git log). Run with
-`make -C services/ledger failure-test` or `bash services/ledger/failure/run.sh [--only 01,03] [--keep]`.
+Date: 2026-12-09. Subject: `services/ledger` at commit 7da4b9bc48f5e633a44e2f321cd58b7f8b901e7b (clean working tree when the final pass ran). Run with
+`make -C services/ledger failure-test` or `bash services/ledger/failure/run.sh [--only 01,03] [--keep]`. Needs Docker, Git Bash (bash >= 4.3, GNU date, cygpath), Compose >= 2.24, about 2 GB.
 
 ## What runs
 
@@ -41,6 +41,14 @@ tokenize limit is raised in the test env file (tokens are minted in bulk).
 
 ## Results
 
+Final pass: one full run (9 scenarios, 0 failed assertions) on 7da4b9b, after the restart-policy change (`restart: "no"` for ledger-service in the failure override, so a halted process stays down instead of crash-looping with the failpoint armed) and the harness hardening of review round 1. Script total 962 s (00 15, 01 97, 02 53, 03 57, 04 79, 05 318, 06 168, 07 105, 08 15).
+
+Also in round 1: the full `mvn -B verify` in `services/ledger` (ledger-service 238 unit + 279 IT, gateway-simulator 91 unit + 113 IT, 0 failures, BUILD SUCCESS, 422 s) and `check-no-literal-secrets.sh` (both layers clean).
+
+**Not run: `make lint` and CI.**
+
+Earlier evidence, before the restart-policy change (commit bfaabbb), kept for the record:
+
 Three consecutive full runs of the final suite, each from a fresh stack, all 9 scenarios passed, zero failed assertions.
 
 | Run | 00 | 01 | 02 | 03 | 04 | 05 | 06 | 07 | 08 | Total (script) | Wall |
@@ -58,6 +66,8 @@ Scenario 06 varies (166 to 285 s) because webhook back-off is capped at 5 minute
 - `wait_until ... test "$(cmd)" = x` evaluated `cmd` once, so a condition false at that moment waited the full timeout: it made 05D fail in an earlier pass (run 2 of a first attempt; run 1 of that attempt passed). Fixed with `wait_eq` (commit bfaabbb); the three counted runs above are all after that fix. That earlier attempt is not counted.
 - 07: an arithmetic expansion inside one `local` line broke the load generator once; replica host ports needed ephemeral ports; both fixed in the harness.
 - A first compose override bound `./sink.py` relative to `deploy/compose`, so Docker created an empty directory `deploy/compose/sink.py`; it was removed and the path is now absolute.
+
+- Known limits (review minors, not changed): scenario 05 has no `TIMEOUT_APPLIED` on capture (only `SLOW:2000`); 01 counts any non-clean first answer as interrupted (slow answers included); `LEDGER_FAILPOINTS_ENABLED` is set literally in the failure override (the lib.sh guard is what protects other projects); `python:3.12-alpine` is not digest-pinned; the test card number is on a curl command line against the local simulator; the agreement checks have no negative controls in 08.
 
 ## Observations
 
