@@ -1,5 +1,6 @@
 package dev.seatflow.platform.web;
 
+import dev.seatflow.platform.admin.ApiException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.Ordered;
@@ -41,6 +42,17 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(AuthenticationException.class)
     ResponseEntity<ErrorBody> unauthorized(AuthenticationException e) {
         return respond(HttpStatus.UNAUTHORIZED);
+    }
+
+    @ExceptionHandler(ApiException.class)
+    ResponseEntity<ErrorBody> api(ApiException e) {
+        HttpStatus status = HttpStatus.resolve(e.status());
+        if (status == null || status.is5xxServerError()) {
+            Failures.log(LOG, e);
+        }
+        // The code is a constant; the message is the status text, never exception text.
+        String message = status == null ? "request failed" : status.getReasonPhrase();
+        return ResponseEntity.status(e.status()).body(new ErrorBody(e.code(), message));
     }
 
     @ExceptionHandler(Exception.class)
