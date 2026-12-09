@@ -38,15 +38,16 @@ import org.springframework.transaction.annotation.Transactional;
  * the trigger means in the current state, and lets {@code PaymentStore} apply exactly that decision with a
  * {@code version} guard. The provider is never called here, so no transaction waits on the network.
  *
- * <p>Hooks left for the webhook and refund tasks: a matched record on a FAILED payment (P9), a confirmed wrong
- * amount (P10) and the {@code CREATE_REFUND_R1} effect are decided by the machine but not applied here; they are
- * logged and left unchanged, and must call {@code RefundCreator.create} under these same locks when added.
+ * <p>A matched posted record (P6, P7, and P9 for a FAILED payment) is applied by {@link SettlementService}, which
+ * creates any owed refund under these same locks. A wrong amount is only scheduled for verification here; the
+ * verifying query and P10 belong to {@link MismatchVerifier}. {@link #applyLocked} is the entry of the webhook
+ * path, whose handler already holds the locks.
  */
 @Service
 public class PaymentTransitions {
 
     /** Where an answer came from. A create response never settles a payment; a status query may. */
-    public enum Via { CREATE, STATUS_QUERY, RESOLVE }
+    public enum Via { CREATE, STATUS_QUERY, RESOLVE, WEBHOOK }
 
     /** What {@link #apply} did. {@code decision} is the machine's, whether or not it changed the row. */
     public record Applied(PaymentStatus before, PaymentStatus after, Decision decision) {
@@ -78,21 +79,19 @@ public class PaymentTransitions {
     private static final Duration GRACE = Duration.ofSeconds(5);
     private static final int ATTEMPTS = 3;
 
-    private enum Match { MATCH, WRONG_AMOUNT, OTHER }
-
     private final Locks locks;
     private final PaymentStore payments;
     private final BookingFlagStore flags;
     private final OutboxWriter outbox;
-    private final RefundCreator refunds;
+    private final SettlementService settlement;
 
     public PaymentTransitions(Locks locks, PaymentStore payments, BookingFlagStore flags, OutboxWriter outbox,
-                              RefundCreator refunds) {
+                              SettlementService settlement) {
         this.locks = locks;
         this.payments = payments;
         this.flags = flags;
         this.outbox = outbox;
-        this.refunds = refunds;
+        this.settlement = settlement;
     }
 
     /** The idempotency key of the one charge of a booking. */
@@ -202,22 +201,48 @@ public class PaymentTransitions {
         throw new IllegalStateException("payment changed under its lock");
     }
 
-    private Applied applyOnce(PaymentWork w, ProviderAnswer answer, Via via) {
-        PaymentContext ctx = context(w, false);
-        PaymentTrigger trigger = switch (answer) {
-            case Succeeded s -> switch (match(w, s.p())) {
-                case MATCH -> via == Via.CREATE ? PaymentTrigger.ANSWER_SUCCEEDED : PaymentTrigger.POSTED_MATCHED;
+    /**
+     * The webhook path: the caller holds the booking lock and the payment row lock and passes the row it read under
+     * them. Same decisions as {@link #apply}; a lost version race cannot happen under the row lock, so it fails
+     * the whole transaction (the provider redelivers).
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public Applied applyLocked(PaymentWork w, ProviderAnswer answer, Via via) {
+        try (var c = MDC.putCloseable(CorrelationFilter.CORRELATION_ID, w.correlationId());
+             var t = MDC.putCloseable(CorrelationFilter.TRACE_ID, w.traceId())) {
+            return applyOnce(w, answer, via);
+        } catch (VersionRace race) {
+            throw new IllegalStateException("payment changed under its lock");
+        }
+    }
+
+    /** What the machine would do with this answer, without doing it. */
+    public Decision decisionFor(PaymentWork w, ProviderAnswer answer, Via via) {
+        PaymentTrigger trigger = trigger(w, answer, via);
+        return trigger == null ? new Decision(Decision.Action.STALE, "", Decision.Effect.NONE)
+                : PaymentMachine.decide(w.status(), trigger, context(w, false));
+    }
+
+    private static PaymentTrigger trigger(PaymentWork w, ProviderAnswer answer, Via via) {
+        return switch (answer) {
+            case Succeeded s -> switch (Matcher.match(w, s.p())) {
+                case MATCHED -> via == Via.CREATE ? PaymentTrigger.ANSWER_SUCCEEDED : PaymentTrigger.POSTED_MATCHED;
                 case WRONG_AMOUNT -> PaymentTrigger.POSTED_WRONG_AMOUNT;
                 case OTHER -> PaymentTrigger.POSTED_OTHER_MISMATCH;
             };
-            case Processing p -> !ours(w, p.p()) ? PaymentTrigger.POSTED_OTHER_MISMATCH
+            case Processing p -> !Matcher.ours(w, p.p()) ? PaymentTrigger.POSTED_OTHER_MISMATCH
                     : p.p().attention() ? PaymentTrigger.ATTENTION : PaymentTrigger.ANSWER_PROCESSING;
             // P5 abandons the payment: a failed object that is not ours (reference, payment id) is only an alert
-            case NoMoney n -> n.source() != null && !ours(w, n.source()) ? PaymentTrigger.POSTED_OTHER_MISMATCH
+            case NoMoney n -> n.source() != null && !Matcher.ours(w, n.source()) ? PaymentTrigger.POSTED_OTHER_MISMATCH
                     : PaymentTrigger.ANSWER_NO_MONEY;
             case Uncertain u -> PaymentTrigger.ANSWER_UNCERTAIN;
             case NotFound n -> null;
         };
+    }
+
+    private Applied applyOnce(PaymentWork w, ProviderAnswer answer, Via via) {
+        PaymentContext ctx = context(w, false);
+        PaymentTrigger trigger = trigger(w, answer, via);
         if (trigger == null) {
             // Not a trigger of the grid: the worker decides between resend and resolve. Nothing changes here.
             if (w.status() == PaymentStatus.CAPTURED || w.status() == PaymentStatus.SETTLED) {
@@ -228,7 +253,7 @@ public class PaymentTransitions {
         }
         Decision decision = PaymentMachine.decide(w.status(), trigger, ctx);
         return switch (decision.action()) {
-            case MOVE -> move(decision, w, answer);
+            case MOVE -> move(decision, w, answer, via);
             case FLAG, QUARANTINE -> effect(decision, w, answer);
             case IMPOSSIBLE -> {
                 LOG.atError().addKeyValue("paymentId", w.paymentId()).addKeyValue("state", w.status())
@@ -246,7 +271,7 @@ public class PaymentTransitions {
         };
     }
 
-    private Applied move(Decision decision, PaymentWork w, ProviderAnswer answer) {
+    private Applied move(Decision decision, PaymentWork w, ProviderAnswer answer, Via via) {
         return switch (decision.id()) {
             case "P3" -> {
                 ProviderPayment p = ((Succeeded) answer).p();
@@ -262,13 +287,8 @@ public class PaymentTransitions {
                         w.paymentId().toString());
                 yield new Applied(w.status(), PaymentStatus.FAILED, decision);
             }
-            case "P6", "P7" -> settle(decision, w, ((Succeeded) answer).p());
-            default -> {
-                // TODO(Task 26: P9, Task 27: P10): both create the refund in this transaction, under these locks.
-                LOG.atError().addKeyValue("alert", true).addKeyValue("paymentId", w.paymentId()).addKeyValue("transition", decision.id())
-                        .log("transition is applied by the webhook path, left unchanged");
-                yield unchanged(w, decision);
-            }
+            case "P6", "P7", "P9" -> settlement.applyMove(decision, w, ((Succeeded) answer).p(), via);
+            default -> throw new IllegalStateException("transition " + decision.id() + " does not follow an answer");
         };
     }
 
@@ -283,24 +303,6 @@ public class PaymentTransitions {
         return new Applied(w.status(), PaymentStatus.UNKNOWN, decision);
     }
 
-    private Applied settle(Decision decision, PaymentWork w, ProviderPayment p) {
-        String via = "STATUS_QUERY";
-        require(payments.toSettled(decision, w, via, p.paymentId(), p.ledgerTransactionId()));
-        if ("P6".equals(decision.id())) {
-            outbox.add(PaymentEvents.captured(w.row(), null), PaymentEvents.TOPIC, w.paymentId().toString());
-        }
-        outbox.add(PaymentEvents.ledgerPosted(w.row(), p.ledgerTransactionId(), via, null), PaymentEvents.TOPIC,
-                w.paymentId().toString());
-        outbox.add(PaymentEvents.settled(w.row(), p.ledgerTransactionId(), false, null), PaymentEvents.TOPIC,
-                w.paymentId().toString());
-        if (w.row().refundOnSettle()) {
-            // The booking was already closed: the 100% refund is created in this transaction, under these locks.
-            PaymentWork settled = payments.lockWork(w.paymentId()).orElseThrow();
-            refunds.create(settled.row(), RefundCommand.full(w.bookingId(), OwedRefunds.TRIGGER, EventContext.NONE));
-        }
-        return new Applied(w.status(), PaymentStatus.SETTLED, decision);
-    }
-
     private Applied effect(Decision decision, PaymentWork w, ProviderAnswer answer) {
         switch (decision.effect()) {
             case ESCALATE -> {
@@ -311,7 +313,7 @@ public class PaymentTransitions {
             case VERIFY_P10 -> {
                 require(payments.verifyDue(decision, w));
                 LOG.atError().addKeyValue("paymentId", w.paymentId()).addKeyValue("alert", true)
-                        .log("provider reports another amount or currency: verifying (P10 is applied by the webhook path)");
+                        .log("provider reports another amount or currency: verifying (P10 is applied by MismatchVerifier)");
             }
             case ALERT -> LOG.atError().addKeyValue("paymentId", w.paymentId()).addKeyValue("alert", true)
                     .log("provider answer does not match the payment");
@@ -333,7 +335,7 @@ public class PaymentTransitions {
     }
 
     /** A zero-row update: the caller re-reads the row and decides again. */
-    private static final class VersionRace extends RuntimeException {
+    static final class VersionRace extends RuntimeException {
         VersionRace() {
             super("payment changed under its lock", null, false, false);
         }
@@ -352,25 +354,6 @@ public class PaymentTransitions {
         boolean grace = w.capturedAt() != null && !now.isBefore(w.capturedAt().plus(GRACE));
         return new PaymentContext("MISMATCH".equals(w.row().escalationReason()), !now.isBefore(w.row().payBy()),
                 flags.exists(w.bookingId()), leaseExpired, grace);
-    }
-
-    /** The provider object is about this booking and, once known, this provider payment. */
-    private static boolean ours(PaymentWork w, ProviderPayment p) {
-        return w.bookingId().toString().equals(p.reference())
-                && (w.providerPaymentId() == null || p.paymentId() == null || w.providerPaymentId().equals(p.paymentId()));
-    }
-
-    /** RFC 0002 5.2 match: reference, ids and a ledger transaction first, then amount and currency. */
-    private static Match match(PaymentWork w, ProviderPayment p) {
-        boolean other = !w.bookingId().toString().equals(p.reference()) || p.paymentId() == null
-                || p.ledgerTransactionId() == null
-                || (w.providerPaymentId() != null && !w.providerPaymentId().equals(p.paymentId()))
-                || (w.row().ledgerTxnId() != null && !w.row().ledgerTxnId().equals(p.ledgerTransactionId()));
-        if (other) {
-            return Match.OTHER;
-        }
-        boolean amount = p.amountMinor() != w.row().amountPaise() || !PaymentCreator.CURRENCY.equals(p.currency());
-        return amount ? Match.WRONG_AMOUNT : Match.MATCH;
     }
 
     private CreateProviderPayment request(PaymentWork w, String cardToken) {

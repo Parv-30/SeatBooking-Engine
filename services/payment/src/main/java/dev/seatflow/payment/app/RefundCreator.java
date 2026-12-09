@@ -52,6 +52,19 @@ public class RefundCreator {
         if (mismatch && p.postedPaise() == null) {
             throw new ImpossibleEventException("mismatch refund without a posted amount");
         }
+        if (mismatch && !PaymentCreator.CURRENCY.equals(p.postedCurrency())) {
+            // The provider is INR-only: money posted in another currency cannot be sent back through it. The
+            // customer is still owed it, so the refund is recorded and escalated for manual action.
+            UUID id = UUID.randomUUID();
+            refunds.insert(RefundMachine.created(true), id, p.paymentId(), p.bookingId(), p.postedPaise(), null, 0, 0,
+                    null, cmd.trigger(), "REJECTED_CURRENCY");
+            outbox.add(PaymentEvents.refundFailedEscalated(id, p, "REJECTED_CURRENCY",
+                    cmd.ctx() == null ? null : cmd.ctx().causationId()), PaymentEvents.TOPIC, p.paymentId().toString());
+            LOG.atError().addKeyValue("alert", "REFUND_REJECTED").addKeyValue("bookingId", p.bookingId())
+                    .addKeyValue("paymentId", p.paymentId()).addKeyValue("reason", "REJECTED_CURRENCY")
+                    .log("posted currency cannot be refunded by the provider: refund escalated for manual action");
+            return RefundOutcome.REJECTED;
+        }
         if (cmd.basis() == RefundCommand.Basis.POLICY && (cmd.slabPercent() == null || cmd.slabPercent() < 0
                 || cmd.slabPercent() > 100 || cmd.requestedPaise() == null || cmd.requestedPaise() < 0)) {
             throw new IllegalArgumentException("a policy refund needs a slab of 0..100 and a requested amount");

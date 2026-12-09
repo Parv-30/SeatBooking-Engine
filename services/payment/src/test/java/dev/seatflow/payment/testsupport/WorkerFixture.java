@@ -42,7 +42,7 @@ public final class WorkerFixture implements AutoCloseable {
     /** Ends the payments of earlier tests (test-only SQL) and clears what the stub saw. */
     public void park() {
         jdbc.update("UPDATE payment SET status = 'FAILED', next_retry_at = NULL, lease_owner = NULL, "
-                + "lease_expires_at = NULL");
+                + "lease_expires_at = NULL, verify_due_at = NULL");
         stub.forget();
     }
 

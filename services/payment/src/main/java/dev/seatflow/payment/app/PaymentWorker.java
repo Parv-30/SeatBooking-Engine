@@ -41,7 +41,7 @@ import org.springframework.stereotype.Component;
  *   <li>CAPTURED older than 5 s: query by reference and apply.</li>
  * </ul>
  *
- * <p>It also runs {@link OwedRefunds#sweep} every few ticks. A provider outage only leaves payments UNKNOWN: the
+ * <p>It also runs {@link MismatchVerifier#sweep} on every tick and {@link OwedRefunds#sweep} every few ticks. A provider outage only leaves payments UNKNOWN: the
  * lease, the retry time and the status change are all committed before and after the call, never during it.
  */
 @Component
@@ -57,6 +57,7 @@ public class PaymentWorker implements SmartLifecycle {
     private final PaymentTransitions transitions;
     private final ProviderClient provider;
     private final OwedRefunds owedRefunds;
+    private final MismatchVerifier verifier;
     private final boolean schedule;
     private final boolean configured;
     private final boolean disabled;
@@ -69,7 +70,8 @@ public class PaymentWorker implements SmartLifecycle {
     private int ticks;
 
     public PaymentWorker(PaymentStore payments, PaymentTransitions transitions, ProviderClient provider,
-                         OwedRefunds owedRefunds, @Value("${payment.worker.schedule:true}") boolean schedule,
+                         OwedRefunds owedRefunds, MismatchVerifier verifier,
+                         @Value("${payment.worker.schedule:true}") boolean schedule,
                          @Value("${payment.worker.sweep-every-ticks:5}") int sweepEvery,
                          @Value("${payment.worker.required:true}") boolean required, MeterRegistry meters,
                          @Value("${provider.base-url:}") String baseUrl, @Value("${provider.api-key:}") String apiKey) {
@@ -77,6 +79,7 @@ public class PaymentWorker implements SmartLifecycle {
         this.transitions = transitions;
         this.provider = provider;
         this.owedRefunds = owedRefunds;
+        this.verifier = verifier;
         this.schedule = schedule;
         this.sweepEvery = Math.max(1, sweepEvery);
         this.configured = !baseUrl.isBlank() && !apiKey.isBlank();
@@ -109,6 +112,7 @@ public class PaymentWorker implements SmartLifecycle {
             handle(id);
             handled++;
         }
+        verifier.sweep(BATCH);                                 // wrong-amount payments whose verifying query is due
         if (ticks++ % sweepEvery == 0) {
             owedRefunds.sweep(BATCH);
         }

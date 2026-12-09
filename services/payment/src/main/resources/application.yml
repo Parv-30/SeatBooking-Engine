@@ -66,6 +66,8 @@ logging:
 provider:
   base-url: ${PROVIDER_BASE_URL:}
   api-key: ${PROVIDER_API_KEY:}
+  # comma list (rotation); signs/verifies webhooks, never logged. Empty: every webhook is refused (401).
+  webhook-secrets: ${PROVIDER_WEBHOOK_SECRETS:}
   connect-timeout: 500ms
   read-timeout: 8s
 

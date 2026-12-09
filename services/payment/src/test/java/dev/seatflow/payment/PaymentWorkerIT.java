@@ -303,10 +303,12 @@ class PaymentWorkerIT {
         f.stub.raw("create", 201, "{\"paymentId\":\"9a000000-0000-4000-8000-000000000001\",\"reference\":\"" + StubProvider.EXAMPLE_REFERENCE + "\","
                 + "\"status\":\"succeeded\",\"amountMinor\":44999,\"currency\":\"INR\","
                 + "\"ledgerTransactionId\":\"7e000000-0000-4000-8000-000000000001\"}");
+        // the verifying query (run by the same tick) cannot answer: nothing is decided, nothing refunded
+        f.stub.raw("by-reference", 503, "{\"code\":\"DOWN\",\"message\":\"x\"}");
 
         f.worker.tick();
 
-        // quarantined for verification (P10 is applied by the webhook path): never CAPTURED, never SETTLED
+        // quarantined for verification (P10 is applied by MismatchVerifier): never CAPTURED, never SETTLED
         assertThat(f.status(payment)).isEqualTo("CAPTURE_PENDING");
         assertThat(f.jdbc.queryForObject("SELECT verify_due_at IS NOT NULL FROM payment WHERE payment_id = ?",
                 Boolean.class, payment)).isTrue();
@@ -406,9 +408,13 @@ class PaymentWorkerIT {
         UUID payment = unknown();
         f.stub.raw("by-reference", 200, body(StubProvider.EXAMPLE_REFERENCE, "succeeded", 45000, "USD", PAY, TXN));
         f.worker.tick();
-        neverPaid(payment);
-        assertThat(f.jdbc.queryForObject("SELECT verify_due_at IS NOT NULL FROM payment WHERE payment_id = ?",
-                Boolean.class, payment)).isTrue();
+        // the verifying query of the same tick confirms the other currency: P10 (a mismatched payment, never settled)
+        assertThat(f.status(payment)).isEqualTo("CAPTURED");
+        assertThat(f.jdbc.queryForObject("SELECT escalation_reason FROM payment WHERE payment_id = ?", String.class,
+                payment)).isEqualTo("MISMATCH");
+        assertThat(f.events("PaymentSettled", payment)).isZero();
+        assertThat(f.events("LedgerTransactionPosted", payment)).isZero();
+        assertThat(f.events("PaymentMismatched", payment)).isEqualTo(1);
     }
 
     @Test

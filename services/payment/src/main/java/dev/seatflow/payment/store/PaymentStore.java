@@ -193,6 +193,13 @@ public class PaymentStore {
                 .stream().findFirst();
     }
 
+    /** Reads and row-locks the booking's payment with its work columns. Take the booking advisory lock first. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<PaymentWork> lockWorkByBooking(UUID bookingId) {
+        return jdbc.query("SELECT " + WORK_COLUMNS + " FROM payment WHERE booking_id = ? FOR UPDATE", WORK, bookingId)
+                .stream().findFirst();
+    }
+
     public Optional<UUID> bookingOf(UUID paymentId) {
         return jdbc.query("SELECT booking_id FROM payment WHERE payment_id = ?",
                 (rs, n) -> rs.getObject("booking_id", UUID.class), paymentId).stream().findFirst();
@@ -255,17 +262,42 @@ public class PaymentStore {
                 w.status().name(), w.version()) == 1;
     }
 
-    /** P6 and P7: to SETTLED, only on a matched posted record. {@code via} is the proof's source. */
+    /**
+     * P6, P7 and P9: to SETTLED, only on a matched posted record. {@code via} is the proof's source. P9 (a matched
+     * record for a FAILED payment) also sets {@code refund_on_settle}: the money moved, so it goes back.
+     */
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean toSettled(Decision decision, PaymentWork w, String via, UUID providerPaymentId, UUID ledgerTxnId) {
-        boolean ok = decision.action() == Decision.Action.MOVE && ("P6".equals(decision.id()) || "P7".equals(decision.id()));
-        if (!ok) throw wrong(decision, "P6 or P7");
+        boolean ok = decision.action() == Decision.Action.MOVE
+                && ("P6".equals(decision.id()) || "P7".equals(decision.id()) || "P9".equals(decision.id()));
+        if (!ok) throw wrong(decision, "P6, P7 or P9");
         return jdbc.update("UPDATE payment SET status = 'SETTLED', settled_via = ?, "
                 + "provider_payment_id = coalesce(?, provider_payment_id), ledger_txn_id = ?, "
                 + "captured_at = coalesce(captured_at, clock_timestamp()), card_token = NULL, next_retry_at = NULL, "
+                + "verify_due_at = NULL, refund_on_settle = (refund_on_settle OR ?), "
                 + "lease_owner = NULL, lease_expires_at = NULL, version = version + 1 "
                 + "WHERE payment_id = ? AND status = ? AND version = ?", via, providerPaymentId, ledgerTxnId,
-                w.paymentId(), w.status().name(), w.version()) == 1;
+                "P9".equals(decision.id()), w.paymentId(), w.status().name(), w.version()) == 1;
+    }
+
+    /**
+     * P10: the authenticated status query shows a posted record whose amount or currency differs. The payment is
+     * CAPTURED with {@code escalation_reason = MISMATCH} for good: it never settles and ignores every later trigger.
+     * {@code posted_paise} becomes the refund cap. The caller creates the refund in the same transaction.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean toMismatched(Decision decision, PaymentWork w, UUID providerPaymentId, UUID ledgerTxnId,
+                                long postedPaise, String postedCurrency) {
+        if (decision.action() != Decision.Action.QUARANTINE || decision.effect() != Decision.Effect.VERIFY_P10) {
+            throw wrong(decision, "QUARANTINE VERIFY_P10");
+        }
+        return jdbc.update("UPDATE payment SET status = 'CAPTURED', escalation_reason = 'MISMATCH', "
+                + "escalated_at = coalesce(escalated_at, clock_timestamp()), posted_paise = ?, posted_currency = ?, "
+                + "provider_payment_id = coalesce(?, provider_payment_id), ledger_txn_id = ?, failure_code = NULL, "
+                + "captured_at = coalesce(captured_at, clock_timestamp()), card_token = NULL, next_retry_at = NULL, "
+                + "verify_due_at = NULL, lease_owner = NULL, lease_expires_at = NULL, version = version + 1 "
+                + "WHERE payment_id = ? AND status = ? AND version = ?", postedPaise, postedCurrency,
+                providerPaymentId, ledgerTxnId, w.paymentId(), w.status().name(), w.version()) == 1;
     }
 
     /** FLAG ESCALATE: records that the provider needs a human on this payment. No status change. */
@@ -279,8 +311,6 @@ public class PaymentStore {
                 + "WHERE payment_id = ? AND version = ?", reason, w.paymentId(), w.version()) == 1;
     }
 
-    // TODO(Task 26: P9, Task 27: P10): no move to a mismatched or P9-settled state exists here yet.
-
     /** QUARANTINE VERIFY_P10: a posted record with a different amount or currency is to be verified by query. */
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean verifyDue(Decision decision, PaymentWork w) {
@@ -289,6 +319,28 @@ public class PaymentStore {
         }
         return jdbc.update("UPDATE payment SET verify_due_at = coalesce(verify_due_at, clock_timestamp()), "
                 + "version = version + 1 WHERE payment_id = ? AND version = ?", w.paymentId(), w.version()) == 1;
+    }
+
+    // ---- mismatch verification (D15): the schedule only, no status is written here ----
+
+    /** Claims payments whose verifying status query is due (SKIP LOCKED, committed at once; same lease as the worker). */
+    public List<UUID> claimVerifyDue(String owner, Duration lease, int limit) {
+        return leases.claim("payment", "payment_id", "verify_due_at <= clock_timestamp()", owner, lease, limit);
+    }
+
+    /** The verifying query could not decide: try again after {@code delay}. Only for the lease holder. */
+    public void rescheduleVerify(UUID paymentId, String owner, Duration delay) {
+        jdbc.update("UPDATE payment SET retry_count = retry_count + 1, "
+                + "verify_due_at = clock_timestamp() + make_interval(secs => ?), lease_owner = NULL, "
+                + "lease_expires_at = NULL WHERE payment_id = ? AND lease_owner = ?",
+                delay.toMillis() / 1000.0, paymentId, owner);
+    }
+
+    /** Nothing more to verify (settled, mismatched, or left to manual action): stop the verification. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void clearVerify(UUID paymentId) {
+        jdbc.update("UPDATE payment SET verify_due_at = NULL, lease_owner = NULL, lease_expires_at = NULL "
+                + "WHERE payment_id = ?", paymentId);
     }
 
     private static IllegalStateException wrong(Decision decision, String expected) {
