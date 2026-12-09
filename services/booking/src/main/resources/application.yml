@@ -65,6 +65,9 @@ logging:
         service: booking
 
 booking:
+  ticket:
+    # base64 JSON key ring (private keys inside); required, the service stops at startup without it
+    keys-json-b64: ${TICKET_KEYS_JSON_B64:}
   pricing:
     # empty: the classpath pricing-fixture.json (until Catalog exists)
     fixture: ${BOOKING_PRICING_FIXTURE:}

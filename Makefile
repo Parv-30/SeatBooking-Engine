@@ -4,7 +4,7 @@ SHELL := bash
 
 COMPOSE := docker compose -f deploy/compose/docker-compose.yml
 RACE ?= -race
-GO_MODULES := libs/events libs/platform services/seat services/waiting-room loadtest tools/reconcile
+GO_MODULES := libs/events libs/platform services/seat services/waiting-room loadtest tools/reconcile tools/devkeys
 APP_SERVICES := seat waiting-room booking payment notification
 
 .PHONY: help env up up-ledger down reset ps logs smoke smoke-ledger seed-dev-users test test-go test-int test-java lint schema-compat loadtest reconcile
@@ -19,6 +19,7 @@ env: ## create deploy/compose/.env if missing; add generated dev keys/secrets th
 >  p=$$(grep -c '^ADMISSION_PRIVATE_KEY_B64=' $$f || true); b=$$(grep -c '^ADMISSION_PUBLIC_KEY_B64=' $$f || true); \
 >  if [ "$$p" = 0 ] && [ "$$b" = 0 ]; then go run tools/devkeys/main.go >> $$f; \
 >  elif [ "$$p" = 0 ] || [ "$$b" = 0 ]; then echo "ERROR: $$f has only one of ADMISSION_PRIVATE_KEY_B64 / ADMISSION_PUBLIC_KEY_B64; delete both lines and re-run make env" >&2; exit 1; fi; \
+>  grep -q '^TICKET_KEYS_JSON_B64=' $$f || go run tools/devkeys/main.go -ticket >> $$f; \
 >  grep -q '^SVC_CLIENT_SECRET=' $$f || echo 'SVC_CLIENT_SECRET=change-me-dev-only-svc-secret' >> $$f; \
 >  for s in booking payment notification; do v="$${s^^}_CLIENT_SECRET"; \
 >    grep -q "^$$v=" $$f || echo "$$v=change-me-dev-only-$$s-client-secret" >> $$f; done
