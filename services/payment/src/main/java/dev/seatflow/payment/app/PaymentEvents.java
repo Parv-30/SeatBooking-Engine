@@ -46,4 +46,34 @@ final class PaymentEvents {
         }
         return new EventDraft("RefundRejected", row.paymentId().toString(), SYSTEM, causationId, payload.toString());
     }
+
+    static EventDraft captured(PaymentRow row, String causationId) {
+        var payload = JSON.createObjectNode().put("paymentId", row.paymentId().toString())
+                .put("bookingId", row.bookingId().toString()).put("amountPaise", row.amountPaise());
+        return new EventDraft("PaymentCaptured", row.paymentId().toString(), SYSTEM, causationId, payload.toString());
+    }
+
+    static EventDraft outcomeUnknown(UUID paymentId, UUID bookingId, String causationId) {
+        var payload = JSON.createObjectNode().put("paymentId", paymentId.toString())
+                .put("bookingId", bookingId.toString());
+        return new EventDraft("PaymentOutcomeUnknown", paymentId.toString(), SYSTEM, causationId, payload.toString());
+    }
+
+    /** The SeatFlow record of the provider's matched confirmation (CLAUDE.md invariant 2). */
+    static EventDraft ledgerPosted(PaymentRow row, UUID ledgerTransactionId, String via, String causationId) {
+        var payload = JSON.createObjectNode().put("ledgerTransactionId", ledgerTransactionId.toString())
+                .put("reference", row.bookingId().toString()).put("transactionType", "CHARGE")
+                .put("amountPaise", row.amountPaise()).put("currency", "INR").put("via", via)
+                .put("paymentId", row.paymentId().toString()).put("bookingId", row.bookingId().toString());
+        return new EventDraft("LedgerTransactionPosted", row.paymentId().toString(), SYSTEM, causationId,
+                payload.toString());
+    }
+
+    static EventDraft settled(PaymentRow row, UUID ledgerTransactionId, boolean refundForced, String causationId) {
+        var payload = JSON.createObjectNode().put("paymentId", row.paymentId().toString())
+                .put("bookingId", row.bookingId().toString()).put("amountPaise", row.amountPaise())
+                .put("currency", "INR").put("ledgerTransactionId", ledgerTransactionId.toString())
+                .put("refundForced", refundForced);
+        return new EventDraft("PaymentSettled", row.paymentId().toString(), SYSTEM, causationId, payload.toString());
+    }
 }
