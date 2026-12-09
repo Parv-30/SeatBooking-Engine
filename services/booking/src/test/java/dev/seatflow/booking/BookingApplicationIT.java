@@ -69,6 +69,7 @@ class BookingApplicationIT {
                 prefix + "_MIGRATE_DB_URL=" + database,
                 prefix + "_MIGRATE_DB_PASSWORD=" + PASSWORD,
                 "--KAFKA_BROKERS=127.0.0.1:1",
+                "--TICKET_KEYS_JSON_B64=" + dev.seatflow.booking.testsupport.TicketKeys.singleKeyRing(),
                 "--KEYCLOAK_ISSUER=http://127.0.0.1:1/realms/seatflow",
                 "--KEYCLOAK_JWKS_URL=http://127.0.0.1:1/certs");
     }

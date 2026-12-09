@@ -57,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [libs/events, libs/platform, services/seat, services/waiting-room, loadtest, tools/reconcile]
+        module: [libs/events, libs/platform, services/seat, services/waiting-room, loadtest, tools/reconcile, tools/devkeys]
     steps:
       - uses: actions/checkout@v4
         with:

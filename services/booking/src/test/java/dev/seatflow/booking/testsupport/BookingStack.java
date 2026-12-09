@@ -92,6 +92,7 @@ public final class BookingStack {
                 // the saga sweep and the inline reserve are off unless a test turns them on, so a test drives them
                 "--booking.saga.sweep.enabled=false", "--booking.saga.inline-budget=0s",
                 "--KAFKA_BROKERS=127.0.0.1:1",
+                "--TICKET_KEYS_JSON_B64=" + TicketKeys.singleKeyRing(),
                 "--spring.kafka.listener.auto-startup=false", "--seatflow.outbox.relay.enabled=false",
                 "--KEYCLOAK_ISSUER=" + ISSUER,
                 "--KEYCLOAK_JWKS_URL=http://127.0.0.1:" + JWKS.getAddress().getPort() + "/jwks"));

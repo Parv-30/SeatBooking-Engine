@@ -260,6 +260,8 @@ services:
       PAYMENT_BASE_URL: http://payment:8080
       # Seat's internal reservation API (reserve, confirm, release), called with the service token.
       SEAT_BASE_URL: http://seat:8080
+      # Ticket signing key ring (base64 JSON, private keys inside): generated into .env by make env, never committed.
+      TICKET_KEYS_JSON_B64: ${TICKET_KEYS_JSON_B64:?run make env to add the ticket signing keys}
       JAVA_TOOL_OPTIONS: &java-tool-options "-XX:MaxRAMPercentage=60 -XX:+UseSerialGC -Xss512k"
     ports:
       - "127.0.0.1:${BOOKING_HOST_PORT:-8092}:8080"
