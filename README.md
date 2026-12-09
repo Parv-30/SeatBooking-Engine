@@ -79,6 +79,10 @@ Keycloak `http://localhost:8080` (realm `seatflow`), Seat Service `http://127.0.
 Each Java service has its own Keycloak client (`seatflow-booking`, `seatflow-payment`, `seatflow-notification`; role
 `service`, client credentials only) with its secret in `.env` (`make env` adds missing ones); `seatflow-svc` is for smoke
 checks and tests.
+Payment gets `PROVIDER_BASE_URL` (`http://ledger-service:8080`), `PROVIDER_API_KEY` and `PROVIDER_WEBHOOK_SECRETS` from Compose (`make env`
+generates the key and the webhook secret together with the Ledger's `LEDGER_MERCHANT_SECRET_KEYS` / `LEDGER_WEBHOOK_SECRETS`). With the
+core profile alone Payment still starts, but its provider calls fail as unavailable until `make up-ledger`; `tools/checks/payment.sh`
+does the provider round trip (decline test card, no money moves) and so needs the ledger profile.
 
 **Realm changes need `make reset`:** Keycloak imports the realm only into an empty database, so after pulling a change to
 `deploy/compose/keycloak/realm/` run `make reset && make up` (this deletes all local data).
