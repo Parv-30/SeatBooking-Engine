@@ -172,8 +172,13 @@ class BookingFlagIT {
             for (int i = 0; i < 100; i++) {
                 UUID booking = UUID.randomUUID();
                 var gate = new CyclicBarrier(2);
+                boolean createDelayed = java.util.concurrent.ThreadLocalRandom.current().nextBoolean();
+                long jitter = java.util.concurrent.ThreadLocalRandom.current().nextLong(0, 4_000_000);
                 Future<Boolean> create = pool.submit(() -> {
                     gate.await();
+                    if (createDelayed) {
+                        java.util.concurrent.locks.LockSupport.parkNanos(jitter);
+                    }
                     try {
                         creator.create(request(booking));
                         return true;
@@ -184,6 +189,9 @@ class BookingFlagIT {
                 });
                 Future<?> close = pool.submit(() -> {
                     gate.await();
+                    if (!createDelayed) {
+                        java.util.concurrent.locks.LockSupport.parkNanos(jitter);
+                    }
                     compensating(booking, UUID.randomUUID());
                     return null;
                 });
@@ -202,8 +210,70 @@ class BookingFlagIT {
                 }
             }
             assertThat(created + refused).isEqualTo(100);
+            assertThat(created).as("create won some races").isPositive();
+            assertThat(refused).as("compensating won some races").isPositive();
         } finally {
             pool.shutdownNow();
         }
     }
+
+    @Test
+    void aSettledPaymentOwesItsRefundDurablyAndTheEventIsNotReprocessed() {
+        UUID booking = UUID.randomUUID();
+        creator.create(request(booking));
+        jdbc.update("UPDATE payment SET status = 'SETTLED' WHERE booking_id = ?", booking);
+        UUID eventId = UUID.randomUUID();
+        compensating(booking, eventId);
+        assertThat(status(booking)).isEqualTo("SETTLED");
+        assertThat(jdbc.queryForObject("SELECT refund_on_settle FROM payment WHERE booking_id = ?", Boolean.class,
+                booking)).isTrue();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM refund WHERE booking_id = ?", Integer.class, booking))
+                .isZero();
+        compensating(booking, eventId);                     // redelivery: deduplicated, marker survives
+        assertThat(jdbc.queryForObject("SELECT refund_on_settle FROM payment WHERE booking_id = ?", Boolean.class,
+                booking)).isTrue();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM processed_event WHERE consumer = ? AND event_id = ?",
+                Integer.class, BookingEventConsumer.GROUP, eventId)).isEqualTo(1);
+        assertThat(failedEvents(booking, "BOOKING_CLOSED") + failedEvents(booking, "NO_PAYMENT")).isZero();
+    }
+
+    /** Fails if create stops taking the booking lock: create must wait for the holder, then see its flag. */
+    @Test
+    void createWaitsForTheBookingLockAndThenSeesTheFlag() throws Exception {
+        var tx = new org.springframework.transaction.support.TransactionTemplate(
+                app.getBean(org.springframework.transaction.PlatformTransactionManager.class));
+        var locks = app.getBean(dev.seatflow.payment.store.Locks.class);
+        var flags = app.getBean(dev.seatflow.payment.store.BookingFlagStore.class);
+        UUID booking = UUID.randomUUID();
+        var pool = Executors.newSingleThreadExecutor();
+        try {
+            tx.executeWithoutResult(status -> {
+                locks.booking(booking);
+                Future<Object> create = pool.submit(() -> {
+                    try {
+                        creator.create(request(booking));
+                        return "created";
+                    } catch (ApiException e) {
+                        return e.code();
+                    }
+                });
+                try {
+                    Thread.sleep(700);
+                    assertThat(create.isDone()).as("create blocked on the booking lock").isFalse();
+                    flags.upsert(booking, "SEAT_LOST", UUID.randomUUID());
+                    // commit happens when this callback returns
+                    pendingCreate = create;
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            assertThat(pendingCreate.get(20, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo("BOOKING_CLOSED");
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM payment WHERE booking_id = ?", Integer.class,
+                    booking)).isZero();
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private static Future<Object> pendingCreate;
 }

@@ -19,8 +19,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
@@ -36,7 +34,6 @@ public class BookingEventConsumer {
     public static final String TOPIC = "booking.events";
     static final String COMPENSATING = "BookingCompensating";
     private static final Set<String> TYPES = Set.of(COMPENSATING, "BookingExpired", "BookingFailed");
-    private static final Logger LOG = LoggerFactory.getLogger(BookingEventConsumer.class);
 
     private final InboxGuard inbox;
     private final Locks locks;
@@ -87,10 +84,6 @@ public class BookingEventConsumer {
                 compensating ? PaymentTrigger.BOOKING_COMPENSATING : PaymentTrigger.BOOKING_ENDED, context);
         if (decision.action() == Decision.Action.IMPOSSIBLE) {
             throw new ImpossibleEventException("booking closure in payment state " + payment.status());
-        }
-        if (decision.effect() == Decision.Effect.CREATE_REFUND_R1) {
-            // Wired in Task 24 (refund creation under the payment lock).
-            LOG.atWarn().addKeyValue("bookingId", bookingId).log("refund of a settled payment not wired yet");
         }
         if (payments.applyBookingClosed(decision, payment)) {
             outbox.add(PaymentEvents.failed(payment.paymentId(), bookingId, "BOOKING_CLOSED", causation),

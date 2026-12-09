@@ -30,6 +30,7 @@ public class InternalPaymentController {
 
     static final String CALLER = "seatflow-booking";
     static final String CURRENCY = "INR";
+    static final long MAX_AMOUNT_PAISE = 1_000_000_000L;
 
     private final PaymentCreator creator;
     private final PaymentStore payments;
@@ -64,7 +65,8 @@ public class InternalPaymentController {
         }
         if (body.userId() == null || body.userId().isBlank() || body.amountPaise() == null || body.amountPaise() <= 0
                 || !CURRENCY.equals(body.currency()) || body.cardToken() == null || body.cardToken().isBlank()
-                || body.payBy() == null) {
+                || body.payBy() == null || body.amountPaise() > MAX_AMOUNT_PAISE || body.userId().length() > 128
+                || body.cardToken().length() > 256) {
             throw new ApiException(400, "INVALID_REQUEST");
         }
         PaymentRow row = creator.create(new CreatePayment(body.bookingId(), body.userId(), body.amountPaise(),
