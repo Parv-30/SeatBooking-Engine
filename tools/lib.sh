@@ -4,7 +4,11 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPOSE_FILE="$ROOT/deploy/compose/docker-compose.yml"
-ENV_FILE="$ROOT/deploy/compose/.env"
+# Git Bash hands the Windows docker CLI a /d/... path it cannot always open ("compose logs" fails): use a drive path there.
+if command -v cygpath >/dev/null 2>&1; then COMPOSE_FILE="$(cygpath -m "$COMPOSE_FILE")"; fi
+# SEATFLOW_ENV_FILE, SEATFLOW_PROJECT and SEATFLOW_COMPOSE_OVERRIDE let a second stack run beside the
+# default one (own env file, own Compose project, own image tags and host ports). Unset = the defaults.
+ENV_FILE="${SEATFLOW_ENV_FILE:-$ROOT/deploy/compose/.env}"
 [ -f "$ENV_FILE" ] || ENV_FILE="$ROOT/deploy/compose/.env.example"
 set -a
 # shellcheck disable=SC1090
@@ -12,7 +16,13 @@ set -a
 set +a
 
 # MSYS_NO_PATHCONV: Git Bash on Windows would rewrite container paths such as /seat-cli into host paths
-compose() { MSYS_NO_PATHCONV=1 docker compose -f "$COMPOSE_FILE" "$@"; }
+compose() {
+  local args=(-f "$COMPOSE_FILE")
+  [ -z "${SEATFLOW_COMPOSE_OVERRIDE:-}" ] || args+=(-f "$SEATFLOW_COMPOSE_OVERRIDE")
+  [ -z "${SEATFLOW_PROJECT:-}" ] || args+=(-p "$SEATFLOW_PROJECT")
+  [ -z "${SEATFLOW_ENV_FILE:-}" ] || args+=(--env-file "$SEATFLOW_ENV_FILE")
+  MSYS_NO_PATHCONV=1 docker compose "${args[@]}" "$@"
+}
 
 PASS=0
 FAIL=0
@@ -62,6 +72,8 @@ WAITING_ROOM_URL="http://127.0.0.1:${WAITING_ROOM_HOST_PORT:-8091}"
 BOOKING_URL="http://127.0.0.1:${BOOKING_HOST_PORT:-8092}"
 PAYMENT_URL="http://127.0.0.1:${PAYMENT_HOST_PORT:-8093}"
 NOTIFICATION_URL="http://127.0.0.1:${NOTIFICATION_HOST_PORT:-8094}"
+# The simulator's public connector (card tokenization only), the one provider port on the host.
+SIM_PUBLIC_URL="http://127.0.0.1:${SIM_PUBLIC_HOST_PORT:-8095}"
 
 # jget <dot.path>: reads JSON on stdin, prints the value (arrays/objects as JSON, missing as empty)
 jget() {
@@ -191,4 +203,26 @@ wait_for() {
     sleep 1; n=$((n - 1))
   done
   return 1
+}
+
+# provider_curl <GET|POST> <path> [key|nokey] [json-body] [idempotency-key]
+# Calls ledger-service on its own port from inside its container (it has no host port). With "key"
+# (default) the first merchant secret key is read from the container's environment, so the value
+# never reaches this shell. Sets HTTP_CODE ("000" when it could not run) and HTTP_BODY. The
+# container's busybox wget keeps no body on a 4xx/5xx answer, so HTTP_BODY is empty then.
+provider_curl() {
+  local out
+  # shellcheck disable=SC2016  # the $VARS expand in the container
+  out="$(compose exec -T ledger-service sh -c '
+    m=$1; p=$2; a=$3; b=$4; i=$5; t=$(mktemp)
+    set -- -S -T 15 -O "$t"
+    [ "$a" != key ] || set -- "$@" --header "Authorization: Bearer ${LEDGER_MERCHANT_SECRET_KEYS%%,*}"
+    [ -z "$i" ] || set -- "$@" --header "Idempotency-Key: $i"
+    if [ "$m" = POST ]; then set -- "$@" --header "Content-Type: application/json" --post-data "$b"; fi
+    wget "$@" "http://127.0.0.1:8080$p" 2> "$t.h" || true
+    sed -n "s/^ *HTTP\/[0-9.]* \([0-9][0-9][0-9]\).*/\1/p" "$t.h" | tail -n 1
+    cat "$t"; rm -f "$t" "$t.h"' sh "$1" "$2" "${3:-key}" "${4:-}" "${5:-}" 2>/dev/null | tr -d '\r')" || out="000"
+  HTTP_CODE="${out%%$'\n'*}"
+  [ -n "$HTTP_CODE" ] || HTTP_CODE="000"
+  case "$out" in *$'\n'*) HTTP_BODY="${out#*$'\n'}" ;; *) HTTP_BODY="" ;; esac
 }

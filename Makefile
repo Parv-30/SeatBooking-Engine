@@ -7,7 +7,7 @@ RACE ?= -race
 GO_MODULES := libs/events libs/platform services/seat services/waiting-room loadtest tools/reconcile
 APP_SERVICES := seat waiting-room booking payment notification
 
-.PHONY: help env up up-ledger down reset ps logs smoke seed-dev-users test test-go test-int test-java lint schema-compat loadtest reconcile
+.PHONY: help env up up-ledger down reset ps logs smoke smoke-ledger seed-dev-users test test-go test-int test-java lint schema-compat loadtest reconcile
 
 help: ## list targets
 > @grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-18s %s\n", $$1, $$2}'
@@ -69,6 +69,9 @@ smoke: env ## run infrastructure and service checks against the running stack
 > bash tools/checks/booking.sh
 > bash tools/checks/payment.sh
 > bash tools/checks/notification.sh
+
+smoke-ledger: env ## payment provider checks against the running core + ledger stack (make up-ledger first)
+> bash tools/checks/ledger.sh
 
 test: test-go test-java ## run unit tests in every module
 test-go:
