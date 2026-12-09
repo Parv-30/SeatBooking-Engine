@@ -18,7 +18,8 @@ import org.springframework.transaction.annotation.Transactional;
 public class PaymentStore {
 
     private static final String COLUMNS = "payment_id, booking_id, user_id, status, amount_paise, pay_by, "
-            + "failure_code, ledger_txn_id, posted_paise, posted_currency, refund_on_settle, escalation_reason";
+            + "failure_code, ledger_txn_id, posted_paise, posted_currency, refund_on_settle, escalation_reason, "
+            + "refunded_paise, refund_reserved_paise";
 
     private static final RowMapper<PaymentRow> ROW = PaymentStore::map;
 
@@ -33,7 +34,8 @@ public class PaymentStore {
                 rs.getString("user_id"), PaymentStatus.valueOf(rs.getString("status")), rs.getLong("amount_paise"),
                 rs.getObject("pay_by", OffsetDateTime.class).toInstant(), rs.getString("failure_code"),
                 rs.getObject("ledger_txn_id", UUID.class), (Long) rs.getObject("posted_paise"),
-                rs.getString("posted_currency"), rs.getBoolean("refund_on_settle"), rs.getString("escalation_reason"));
+                rs.getString("posted_currency"), rs.getBoolean("refund_on_settle"), rs.getString("escalation_reason"),
+                rs.getLong("refunded_paise"), rs.getLong("refund_reserved_paise"));
     }
 
     public Optional<PaymentRow> findByBooking(UUID bookingId) {
@@ -46,6 +48,28 @@ public class PaymentStore {
     public Optional<PaymentRow> lockByBooking(UUID bookingId) {
         return jdbc.query("SELECT " + COLUMNS + " FROM payment WHERE booking_id = ? FOR UPDATE", ROW, bookingId)
                 .stream().findFirst();
+    }
+
+    /**
+     * Counts {@code paise} against the refund cap. The condition is the cap itself, so even a caller that forgot
+     * the row lock cannot reserve past it.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void reserve(UUID paymentId, long paise) {
+        int moved = jdbc.update("UPDATE payment SET refund_reserved_paise = refund_reserved_paise + ?, "
+                + "version = version + 1 WHERE payment_id = ? "
+                + "AND refunded_paise + refund_reserved_paise + ? <= coalesce(posted_paise, amount_paise)",
+                paise, paymentId, paise);
+        if (moved != 1) {
+            throw new IllegalStateException("refund cap changed under the payment lock");
+        }
+    }
+
+    /** Bookings whose SETTLED payment is owed a refund that does not exist yet (refund_on_settle, no refund row). */
+    public java.util.List<UUID> owedRefundBookings(int limit) {
+        return jdbc.queryForList("SELECT p.booking_id FROM payment p WHERE p.status = 'SETTLED' AND p.refund_on_settle "
+                + "AND NOT EXISTS (SELECT 1 FROM refund r WHERE r.booking_id = p.booking_id) "
+                + "ORDER BY p.created_at LIMIT ?", UUID.class, limit);
     }
 
     /** The database clock: deadlines are judged on one clock, not on each replica's. */

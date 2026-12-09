@@ -61,6 +61,11 @@ public final class RefundMachine {
         return GRID[state.ordinal()][trigger.ordinal()];
     }
 
+    /** The creation transitions: R1 (accepted) or R8 (rejected at creation, RFC 0002 5.3). There is no earlier state. */
+    public static Decision created(boolean rejected) {
+        return move(rejected ? "R8" : "R1");
+    }
+
     public static RefundStatus target(String transitionId) {
         RefundStatus target = TARGETS.get(transitionId);
         if (target == null) {

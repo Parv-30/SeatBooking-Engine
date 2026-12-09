@@ -28,4 +28,22 @@ final class PaymentEvents {
                 .put("bookingId", bookingId.toString()).put("failureCode", failureCode);
         return new EventDraft("PaymentFailed", paymentId.toString(), SYSTEM, causationId, payload.toString());
     }
+
+    static EventDraft refundCreated(UUID refundId, PaymentRow row, long amountPaise, String causationId) {
+        var payload = JSON.createObjectNode().put("refundId", refundId.toString())
+                .put("paymentId", row.paymentId().toString()).put("bookingId", row.bookingId().toString())
+                .put("amountPaise", amountPaise);
+        return new EventDraft("RefundCreated", row.paymentId().toString(), SYSTEM, causationId, payload.toString());
+    }
+
+    static EventDraft refundRejected(UUID refundId, PaymentRow row, String reason, long amountPaise,
+                                     Long requestedPaise, String causationId) {
+        var payload = JSON.createObjectNode().put("refundId", refundId.toString())
+                .put("paymentId", row.paymentId().toString()).put("bookingId", row.bookingId().toString())
+                .put("reason", reason).put("amountPaise", amountPaise);
+        if (requestedPaise != null) {
+            payload.put("requestedPaise", requestedPaise);
+        }
+        return new EventDraft("RefundRejected", row.paymentId().toString(), SYSTEM, causationId, payload.toString());
+    }
 }
