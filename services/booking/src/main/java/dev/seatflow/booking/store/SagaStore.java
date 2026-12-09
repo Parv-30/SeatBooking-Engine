@@ -7,6 +7,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -14,12 +15,21 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * The persisted step of each saga (RFC 0002 section 6.7): which remote step is due, its retry count and next retry
- * time. Written in the same transaction as the booking transition that schedules the step. It never touches the
- * booking table; the lease columns are claimed by the sweeper work added with the checkout saga.
+ * The persisted step of each saga (RFC 0002 section 6.7): which remote step is due, its retry count, next retry
+ * time and lease. Written in the same transaction as the booking transition that schedules the step. It never
+ * touches the booking table. {@code done}, {@code retry} and {@code stuck} name the step and the lease owner they
+ * worked on, so a stale worker (one whose step was replaced or whose lease another worker took) changes nothing.
  */
 @Repository
 public class SagaStore {
+
+    /** One claimed unit of work: what a lease holder must run. */
+    public record Claimed(UUID bookingId, Saga saga, Step step, int retryCount, String releaseReason,
+            Instant deadlineAt) {
+    }
+
+    private static final String OWNS = "booking_id = ? AND step = ? AND status = 'ACTIVE' "
+            + "AND (lease_owner IS NULL OR lease_owner = ?)";
 
     private final JdbcTemplate jdbc;
 
@@ -37,35 +47,55 @@ public class SagaStore {
         jdbc.update("INSERT INTO saga_state (booking_id, saga, step, status, release_reason, deadline_at) "
                 + "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (booking_id) DO UPDATE SET saga = EXCLUDED.saga, "
                 + "step = EXCLUDED.step, status = EXCLUDED.status, release_reason = EXCLUDED.release_reason, "
-                + "deadline_at = EXCLUDED.deadline_at, retry_count = 0, next_retry_at = now(), last_error_code = NULL, "
-                + "lease_owner = NULL, lease_expires_at = NULL, version = saga_state.version + 1",
+                + "deadline_at = EXCLUDED.deadline_at, retry_count = 0, next_retry_at = clock_timestamp(), "
+                + "last_error_code = NULL, lease_owner = NULL, lease_expires_at = NULL, "
+                + "version = saga_state.version + 1",
                 bookingId, saga.name(), step.name(), SagaStatus.ACTIVE.name(), releaseReason, at(deadline));
     }
 
-    /** The step finished: it is remembered as the last good step and nothing is due. Answers false if it was not the active step. */
-    @Transactional(propagation = Propagation.MANDATORY)
-    public boolean done(UUID bookingId, Step step) {
-        return jdbc.update("UPDATE saga_state SET status = ?, last_ok_step = step, last_error_code = NULL, "
-                + "lease_owner = NULL, lease_expires_at = NULL, version = version + 1 "
-                + "WHERE booking_id = ? AND step = ? AND status = ?",
-                SagaStatus.DONE.name(), bookingId, step.name(), SagaStatus.ACTIVE.name()) == 1;
+    /**
+     * Leases up to {@code limit} due ACTIVE steps (retry time reached, no live lease) to {@code owner} for
+     * {@code lease}, in one statement with {@code FOR UPDATE SKIP LOCKED}: concurrent claimers never get the same row
+     * and never wait for each other. An expired lease is claimable again.
+     */
+    public List<Claimed> claimDue(String owner, Duration lease, int limit) {
+        return jdbc.query("UPDATE saga_state SET lease_owner = ?, "
+                + "lease_expires_at = clock_timestamp() + ? * interval '1 millisecond', version = version + 1 "
+                + "WHERE booking_id IN (SELECT booking_id FROM saga_state WHERE status = 'ACTIVE' "
+                + "AND next_retry_at <= clock_timestamp() AND (lease_expires_at IS NULL OR lease_expires_at < clock_timestamp()) "
+                + "ORDER BY next_retry_at LIMIT ? FOR UPDATE SKIP LOCKED) "
+                + "RETURNING booking_id, saga, step, retry_count, release_reason, deadline_at",
+                (rs, n) -> {
+                    OffsetDateTime deadline = rs.getObject("deadline_at", OffsetDateTime.class);
+                    return new Claimed(rs.getObject("booking_id", UUID.class), Saga.valueOf(rs.getString("saga")),
+                            Step.valueOf(rs.getString("step")), rs.getInt("retry_count"),
+                            rs.getString("release_reason"), deadline == null ? null : deadline.toInstant());
+                }, owner, lease.toMillis(), limit);
     }
 
-    /** The step failed this time: count it, record why, and make it due again after {@code delay} (database clock). */
+    /** The step finished: remembered as the last good step, nothing is due. False if it is no longer this worker's active step. */
     @Transactional(propagation = Propagation.MANDATORY)
-    public boolean retry(UUID bookingId, String code, Duration delay) {
+    public boolean done(UUID bookingId, Step step, String owner) {
+        return jdbc.update("UPDATE saga_state SET status = ?, last_ok_step = step, last_error_code = NULL, "
+                + "lease_owner = NULL, lease_expires_at = NULL, version = version + 1 WHERE " + OWNS,
+                SagaStatus.DONE.name(), bookingId, step.name(), owner) == 1;
+    }
+
+    /** The step failed this time: count it, record why, make it due again after {@code delay} (database clock). */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean retry(UUID bookingId, Step step, String owner, String code, Duration delay) {
         return jdbc.update("UPDATE saga_state SET retry_count = retry_count + 1, last_error_code = ?, "
                 + "next_retry_at = clock_timestamp() + ? * interval '1 millisecond', lease_owner = NULL, "
-                + "lease_expires_at = NULL, version = version + 1 WHERE booking_id = ? AND status = ?",
-                code, delay.toMillis(), bookingId, SagaStatus.ACTIVE.name()) == 1;
+                + "lease_expires_at = NULL, version = version + 1 WHERE " + OWNS,
+                code, delay.toMillis(), bookingId, step.name(), owner) == 1;
     }
 
     /** The step needs a person: stop retrying and keep the reason; an alert watches these rows. */
     @Transactional(propagation = Propagation.MANDATORY)
-    public boolean stuck(UUID bookingId, String code) {
+    public boolean stuck(UUID bookingId, Step step, String owner, String code) {
         return jdbc.update("UPDATE saga_state SET status = ?, last_error_code = ?, lease_owner = NULL, "
-                + "lease_expires_at = NULL, version = version + 1 WHERE booking_id = ? AND status = ?",
-                SagaStatus.STUCK.name(), code, bookingId, SagaStatus.ACTIVE.name()) == 1;
+                + "lease_expires_at = NULL, version = version + 1 WHERE " + OWNS,
+                SagaStatus.STUCK.name(), code, bookingId, step.name(), owner) == 1;
     }
 
     private static OffsetDateTime at(Instant instant) {

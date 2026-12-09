@@ -153,9 +153,9 @@ Terminal for the checkout: FS, FP, EX, CA, RD. FS, FP and EX are left only when 
 | `PaymentMismatched`, or `PaymentSettled` mismatched or `refundForced` | ! | ! | B16 | B16 | ! | ! | B16 | B16 | - | - | - | ! | ! | B16 |
 | `PaymentFailed` / create rejected | ! | ! | B7 | B7 | ! | ! | - | - | B21 | - | - | ! | ! | - |
 | `PaymentOutcomeUnknown` | ! | ! | B8 | - | - | - | - | - | - | - | - | - | - | - |
-| flag-lead timer | - | - | B8 | - | flag | - | - | - | - | - | - | - | - | - |
+| flag-lead timer | - | - | B8 or - | - | flag | - | - | - | - | - | - | - | - | - |
 | unknown deadline | - | - | - | B13 | - | - | - | - | - | - | - | - | - | - |
-| unpaid-expiry timer | - | - | B9 | - | - | - | - | - | - | - | - | - | - | - |
+| unpaid-expiry timer | - | - | B9 or - | - | - | - | - | - | - | - | - | - | - | - |
 | `SeatsExpired` | - | B4 | B9 or B12 | B12 | - | ! | - | - | - | - | - | ! | - | - |
 | confirm 200 / `SeatsConfirmed` | ! | ! | ! | ! | B14 | - | ! | ! | - | - | - | - | - | ! |
 | confirm `RESERVATION_LOST` | - | - | - | - | B15 | - | - | - | - | - | - | - | - | - |
@@ -164,6 +164,8 @@ Terminal for the checkout: FS, FP, EX, CA, RD. FS, FP and EX are left only when 
 | `RefundCreated` | ! | ! | - | - | ! | ! | B20 | B20 | B20 | - | - | m | m | B20 |
 | `RefundSettled` | ! | ! | - | - | ! | ! | B22 | B22 | B22 | B22 | - | m | m | B22 |
 | `RefundUnknown` / `RefundFailedEscalated` / `RefundRetried` / `RefundRejected` | ! | ! | - | - | ! | ! | m | m | m | m | - | m | m | m |
+
+**Guards in the grid.** Three cells depend on persisted facts and are decided in `BookingMachine.decide` (never by the caller): in AP the flag-lead timer is B8 only when `payment_requested_at` is set, else `-`; the unpaid-expiry timer is B9 only when no payment was requested, else `-` (with a payment requested, expiry is `SeatsExpired` B12 or the flag-lead B8); `SeatsExpired` in AP is B9 without and B12 with a payment request; B21 only while `payment_settled_at` is null, else `-`. Pure-time and amount guards stay with whoever raises the trigger: B3 margin, the timing of B8 (`now >= reservedUntil - flag-lead`), B13 (`now >= unknownDeadline`), B5 (`now < pay_by`), and the amount and currency match of B6.
 
 A refund event can overtake `PaymentMismatched`, so in AP and PU it is `-`; the refund obligation sweep (6.7) applies it after B16. In CM, RP and RD, a `PaymentSettled` or `PaymentMismatched` whose cell is `-` still sets `payment_settled_at` if it is null, so a late `PaymentFailed` cannot take B21.
 

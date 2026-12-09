@@ -7,9 +7,9 @@ SETTLED_MATCH,!,!,B6,B6,-,-,B16,B16,-,-,-,-,-,B16
 SETTLED_BAD,!,!,B16,B16,!,!,B16,B16,-,-,-,!,!,B16
 PAYMENT_FAILED,!,!,B7,B7,!,!,-,-,B21,-,-,!,!,-
 OUTCOME_UNKNOWN,!,!,B8,-,-,-,-,-,-,-,-,-,-,-
-FLAG_LEAD,-,-,B8,-,flag,-,-,-,-,-,-,-,-,-
+FLAG_LEAD,-,-,B8|-,-,flag,-,-,-,-,-,-,-,-,-
 UNKNOWN_DEADLINE,-,-,-,B13,-,-,-,-,-,-,-,-,-,-
-UNPAID_EXPIRY,-,-,B9,-,-,-,-,-,-,-,-,-,-,-
+UNPAID_EXPIRY,-,-,B9|-,-,-,-,-,-,-,-,-,-,-,-
 SEATS_EXPIRED,-,B4,B9|B12,B12,-,!,-,-,-,-,-,!,-,-
 CONFIRM_OK,!,!,!,!,B14,-,!,!,-,-,-,-,-,!
 RESERVATION_LOST,-,-,-,-,B15,-,-,-,-,-,-,-,-,-

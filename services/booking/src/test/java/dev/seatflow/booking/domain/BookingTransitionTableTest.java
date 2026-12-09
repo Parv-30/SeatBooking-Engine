@@ -21,8 +21,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 /**
  * The RFC 0002 section 5.1 trigger x state grid, copied cell by cell into booking-grid.csv (not generated from the
  * machine). Notation: Bn transition, "-" stale, "!" impossible, "409" conflict, "replay", "m" mirror, "flag", and
- * the two conditional cells "B9|B12" (B9 without a payment request, else B12) and "B21" (only while no payment
- * settled, else "-"). Every cell is asserted under all four combinations of the two facts.
+ * the conditional cells "B9|B12" (B9 without a payment request, else B12), "B9|-" (B9 without one, else "-"),
+ * "B8|-" (B8 with one, else "-") and "B21" (only while no payment settled, else "-"). Every cell is asserted under all four combinations of the two facts.
  */
 class BookingTransitionTableTest {
 
@@ -87,6 +87,8 @@ class BookingTransitionTableTest {
             case "m" -> Code.of(Kind.MIRROR);
             case "flag" -> Code.of(Kind.FLAG);
             case "B9|B12" -> Code.move(facts.paymentRequested() ? 12 : 9);
+            case "B9|-" -> facts.paymentRequested() ? Code.of(Kind.STALE) : Code.move(9);
+            case "B8|-" -> facts.paymentRequested() ? Code.move(8) : Code.of(Kind.STALE);
             case "B21" -> facts.paymentSettled() ? Code.of(Kind.STALE) : Code.move(21);
             default -> {
                 assertThat(cell).matches("B\\d+");
@@ -179,10 +181,80 @@ class BookingTransitionTableTest {
 
     @Test
     void aMoveCodeCarriesItsTransitionAndNothingElseDoes() {
-        assertThatThrownBy(() -> new Code(Kind.MOVE, 0)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new Code(Kind.STALE, 5)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Code.move(0)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Code.of(Kind.MOVE)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> BookingMachine.decide(null, Trigger.PAY, Facts.NONE))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /** From AWAITING_PAYMENT, CONFIRMED is reachable only through a matched settlement (SETTLED_MATCH, then CONFIRM_OK). */
+    @Test
+    void awaitingPaymentCannotReachConfirmedWithoutAMatchedSettlement() {
+        for (Trigger banned : List.of(Trigger.SETTLED_MATCH)) {
+            Set<BookingStatus> reached = reachable(BookingStatus.AWAITING_PAYMENT, banned);
+            assertThat(reached).as("without " + banned).doesNotContain(BookingStatus.CONFIRMING_SEATS,
+                    BookingStatus.CONFIRMED);
+        }
+        assertThat(reachable(BookingStatus.AWAITING_PAYMENT, null)).contains(BookingStatus.CONFIRMED);
+        // the only moves into CONFIRMING_SEATS and CONFIRMED
+        for (BookingStatus from : BookingStatus.values()) {
+            for (Trigger trigger : Trigger.values()) {
+                for (boolean requested : new boolean[] {false, true}) {
+                    for (boolean settled : new boolean[] {false, true}) {
+                        Code code = BookingMachine.decide(from, trigger, new Facts(requested, settled));
+                        if (code.isMove() && BookingMachine.target(code.transition()) == BookingStatus.CONFIRMING_SEATS) {
+                            assertThat(trigger).isEqualTo(Trigger.SETTLED_MATCH);
+                        }
+                        if (code.isMove() && BookingMachine.target(code.transition()) == BookingStatus.CONFIRMED) {
+                            assertThat(trigger).isEqualTo(Trigger.CONFIRM_OK);
+                            assertThat(from).isEqualTo(BookingStatus.CONFIRMING_SEATS);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static Set<BookingStatus> reachable(BookingStatus start, Trigger banned) {
+        Set<BookingStatus> seen = EnumSet.of(start);
+        List<BookingStatus> queue = new ArrayList<>(List.of(start));
+        while (!queue.isEmpty()) {
+            BookingStatus from = queue.remove(0);
+            for (Trigger trigger : Trigger.values()) {
+                if (trigger == banned) {
+                    continue;
+                }
+                for (boolean requested : new boolean[] {false, true}) {
+                    for (boolean settled : new boolean[] {false, true}) {
+                        Code code = BookingMachine.decide(from, trigger, new Facts(requested, settled));
+                        if (code.isMove() && seen.add(BookingMachine.target(code.transition()))) {
+                            queue.add(BookingMachine.target(code.transition()));
+                        }
+                    }
+                }
+            }
+        }
+        return seen;
+    }
+
+    @Test
+    void theGuardedCellsFollowTheFacts() {
+        Facts none = new Facts(false, false);
+        Facts requested = new Facts(true, false);
+        assertThat(BookingMachine.decide(BookingStatus.AWAITING_PAYMENT, Trigger.UNPAID_EXPIRY, none)).isEqualTo(Code.move(9));
+        assertThat(BookingMachine.decide(BookingStatus.AWAITING_PAYMENT, Trigger.UNPAID_EXPIRY, requested).kind())
+                .isEqualTo(Kind.STALE);
+        assertThat(BookingMachine.decide(BookingStatus.AWAITING_PAYMENT, Trigger.FLAG_LEAD, none).kind())
+                .isEqualTo(Kind.STALE);
+        assertThat(BookingMachine.decide(BookingStatus.AWAITING_PAYMENT, Trigger.FLAG_LEAD, requested))
+                .isEqualTo(Code.move(8));
+        // a late settlement in CM, RP, RD is stale for the move and still has to be recorded: closes B21
+        for (BookingStatus s : List.of(BookingStatus.COMPENSATING, BookingStatus.REFUND_PENDING, BookingStatus.REFUNDED)) {
+            assertThat(BookingMachine.decide(s, Trigger.SETTLED_MATCH, none).kind()).isEqualTo(Kind.STALE);
+            assertThat(BookingMachine.decide(s, Trigger.SETTLED_BAD, none).kind()).isEqualTo(Kind.STALE);
+        }
+        assertThat(BookingMachine.decide(BookingStatus.COMPENSATING, Trigger.PAYMENT_FAILED, new Facts(true, true)).kind())
+                .isEqualTo(Kind.STALE);
     }
 
     @Test
