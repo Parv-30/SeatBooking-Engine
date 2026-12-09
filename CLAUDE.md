@@ -151,7 +151,7 @@ pom.xml             Maven parent and reactor (Spring Boot 4.1.3, Java 21) for li
 /loadtest           k6 scripts (hot-show.js, waiting-room.js), invariants.sql, tokens/ (Go module: JWT + admission token minter), README.md, results/ (real runs only)
 /tools              seed scripts, TMDB importer, reconcile/ (Go module: post-load-test invariants + Redis-vs-Postgres check)
                     checks/ (infrastructure + per-service smoke checks), keycloak/ (dev user seeding), devkeys/ (admission key pair), ci/trivycoverage (CI: the offline Trivy listing covers Maven's dependencies), schema-compat.sh
-/docs               spec, plans, ADRs, rfcs/, ledger/ (Ledger verification records), deferred-scope.md
+/docs               spec, plans, ADRs, rfcs/, ledger/ (Ledger verification records, `provider-failure-tests.md`), deferred-scope.md
 ```
 
 ## 7. Local environment
@@ -182,7 +182,7 @@ make loadtest      # k6 (outside Compose) on the hot show: SCRIPT=hot-show.js|wa
 make reconcile     # loadtest/invariants.sql + Redis-vs-Postgres comparison (Postgres wins, nothing repaired); exit 1 on any discrepancy; SHOW=id limits the Redis comparison
 ```
 
-`make up-ledger` (core plus the ledger profile) and `make smoke-ledger` (provider checks, `tools/checks/ledger.sh`; needs the ledger profile up) exist; `smoke` stays core only. A second stack beside the first uses `SEATFLOW_ENV_FILE`, `SEATFLOW_PROJECT` and `SEATFLOW_COMPOSE_OVERRIDE` (honoured by `tools/lib.sh`); the Compose file hard-codes the `seatflow/*:dev` image tags and the Redis 6379 / Kafka 9092 host ports, so an override must change them. `make env` must have run once for the ledger secrets (`down`, `reset`, `ps`, `logs`, `smoke` and `test-int` run it first). Targets `up-obs`, `seed` are added by later sub-projects; do not stub them earlier. The Ledger's standalone stack has its own targets: `make -C services/ledger env up smoke-test`, then `make -C services/ledger down` (also deletes its data volumes).
+`make up-ledger` (core plus the ledger profile) and `make smoke-ledger` (provider checks, `tools/checks/ledger.sh`; needs the ledger profile up) exist, and `make -C services/ledger failure-test` runs the provider failure suite (`services/ledger/failure`, its own Compose project `t17fail`, kills containers on purpose, about 16 min and 2 GB, never touches the `seatflow` project); `smoke` stays core only. A second stack beside the first uses `SEATFLOW_ENV_FILE`, `SEATFLOW_PROJECT` and `SEATFLOW_COMPOSE_OVERRIDE` (honoured by `tools/lib.sh`); the Compose file hard-codes the `seatflow/*:dev` image tags and the Redis 6379 / Kafka 9092 host ports, so an override must change them. `make env` must have run once for the ledger secrets (`down`, `reset`, `ps`, `logs`, `smoke` and `test-int` run it first). Targets `up-obs`, `seed` are added by later sub-projects; do not stub them earlier. The Ledger's standalone stack has its own targets: `make -C services/ledger env up smoke-test`, then `make -C services/ledger down` (also deletes its data volumes).
 
 Makefile recipes use `.RECIPEPREFIX := >` (not tabs); run `make` from Git Bash.
 
@@ -266,7 +266,7 @@ SeatFlow's own fork of Ledger Platform V6 (separate from the owner's main Ledger
 
 The `gateway-simulator` gets card tokenization (the only public route), authorize/capture/void/refund and failure modes. Upstream demo credentials are removed before the folder is pushed. Changes to the fork are commits in this repo; say so when a change touches it, and ask before changing its public API or webhook contract.
 
-Built so far (sub-project 3, Part B): merchant API-key authentication with the legacy API off (`LEDGER_API_LEGACY_ENABLED=false` in Compose), `POST /v1/payments`, status, resolve, refunds (cumulative cap enforced atomically in the posting), signed webhooks with retries and a dead-letter state, tracked voids, `GET /v1/reports/transactions|integrity` (`fresh=true` answers 429 `RECONCILIATION_RUNNING` while another run is in flight), and a card-gateway client with recovery sweeps against the simulator. Flyway callback `afterMigrate__protect_schema_history.sql` revokes writes on `flyway_schema_history` from `ledger_app` when that role exists. Contract fixtures: `tests/contracts/provider`.
+Built so far (sub-project 3, Part B): merchant API-key authentication with the legacy API off (`LEDGER_API_LEGACY_ENABLED=false` in Compose), `POST /v1/payments`, status, resolve, refunds (cumulative cap enforced atomically in the posting), signed webhooks with retries and a dead-letter state, tracked voids, `GET /v1/reports/transactions|integrity` (`fresh=true` answers 429 `RECONCILIATION_RUNNING` while another run is in flight), and a card-gateway client with recovery sweeps against the simulator. Flyway callback `afterMigrate__protect_schema_history.sql` revokes writes on `flyway_schema_history` from `ledger_app` when that role exists. Contract fixtures: `tests/contracts/provider`. Failure tests: `services/ledger/failure` (nine scenarios, three consecutive passes recorded in `docs/ledger/provider-failure-tests.md`); the opt-in `FailPoint` process kill needs `ledger.failpoints.enabled=true` and is never set in a deployment file.
 
 ## 13. Build order
 
