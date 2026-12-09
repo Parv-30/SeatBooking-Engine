@@ -61,6 +61,14 @@ public final class RefundMachine {
         return GRID[state.ordinal()][trigger.ordinal()];
     }
 
+    /**
+     * The provider has no refund for the reference of an UNKNOWN one, so the earlier send never landed: resend with
+     * the same key (R2, RFC 0002 5.3 "query; 404: R2"). Any other state does not resend.
+     */
+    public static Decision resend(RefundStatus state) {
+        return state == RefundStatus.UNKNOWN ? move("R2") : stale();
+    }
+
     /** The creation transitions: R1 (accepted) or R8 (rejected at creation, RFC 0002 5.3). There is no earlier state. */
     public static Decision created(boolean rejected) {
         return move(rejected ? "R8" : "R1");

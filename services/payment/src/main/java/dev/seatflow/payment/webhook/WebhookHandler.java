@@ -8,6 +8,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.seatflow.payment.app.Matcher;
 import dev.seatflow.payment.app.PaymentTransitions;
+import dev.seatflow.payment.app.RefundTransitions;
+import dev.seatflow.payment.provider.ProviderModels.ProviderRefund;
+import dev.seatflow.payment.provider.RefundAnswer;
+import dev.seatflow.payment.store.RefundStore;
+import dev.seatflow.payment.store.RefundWork;
 import dev.seatflow.payment.app.PaymentTransitions.Via;
 import dev.seatflow.payment.domain.Decision;
 import dev.seatflow.payment.provider.ProviderAnswer;
@@ -51,6 +56,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class WebhookHandler {
 
     static final String CONSUMER = "payment-webhook";
+    private static final Set<String> REFUND_TYPES = Set.of("refund.succeeded", "refund.failed", "refund.attention");
     private static final Set<String> PAYMENT_TYPES = Set.of("payment.succeeded", "payment.failed", "payment.attention");
     private static final Logger LOG = LoggerFactory.getLogger(WebhookHandler.class);
     private static final ObjectMapper JSON = new ObjectMapper()
@@ -63,9 +69,14 @@ public class WebhookHandler {
     private final WebhookStore webhooks;
     private final PaymentTransitions transitions;
     private final MeterRegistry meters;
+    private final RefundStore refunds;
+    private final RefundTransitions refundTransitions;
 
     public WebhookHandler(InboxGuard inbox, Locks locks, PaymentStore payments, WebhookStore webhooks,
-                          PaymentTransitions transitions, MeterRegistry meters) {
+                          PaymentTransitions transitions, MeterRegistry meters, RefundStore refunds,
+                          RefundTransitions refundTransitions) {
+        this.refunds = refunds;
+        this.refundTransitions = refundTransitions;
         this.inbox = inbox;
         this.locks = locks;
         this.payments = payments;
@@ -87,8 +98,12 @@ public class WebhookHandler {
         if (webhooks.processed(CONSUMER, eventId)) {
             return;                                            // a redelivery of what was applied
         }
+        if (REFUND_TYPES.contains(type)) {
+            refund(eventId, type, root.path("data"), raw);
+            return;
+        }
         if (!PAYMENT_TYPES.contains(type)) {
-            quarantine(eventId, type, "UNHANDLED", raw);       // refund.* and anything new
+            quarantine(eventId, type, "UNHANDLED", raw);       // anything new
             return;
         }
         ProviderPayment p = payment(root.path("data"));
@@ -125,6 +140,69 @@ public class WebhookHandler {
             }
             default -> inbox.once(CONSUMER, eventId, () -> transitions.applyLocked(w, answer, Via.WEBHOOK));
         }
+    }
+
+    /**
+     * A refund notification: found by its reference ({@code refund:{bookingId}}) under the booking lock, the payment
+     * row lock and the refund row lock, decided on the row as it is, applied together with the inbox row.
+     */
+    private void refund(UUID eventId, String type, JsonNode data, String raw) {
+        ProviderRefund r = refundBody(data);
+        String reference = r == null ? null : r.reference();
+        UUID bookingId = reference != null && reference.startsWith("refund:")
+                ? uuid(new com.fasterxml.jackson.databind.node.TextNode(reference.substring("refund:".length()))) : null;
+        if (r == null) {
+            quarantine(eventId, type, "MALFORMED", raw);
+            return;
+        }
+        Optional<RefundWork> found = Optional.empty();
+        if (bookingId != null) {
+            locks.booking(bookingId);                          // booking, then payment, then refund
+            payments.lockByBooking(bookingId);
+            found = refunds.lockWorkByBooking(bookingId);
+        }
+        if (found.isEmpty()) {
+            quarantine(eventId, type, "UNKNOWN_REFERENCE", raw);
+            return;
+        }
+        RefundWork w = found.get();
+        String status = r.status().toLowerCase(Locale.ROOT);
+        RefundAnswer answer = switch (type) {
+            case "refund.succeeded" -> "succeeded".equals(status) ? new RefundAnswer.Succeeded(r) : null;
+            case "refund.failed" -> "failed".equals(status) ? new RefundAnswer.Failed(r) : null;
+            default -> new RefundAnswer.Attention(new ProviderRefund(r.refundId(), r.paymentId(), r.reference(),
+                    r.status(), r.amountMinor(), r.currency(), r.ledgerTransactionId(), r.failureCode(), true));
+        };
+        if (answer == null) {
+            quarantine(eventId, type, "BAD_BODY", raw);
+            return;
+        }
+        Decision decision = refundTransitions.decisionFor(w, answer, Via.WEBHOOK);
+        switch (decision.action()) {
+            case IMPOSSIBLE -> quarantine(eventId, type, "IMPOSSIBLE_STATE", raw);
+            case QUARANTINE -> {
+                refundTransitions.applyLocked(w, answer, Via.WEBHOOK);   // alerts, changes nothing
+                boolean wrongAmount = r.paymentId() != null && r.paymentId().equals(w.providerPaymentId())
+                        && (r.amountMinor() != w.amountPaise() || !"INR".equals(r.currency()));
+                quarantine(eventId, type, wrongAmount ? "WRONG_AMOUNT" : "MISMATCH_OTHER", raw);
+            }
+            default -> inbox.once(CONSUMER, eventId, () -> refundTransitions.applyLocked(w, answer, Via.WEBHOOK));
+        }
+    }
+
+    private static ProviderRefund refundBody(JsonNode data) {
+        if (!data.isObject() || !data.path("reference").isTextual() || !data.path("status").isTextual()
+                || !data.path("amountMinor").isIntegralNumber() || !data.path("amountMinor").canConvertToLong()) {
+            return null;
+        }
+        UUID refundId = uuid(data.path("objectId"));
+        UUID paymentId = uuid(data.path("paymentId"));
+        JsonNode currency = data.path("currency");
+        JsonNode failure = data.path("failureCode");
+        return new ProviderRefund(refundId, paymentId, data.path("reference").asText(), data.path("status").asText(),
+                data.path("amountMinor").asLong(), currency.isTextual() ? currency.asText() : null,
+                uuid(data.path("ledgerTransactionId")), failure.isTextual() ? failure.asText() : null,
+                data.path("attention").asBoolean(false));
     }
 
     /** The provider's notification as the answer the payment machine understands; null when type and status disagree. */

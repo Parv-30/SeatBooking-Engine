@@ -127,4 +127,14 @@ class RefundTransitionTableTest {
             }
         }
     }
+
+    @Test
+    void aRefundTheProviderDoesNotKnowIsResentOnlyFromUnknown() {
+        assertThat(RefundMachine.resend(RefundStatus.UNKNOWN)).isEqualTo(parse("R2"));
+        for (RefundStatus state : RefundStatus.values()) {
+            if (state != RefundStatus.UNKNOWN) {
+                assertThat(RefundMachine.resend(state)).isEqualTo(parse("-"));
+            }
+        }
+    }
 }

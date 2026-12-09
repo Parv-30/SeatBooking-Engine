@@ -305,13 +305,14 @@ class WebhookReceiverIT {
     }
 
     @Test
-    void refundWebhooksAreQuarantinedAsUnhandledUntilTheRefundPathExists() throws Exception {
+    void aRefundWebhookWithoutARefundReferenceIsQuarantinedAndTouchesNothing() throws Exception {
         UUID payment = f.captured();
         UUID event = UUID.randomUUID();
         String body = Webhooks.body(event, "refund.succeeded", booking(payment), "succeeded", 100, "INR",
                 Webhooks.PROVIDER_PAYMENT, Webhooks.LEDGER_TXN, null, false);
         assertThat(Webhooks.deliver(f.w.app, body).status()).isEqualTo(200);
-        assertThat(f.quarantine(event).get(0).get("reason")).isEqualTo("UNHANDLED");
+        // the refund path exists now: a reference that is not "refund:{booking}" is simply unknown
+        assertThat(f.quarantine(event).get(0).get("reason")).isEqualTo("UNKNOWN_REFERENCE");
         assertThat(f.inbox(event)).isZero();
         assertThat(f.w.status(payment)).isEqualTo("CAPTURED");
     }
