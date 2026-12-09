@@ -162,8 +162,9 @@ jobs:
   compose-smoke:
     runs-on: ubuntu-latest
     # Estimated from local parts, not measured on a runner: image builds with an empty cache (three
-    # Java ones about 3 min locally), stack start, smoke checks, then Go and Java integration tests.
-    timeout-minutes: 45
+    # Java ones about 3 min locally, the two Ledger ones about as long), stack start, smoke checks,
+    # then Go and Java integration tests.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -188,10 +189,13 @@ jobs:
             services/booking/pom.xml
             services/payment/pom.xml
             services/notification/pom.xml
-      - name: start the core stack (builds the five service images)
-        run: make up
+      # make env (a dependency of up-ledger) also generates the Ledger's random dev secrets.
+      - name: start the core and ledger profiles (builds the seven service images)
+        run: make up-ledger
       - name: infrastructure and service smoke checks
         run: make smoke
+      - name: payment provider smoke checks
+        run: make smoke-ledger
       - name: integration tests against the live stack
         shell: bash
         run: make test-int 2>&1 | tee test-int.log
@@ -204,7 +208,7 @@ jobs:
           if-no-files-found: ignore
       - name: dump logs on failure
         if: failure()
-        run: docker compose -f deploy/compose/docker-compose.yml --profile core logs --no-color --tail=200
+        run: docker compose -f deploy/compose/docker-compose.yml --profile core --profile ledger logs --no-color --tail=200
       - name: stop the stack
         if: always()
         run: make reset
