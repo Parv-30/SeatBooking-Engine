@@ -39,7 +39,8 @@ class ProviderClientTest {
     private ProviderClient client(String key, Duration read) {
         return new ProviderClient(stub.baseUrl(), key, Duration.ofMillis(500), read,
                 CircuitBreakerRegistry.of(io.github.resilience4j.circuitbreaker.CircuitBreakerConfig.custom()
-                        .slidingWindowSize(20).minimumNumberOfCalls(10).failureRateThreshold(50).build()), BulkheadRegistry.ofDefaults());
+                        .slidingWindowSize(20).minimumNumberOfCalls(10).failureRateThreshold(50).build()),
+                BulkheadRegistry.ofDefaults(), new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
     }
 
     private static CreateProviderPayment body() {
@@ -90,6 +91,25 @@ class ProviderClientTest {
         stub.delay(1500);
         assertThat(client(StubProvider.API_KEY, Duration.ofMillis(300)).createPayment("k", body()))
                 .isEqualTo(new Uncertain("TIMEOUT", false));
+    }
+
+    @Test
+    void aStalledBodyIsBoundedByTheOverallTimeout() {
+        stub.create("create-succeeded");
+        stub.stallBody(5000);                                   // headers arrive, the body never completes
+        long started = System.nanoTime();
+        ProviderAnswer answer = client(StubProvider.API_KEY, Duration.ofMillis(300)).createPayment("k", body());
+        long tookMs = (System.nanoTime() - started) / 1_000_000;
+        assertThat(answer).isEqualTo(new Uncertain("TIMEOUT", false));
+        assertThat(tookMs).isLessThan(3000);
+    }
+
+    @Test
+    void anUnexpectedClientErrorIsCountedAndAlerted() {
+        ProviderClient broken = new ProviderClient("not a url", StubProvider.API_KEY, Duration.ofMillis(500),
+                Duration.ofSeconds(1), CircuitBreakerRegistry.ofDefaults(), BulkheadRegistry.ofDefaults(),
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
+        assertThat(broken.byReference(REF)).isEqualTo(new Uncertain("BAD_CONFIG", true));
     }
 
     @Test

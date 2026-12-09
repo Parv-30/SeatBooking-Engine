@@ -279,6 +279,8 @@ public class PaymentStore {
                 + "WHERE payment_id = ? AND version = ?", reason, w.paymentId(), w.version()) == 1;
     }
 
+    // TODO(Task 26: P9, Task 27: P10): no move to a mismatched or P9-settled state exists here yet.
+
     /** QUARANTINE VERIFY_P10: a posted record with a different amount or currency is to be verified by query. */
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean verifyDue(Decision decision, PaymentWork w) {

@@ -18,7 +18,22 @@ public sealed interface ProviderAnswer {
     }
 
     /** Closed list only: a declined or failed payment, an expired capture deadline, an invalid token, a tombstone. */
-    record NoMoney(String code) implements ProviderAnswer {
+    record NoMoney(String code, ProviderPayment source) implements ProviderAnswer {
+
+        public NoMoney(String code) {
+            this(code, null);
+        }
+
+        /** Equal by code: the source object only lets the caller check the answer is about its own payment. */
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof NoMoney n && Objects.equals(code, n.code);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hashCode(code);
+        }
     }
 
     /** Only from by-reference queries: the provider has no payment for the reference. Not a failure. */
@@ -35,7 +50,7 @@ public sealed interface ProviderAnswer {
             return switch (word) {
                 case "succeeded" -> new Succeeded(body);
                 case "failed", "declined" -> new NoMoney(Objects.toString(body.failureCode(),
-                        "declined".equals(word) ? "DECLINED" : "FAILED"));
+                        "declined".equals(word) ? "DECLINED" : "FAILED"), body);
                 case "processing" -> new Processing(body);
                 default -> new Uncertain("BAD_BODY", true);
             };

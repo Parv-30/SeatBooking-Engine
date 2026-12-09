@@ -42,6 +42,8 @@ public final class StubProvider implements AutoCloseable {
     private final List<Call> calls = new CopyOnWriteArrayList<>();
     private final Map<String, Deque<Reply>> routes = new LinkedHashMap<>();
     private volatile long delayMillis;
+    private volatile long stallBodyMillis;
+    private volatile Runnable onCreate;
     private HttpServer server;
     private int port;
 
@@ -84,6 +86,16 @@ public final class StubProvider implements AutoCloseable {
     /** Every answer takes this long (a provider that is slow past the client's read timeout). */
     public void delay(long millis) {
         this.delayMillis = millis;
+    }
+
+    /** Headers and the first bytes arrive, then the body stalls for this long (a provider that stops mid-answer). */
+    public void stallBody(long millis) {
+        this.stallBodyMillis = millis;
+    }
+
+    /** Runs while a create request is being answered (a concurrent change at the worst moment). */
+    public void onCreate(Runnable action) {
+        this.onCreate = action;
     }
 
     /** Answers of {@code POST /v1/payments}, in order; the last one repeats. */
@@ -184,6 +196,10 @@ public final class StubProvider implements AutoCloseable {
                 reply = new Reply(400, "{\"code\":\"INVALID_REQUEST\",\"message\":\"Idempotency-Key required\"}");
             } else {
                 reference = JSON.readTree(body).path("reference").asText(null);
+                Runnable hook = onCreate;
+                if (hook != null) {
+                    hook.run();
+                }
                 reply = next("create");
             }
         } else if (method.equals("GET") && path.startsWith("/v1/payments/by-reference/")) {
@@ -201,6 +217,18 @@ public final class StubProvider implements AutoCloseable {
         }
         byte[] out = render(reply.body(), reference).getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().add("Content-Type", "application/json");
+        if (stallBodyMillis > 0 && out.length > 4) {
+            exchange.sendResponseHeaders(reply.status(), out.length);
+            exchange.getResponseBody().write(out, 0, 4);
+            exchange.getResponseBody().flush();
+            try {
+                Thread.sleep(stallBodyMillis);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            exchange.close();
+            return;
+        }
         exchange.sendResponseHeaders(reply.status(), out.length == 0 ? -1 : out.length);
         if (out.length > 0) {
             exchange.getResponseBody().write(out);
@@ -208,11 +236,14 @@ public final class StubProvider implements AutoCloseable {
         exchange.close();
     }
 
-    /** Echoes the caller's reference and fills the {@code "<any>"} placeholders. */
+    /** The reference every fixture uses; only this example is replaced by the caller's, any other is kept as written. */
+    public static final String EXAMPLE_REFERENCE = "b0000000-0000-4000-8000-000000000001";
+
+    /** Replaces the fixtures' example reference by the caller's and fills the {@code "<any>"} placeholders. */
     private static String render(String body, String reference) throws IOException {
         JsonNode node = JSON.readTree(body);
         if (node instanceof ObjectNode object) {
-            if (reference != null && object.has("reference")) {
+            if (reference != null && EXAMPLE_REFERENCE.equals(object.path("reference").asText(null))) {
                 object.put("reference", reference);
             }
             object.fieldNames().forEachRemaining(name -> {

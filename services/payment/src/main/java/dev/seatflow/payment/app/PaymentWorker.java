@@ -15,6 +15,9 @@ import dev.seatflow.platform.web.CorrelationFilter;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -46,7 +49,8 @@ public class PaymentWorker implements SmartLifecycle {
 
     private static final Logger LOG = LoggerFactory.getLogger(PaymentWorker.class);
     static final Duration LEASE = Duration.ofSeconds(30);
-    private static final int BATCH = 20;
+    private static final int BATCH = 10;         // each row extends its own lease before a provider call; see handle()
+    private static final int WARN_EVERY_SECONDS = 60;
     private static final Duration SLOW = Duration.ofSeconds(5);
 
     private final PaymentStore payments;
@@ -55,6 +59,8 @@ public class PaymentWorker implements SmartLifecycle {
     private final OwedRefunds owedRefunds;
     private final boolean schedule;
     private final boolean configured;
+    private final boolean disabled;
+    private final Counter disabledTicks;
     private final int sweepEvery;
     private final String owner = hostName() + "-" + UUID.randomUUID();
 
@@ -65,6 +71,7 @@ public class PaymentWorker implements SmartLifecycle {
     public PaymentWorker(PaymentStore payments, PaymentTransitions transitions, ProviderClient provider,
                          OwedRefunds owedRefunds, @Value("${payment.worker.schedule:true}") boolean schedule,
                          @Value("${payment.worker.sweep-every-ticks:5}") int sweepEvery,
+                         @Value("${payment.worker.required:true}") boolean required, MeterRegistry meters,
                          @Value("${provider.base-url:}") String baseUrl, @Value("${provider.api-key:}") String apiKey) {
         this.payments = payments;
         this.transitions = transitions;
@@ -73,6 +80,14 @@ public class PaymentWorker implements SmartLifecycle {
         this.schedule = schedule;
         this.sweepEvery = Math.max(1, sweepEvery);
         this.configured = !baseUrl.isBlank() && !apiKey.isBlank();
+        this.disabled = schedule && !configured;
+        if (disabled && required) {
+            throw new IllegalStateException("payment worker is enabled but provider.base-url or PROVIDER_API_KEY is empty: "
+                    + "provide PROVIDER_BASE_URL and PROVIDER_API_KEY, or switch payment.worker.required off");
+        }
+        // 1 while the worker is meant to run but cannot: alert on it (readiness stays Postgres-only by design)
+        Gauge.builder("payment_worker_disabled", this, w -> w.disabled ? 1 : 0).register(meters);
+        this.disabledTicks = Counter.builder("payment_worker_disabled_ticks_total").register(meters);
     }
 
     private static String hostName() {
@@ -91,7 +106,7 @@ public class PaymentWorker implements SmartLifecycle {
                 payments.releaseLease(id, owner);              // not started: hand it back at once
                 continue;
             }
-            process(id);
+            handle(id);
             handled++;
         }
         if (ticks++ % sweepEvery == 0) {
@@ -100,7 +115,15 @@ public class PaymentWorker implements SmartLifecycle {
         return handled;
     }
 
-    private void process(UUID id) {
+    /**
+     * One claimed payment. The lease is confirmed first: a batch can take longer than one lease, and a row whose
+     * lease ran out may already belong to another replica, so it is not acted on at all.
+     */
+    public void handle(UUID id) {
+        if (!payments.leaseHeld(id, owner)) {
+            LOG.atWarn().addKeyValue("paymentId", id).log("lease lost before the step, leaving the payment");
+            return;
+        }
         PaymentWork w = payments.work(id).orElse(null);
         if (w == null) {
             return;
@@ -202,16 +225,21 @@ public class PaymentWorker implements SmartLifecycle {
         if (!schedule) {
             return;
         }
-        if (!configured) {
-            LOG.atWarn().log("payment worker not started: provider.base-url and PROVIDER_API_KEY are not set");
-            return;
-        }
         stopping = false;
         executor = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread thread = new Thread(r, "payment-worker");
             thread.setDaemon(true);
             return thread;
         });
+        if (!configured) {
+            // no charge work without the provider; say so loudly and keep saying so
+            executor.scheduleWithFixedDelay(() -> {
+                disabledTicks.increment();
+                LOG.atError().addKeyValue("alert", true)
+                        .log("payment worker is NOT running: provider.base-url or PROVIDER_API_KEY is empty");
+            }, 0, WARN_EVERY_SECONDS, TimeUnit.SECONDS);
+            return;
+        }
         executor.scheduleWithFixedDelay(() -> {
             try {
                 tick();

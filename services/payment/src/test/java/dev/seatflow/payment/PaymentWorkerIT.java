@@ -276,7 +276,7 @@ class PaymentWorkerIT {
     @Test
     void aDeclinedStatusInAHttp200IsAlsoDefinitive() {
         UUID payment = f.initiated();
-        f.stub.raw("create", 200, "{\"paymentId\":\"9a000000-0000-4000-8000-000000000001\",\"reference\":\"r\","
+        f.stub.raw("create", 200, "{\"paymentId\":\"9a000000-0000-4000-8000-000000000001\",\"reference\":\"" + StubProvider.EXAMPLE_REFERENCE + "\","
                 + "\"status\":\"DECLINED\",\"amountMinor\":45000,\"currency\":\"INR\"}");
 
         f.worker.tick();
@@ -300,7 +300,7 @@ class PaymentWorkerIT {
     @Test
     void aSucceededAnswerForAnotherAmountIsNeverAcceptedAsPaid() {
         UUID payment = f.initiated();
-        f.stub.raw("create", 201, "{\"paymentId\":\"9a000000-0000-4000-8000-000000000001\",\"reference\":\"r\","
+        f.stub.raw("create", 201, "{\"paymentId\":\"9a000000-0000-4000-8000-000000000001\",\"reference\":\"" + StubProvider.EXAMPLE_REFERENCE + "\","
                 + "\"status\":\"succeeded\",\"amountMinor\":44999,\"currency\":\"INR\","
                 + "\"ledgerTransactionId\":\"7e000000-0000-4000-8000-000000000001\"}");
 
@@ -317,7 +317,7 @@ class PaymentWorkerIT {
     @Test
     void aSucceededAnswerWithoutALedgerTransactionIsNeverAccepted() {
         UUID payment = f.initiated();
-        f.stub.raw("create", 201, "{\"paymentId\":\"9a000000-0000-4000-8000-000000000001\",\"reference\":\"r\","
+        f.stub.raw("create", 201, "{\"paymentId\":\"9a000000-0000-4000-8000-000000000001\",\"reference\":\"" + StubProvider.EXAMPLE_REFERENCE + "\","
                 + "\"status\":\"succeeded\",\"amountMinor\":45000,\"currency\":\"INR\"}");
 
         f.worker.tick();
@@ -365,5 +365,157 @@ class PaymentWorkerIT {
         assertThat(f.status(payment)).isEqualTo("INITIATED");
         assertThat(f.stub.calls()).isEmpty();
         assertThat(Instant.now()).isNotNull();
+    }
+
+    // ---- identity of the provider's object: invariant 2 negatives and failed answers (review I4, I5) ----
+
+    private static final String OTHER_REF = "c0000000-0000-4000-8000-0000000000ff";
+    private static final String PAY = "9a000000-0000-4000-8000-000000000001";
+    private static final String TXN = "7e000000-0000-4000-8000-000000000001";
+
+    private static String body(String reference, String status, long amount, String currency, String payment,
+                               String txn) {
+        return "{\"paymentId\":\"" + payment + "\",\"reference\":\"" + reference + "\",\"status\":\"" + status
+                + "\",\"amountMinor\":" + amount + ",\"currency\":\"" + currency + "\""
+                + (txn == null ? "" : ",\"ledgerTransactionId\":\"" + txn + "\"") + "}";
+    }
+
+    private UUID unknown() {
+        UUID payment = f.initiated();
+        f.jdbc.update("UPDATE payment SET status = 'UNKNOWN' WHERE payment_id = ?", payment);
+        return payment;
+    }
+
+    private void neverPaid(UUID payment) {
+        assertThat(f.status(payment)).isEqualTo("UNKNOWN");
+        assertThat(f.events("PaymentSettled", payment)).isZero();
+        assertThat(f.events("PaymentCaptured", payment)).isZero();
+        assertThat(f.events("LedgerTransactionPosted", payment)).isZero();
+    }
+
+    @Test
+    void aSucceededAnswerForAnotherReferenceNeverSettles() {
+        UUID payment = unknown();
+        f.stub.raw("by-reference", 200, body(OTHER_REF, "succeeded", 45000, "INR", PAY, TXN));
+        f.worker.tick();
+        neverPaid(payment);
+    }
+
+    @Test
+    void aSucceededAnswerInAnotherCurrencyNeverSettles() {
+        UUID payment = unknown();
+        f.stub.raw("by-reference", 200, body(StubProvider.EXAMPLE_REFERENCE, "succeeded", 45000, "USD", PAY, TXN));
+        f.worker.tick();
+        neverPaid(payment);
+        assertThat(f.jdbc.queryForObject("SELECT verify_due_at IS NOT NULL FROM payment WHERE payment_id = ?",
+                Boolean.class, payment)).isTrue();
+    }
+
+    @Test
+    void aDifferentLedgerTransactionThanTheStoredOneNeverSettles() {
+        UUID payment = unknown();
+        f.jdbc.update("UPDATE payment SET ledger_txn_id = '7e000000-0000-4000-8000-0000000000aa' WHERE payment_id = ?",
+                payment);
+        f.stub.raw("by-reference", 200, body(StubProvider.EXAMPLE_REFERENCE, "succeeded", 45000, "INR", PAY, TXN));
+        f.worker.tick();
+        neverPaid(payment);
+    }
+
+    @Test
+    void aDifferentProviderPaymentThanTheStoredOneNeverSettles() {
+        UUID payment = unknown();
+        f.jdbc.update("UPDATE payment SET provider_payment_id = '9a000000-0000-4000-8000-0000000000bb' "
+                + "WHERE payment_id = ?", payment);
+        f.stub.raw("by-reference", 200, body(StubProvider.EXAMPLE_REFERENCE, "succeeded", 45000, "INR", PAY, TXN));
+        f.worker.tick();
+        neverPaid(payment);
+    }
+
+    @Test
+    void aFailedAnswerForAnotherReferenceDoesNotFailThePayment() {
+        UUID payment = unknown();
+        f.stub.raw("by-reference", 200, body(OTHER_REF, "failed", 45000, "INR", PAY, null));
+        f.worker.tick();
+        assertThat(f.status(payment)).isEqualTo("UNKNOWN");
+        assertThat(f.events("PaymentFailed", payment)).isZero();
+        assertThat(f.jdbc.queryForObject("SELECT card_token FROM payment WHERE payment_id = ?", String.class, payment))
+                .isEqualTo(WorkerFixture.CARD_TOKEN);
+    }
+
+    @Test
+    void aFailedAnswerForAnotherProviderPaymentDoesNotFailThePayment() {
+        UUID payment = unknown();
+        f.jdbc.update("UPDATE payment SET provider_payment_id = '9a000000-0000-4000-8000-0000000000bb' "
+                + "WHERE payment_id = ?", payment);
+        f.stub.raw("by-reference", 200, body(StubProvider.EXAMPLE_REFERENCE, "failed", 45000, "INR", PAY, null));
+        f.worker.tick();
+        assertThat(f.status(payment)).isEqualTo("UNKNOWN");
+        assertThat(f.events("PaymentFailed", payment)).isZero();
+    }
+
+    @Test
+    void aFailedResolveForAnotherReferenceDoesNotFailThePayment() {
+        UUID payment = unknown();
+        f.payByPassed(payment);
+        f.stub.byReference("by-reference-not-found");
+        f.stub.raw("resolve", 200, body(OTHER_REF, "failed", 45000, "INR", PAY, null));
+        f.worker.tick();
+        assertThat(f.status(payment)).isEqualTo("UNKNOWN");
+    }
+
+    // ---- lease (review I3) ----
+
+    @Test
+    void aRowWhoseLeaseIsNotOursIsNotActedOn() {
+        UUID payment = f.initiated();
+        f.stub.create("create-succeeded");
+        f.jdbc.update("UPDATE payment SET lease_owner = 'another-replica', "
+                + "lease_expires_at = now() + interval '30 seconds' WHERE payment_id = ?", payment);
+
+        f.worker.handle(payment);                               // claimed long ago, lease since taken
+
+        assertThat(f.status(payment)).isEqualTo("INITIATED");
+        assertThat(f.stub.calls()).isEmpty();
+    }
+
+    @Test
+    void aRowWhoseLeaseExpiredIsNotActedOn() {
+        UUID payment = f.initiated();
+        f.stub.create("create-succeeded");
+        f.deadWorker(payment);                                  // lease ran out and nobody re-claimed it yet
+
+        f.worker.handle(payment);
+
+        assertThat(f.status(payment)).isEqualTo("INITIATED");
+        assertThat(f.stub.calls()).isEmpty();
+    }
+
+    // ---- the flag that lands after the resend gate (review M1) ----
+
+    @Test
+    void aFlagWrittenWhileTheChargeIsInFlightEndsInTheFullRefund() {
+        UUID payment = f.initiated();
+        UUID booking = f.bookingOf(payment);
+        f.stub.create("create-succeeded");
+        f.stub.byReference("status-by-reference");
+        f.stub.onCreate(() -> {                                 // BookingCompensating lands during the provider call
+            f.jdbc.update("INSERT INTO booking_flag (booking_id, reason, payment_id) VALUES (?, 'COMPENSATING', ?)",
+                    booking, payment);
+            f.jdbc.update("UPDATE payment SET refund_on_settle = true WHERE payment_id = ?", payment);
+        });
+
+        f.worker.tick();
+        f.stub.onCreate(null);
+
+        assertThat(f.status(payment)).isEqualTo("CAPTURED");
+        assertThat(f.stub.creates()).hasSize(1);                // exactly one charge, no second one
+
+        f.jdbc.update("UPDATE payment SET captured_at = now() - interval '6 seconds', "
+                + "next_retry_at = now() - interval '1 second' WHERE payment_id = ?", payment);
+        f.worker.tick();
+
+        assertThat(f.status(payment)).isEqualTo("SETTLED");
+        assertThat(f.jdbc.queryForObject("SELECT amount_paise FROM refund WHERE booking_id = ?", Long.class, booking))
+                .isEqualTo(WorkerFixture.AMOUNT);
     }
 }
