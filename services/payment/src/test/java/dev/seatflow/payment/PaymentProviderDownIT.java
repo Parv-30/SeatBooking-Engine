@@ -118,6 +118,7 @@ class PaymentProviderDownIT {
         }
         f.stub.down();
 
+        f.worker.tick();                                        // a batch is 10 payments
         f.worker.tick();
 
         CircuitBreaker breaker = f.app.getBean(CircuitBreakerRegistry.class).circuitBreaker("provider");

@@ -210,8 +210,11 @@ public class PaymentTransitions {
                 case WRONG_AMOUNT -> PaymentTrigger.POSTED_WRONG_AMOUNT;
                 case OTHER -> PaymentTrigger.POSTED_OTHER_MISMATCH;
             };
-            case Processing p -> p.p().attention() ? PaymentTrigger.ATTENTION : PaymentTrigger.ANSWER_PROCESSING;
-            case NoMoney n -> PaymentTrigger.ANSWER_NO_MONEY;
+            case Processing p -> !ours(w, p.p()) ? PaymentTrigger.POSTED_OTHER_MISMATCH
+                    : p.p().attention() ? PaymentTrigger.ATTENTION : PaymentTrigger.ANSWER_PROCESSING;
+            // P5 abandons the payment: a failed object that is not ours (reference, payment id) is only an alert
+            case NoMoney n -> n.source() != null && !ours(w, n.source()) ? PaymentTrigger.POSTED_OTHER_MISMATCH
+                    : PaymentTrigger.ANSWER_NO_MONEY;
             case Uncertain u -> PaymentTrigger.ANSWER_UNCERTAIN;
             case NotFound n -> null;
         };
@@ -261,8 +264,8 @@ public class PaymentTransitions {
             }
             case "P6", "P7" -> settle(decision, w, ((Succeeded) answer).p());
             default -> {
-                // P9 and P10 need the refund created in the same transaction: the webhook task applies them.
-                LOG.atWarn().addKeyValue("paymentId", w.paymentId()).addKeyValue("transition", decision.id())
+                // TODO(Task 26: P9, Task 27: P10): both create the refund in this transaction, under these locks.
+                LOG.atError().addKeyValue("alert", true).addKeyValue("paymentId", w.paymentId()).addKeyValue("transition", decision.id())
                         .log("transition is applied by the webhook path, left unchanged");
                 yield unchanged(w, decision);
             }
@@ -349,6 +352,12 @@ public class PaymentTransitions {
         boolean grace = w.capturedAt() != null && !now.isBefore(w.capturedAt().plus(GRACE));
         return new PaymentContext("MISMATCH".equals(w.row().escalationReason()), !now.isBefore(w.row().payBy()),
                 flags.exists(w.bookingId()), leaseExpired, grace);
+    }
+
+    /** The provider object is about this booking and, once known, this provider payment. */
+    private static boolean ours(PaymentWork w, ProviderPayment p) {
+        return w.bookingId().toString().equals(p.reference())
+                && (w.providerPaymentId() == null || p.paymentId() == null || w.providerPaymentId().equals(p.paymentId()));
     }
 
     /** RFC 0002 5.2 match: reference, ids and a ledger transaction first, then amount and currency. */

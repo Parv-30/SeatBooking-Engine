@@ -72,6 +72,8 @@ provider:
 payment:
   worker:
     schedule: true   # tests turn the 1 s tick off and call tick() themselves
+    # true: start-up fails when provider.base-url or PROVIDER_API_KEY is empty (the test config turns this off)
+    required: true
 
 resilience4j:
   circuitbreaker:

@@ -14,6 +14,7 @@ import io.github.resilience4j.bulkhead.BulkheadRegistry;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -26,6 +27,11 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -49,16 +55,20 @@ public class ProviderClient {
     private final String baseUrl;
     private final String authorization;
     private final Duration readTimeout;
+    private final Duration overallTimeout;
+    private final MeterRegistry meters;
     private final CircuitBreaker breaker;
     private final Bulkhead bulkhead;
 
     public ProviderClient(@Value("${provider.base-url:}") String baseUrl, @Value("${provider.api-key:}") String apiKey,
                           @Value("${provider.connect-timeout:500ms}") Duration connectTimeout,
                           @Value("${provider.read-timeout:8s}") Duration readTimeout,
-                          CircuitBreakerRegistry breakers, BulkheadRegistry bulkheads) {
+                          CircuitBreakerRegistry breakers, BulkheadRegistry bulkheads, MeterRegistry meters) {
         this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
         this.authorization = "Bearer " + apiKey;
         this.readTimeout = readTimeout;
+        this.overallTimeout = readTimeout.plus(connectTimeout);   // headers and body together
+        this.meters = meters;
         this.http = HttpClient.newBuilder().connectTimeout(connectTimeout).build();
         this.breaker = breakers.circuitBreaker(INSTANCE);
         this.bulkhead = bulkheads.bulkhead(INSTANCE);
@@ -72,22 +82,21 @@ public class ProviderClient {
         json.put("captureBy", body.captureBy().toString());
         ObjectNode metadata = json.putObject("metadata");
         body.metadata().forEach(metadata::put);
-        HttpRequest.Builder request = request("/v1/payments").header("Content-Type", "application/json")
+        String payload = json.toString();
+        return execute("create", () -> request("/v1/payments").header("Content-Type", "application/json")
                 .header("Idempotency-Key", idempotencyKey)
-                .POST(HttpRequest.BodyPublishers.ofString(json.toString(), StandardCharsets.UTF_8));
-        return execute("create", request, false);
+                .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8)), false);
     }
 
     /** {@code GET /v1/payments/by-reference/{reference}}; the only call where a 404 means {@link NotFound}. */
     public ProviderAnswer byReference(String reference) {
-        return execute("by-reference", request("/v1/payments/by-reference/" + segment(reference)).GET(), true);
+        return execute("by-reference", () -> request("/v1/payments/by-reference/" + segment(reference)).GET(), true);
     }
 
     /** {@code POST .../resolve}: forces a pre-capture payment to failed, or tombstones a reference with none. */
     public ProviderAnswer resolve(String reference) {
-        HttpRequest.Builder request = request("/v1/payments/by-reference/" + segment(reference) + "/resolve")
-                .header("Idempotency-Key", "resolve:" + reference).POST(HttpRequest.BodyPublishers.noBody());
-        return execute("resolve", request, false);
+        return execute("resolve", () -> request("/v1/payments/by-reference/" + segment(reference) + "/resolve")
+                .header("Idempotency-Key", "resolve:" + reference).POST(HttpRequest.BodyPublishers.noBody()), false);
     }
 
     private HttpRequest.Builder request(String path) {
@@ -104,10 +113,15 @@ public class ProviderClient {
         return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
-    private ProviderAnswer execute(String operation, HttpRequest.Builder request, boolean byReference) {
-        HttpRequest built = request.build();
+    private ProviderAnswer execute(String operation, Supplier<HttpRequest.Builder> request, boolean byReference) {
+        HttpRequest built;
+        try {
+            built = request.get().build();          // a malformed base URL is an answer, not an exception
+        } catch (IllegalArgumentException e) {
+            return counted(operation, new Uncertain("BAD_CONFIG", true), e);
+        }
         Callable<ProviderAnswer> call = () -> {
-            HttpResponse<String> response = http.send(built, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = send(built);
             ProviderAnswer answer = answer(response.statusCode(), response.body(), byReference);
             if (response.statusCode() >= 500) {
                 throw new ProviderUnavailableException(answer);   // recorded by the breaker
@@ -117,6 +131,7 @@ public class ProviderClient {
         Callable<ProviderAnswer> guarded = Bulkhead.decorateCallable(bulkhead,
                 CircuitBreaker.decorateCallable(breaker, call));
         ProviderAnswer result;
+        Exception unexpected = null;
         try {
             result = guarded.call();
         } catch (CallNotPermittedException | BulkheadFullException e) {
@@ -133,13 +148,51 @@ public class ProviderClient {
         } catch (IOException e) {
             result = new Uncertain("IO_ERROR", false);
         } catch (Exception e) {
+            unexpected = e;
             result = new Uncertain("CLIENT_ERROR", true);
         }
+        return counted(operation, result, unexpected);
+    }
+
+    /**
+     * One bounded exchange: headers and body together must arrive within the overall timeout, or the exchange is
+     * cancelled. The per-request timeout alone stops at the headers, so a stalled body could hold the worker thread.
+     */
+    private HttpResponse<String> send(HttpRequest built) throws IOException, InterruptedException {
+        CompletableFuture<HttpResponse<String>> future = http.sendAsync(built, HttpResponse.BodyHandlers.ofString());
+        try {
+            return future.get(overallTimeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            future.cancel(true);
+            throw new HttpTimeoutException("provider exchange exceeded " + overallTimeout.toMillis() + " ms");
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof IOException io) {
+                throw io;
+            }
+            throw new IOException("provider exchange failed: " + cause.getClass().getSimpleName());
+        } catch (InterruptedException e) {
+            future.cancel(true);
+            throw e;
+        }
+    }
+
+    private ProviderAnswer counted(String operation, ProviderAnswer result, Exception unexpected) {
         if (result instanceof Uncertain u) {
-            LOG.atWarn().addKeyValue("operation", operation).addKeyValue("code", u.code())
-                    .addKeyValue("alert", u.alert()).log("provider answer is uncertain");
+            var log = LOG.atWarn().addKeyValue("operation", operation).addKeyValue("code", u.code())
+                    .addKeyValue("alert", u.alert());
+            if (unexpected != null) {
+                log = log.addKeyValue("exception", unexpected.getClass().getName());   // never the message
+            }
+            log.log("provider answer is uncertain");
+            meters.counter("provider_uncertain_total", "operation", operation, "code", metricCode(u.code())).increment();
         }
         return result;
+    }
+
+    /** Status codes and closed-list codes stay as they are; anything else would grow the label set. */
+    private static String metricCode(String code) {
+        return code != null && code.length() <= 48 && code.matches("[A-Za-z0-9_:.-]+") ? code : "OTHER";
     }
 
     /** One HTTP answer to one {@link ProviderAnswer}; the body is parsed here, so a bad one is {@code BAD_BODY}. */

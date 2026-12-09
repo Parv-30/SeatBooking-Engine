@@ -1,0 +1,5 @@
+# Test-only: the provider is not configured in most integration tests, so the worker may idle.
+# Production keeps the default (required: true) and fails fast without PROVIDER_BASE_URL / PROVIDER_API_KEY.
+payment:
+  worker:
+    required: false
