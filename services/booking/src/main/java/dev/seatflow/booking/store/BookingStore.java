@@ -169,6 +169,39 @@ public class BookingStore {
                 d.currency(), d.reservedUntil(), d.payBy(), d.refundStatus(), d.refundPaise(), d.feePaise())).toList();
     }
 
+    /** The booking's seat ids, sorted. */
+    public List<String> seatIds(UUID bookingId) {
+        return jdbc.queryForList("SELECT seat_id FROM booking_seat WHERE booking_id = ? ORDER BY seat_id",
+                String.class, bookingId);
+    }
+
+    /** The ownership versions Seat gave this booking's seats (seats without one are left out). */
+    public Map<String, Long> ownershipVersions(UUID bookingId) {
+        Map<String, Long> versions = new TreeMap<>();
+        jdbc.query("SELECT seat_id, ownership_version FROM booking_seat WHERE booking_id = ? "
+                + "AND ownership_version IS NOT NULL", (org.springframework.jdbc.core.RowCallbackHandler) rs ->
+                        versions.put(rs.getString("seat_id"), rs.getLong("ownership_version")), bookingId);
+        return versions;
+    }
+
+    /**
+     * Records the versions of seats that have none yet; a version already stored is never overwritten (a release
+     * condition must not move). Seats the booking does not have are ignored.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void storeOwnershipVersions(UUID bookingId, Map<String, Long> versions) {
+        for (Map.Entry<String, Long> version : new TreeMap<>(versions).entrySet()) {
+            jdbc.update("UPDATE booking_seat SET ownership_version = ? WHERE booking_id = ? AND seat_id = ? "
+                    + "AND ownership_version IS NULL", version.getValue(), bookingId, version.getKey());
+        }
+    }
+
+    /** When the booking row last changed (a decision's time for the alert on a release that keeps failing), or null. */
+    public Instant updatedAt(UUID bookingId) {
+        return jdbc.query("SELECT updated_at FROM booking WHERE booking_id = ?", (rs, n) -> instant(rs, "updated_at"),
+                bookingId).stream().findFirst().orElse(null);
+    }
+
     /** Reads and row-locks a booking for the rest of the transaction. */
     @Transactional(propagation = Propagation.MANDATORY)
     public Optional<Booking> lock(UUID bookingId) {

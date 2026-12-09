@@ -89,10 +89,17 @@ public final class BookingStack {
                 "--BOOKING_DB_PASSWORD=" + PASSWORD,
                 "--BOOKING_MIGRATE_DB_URL=" + database,
                 "--BOOKING_MIGRATE_DB_PASSWORD=" + PASSWORD,
+                // the saga sweep and the inline reserve are off unless a test turns them on, so a test drives them
+                "--booking.saga.sweep.enabled=false", "--booking.saga.inline-budget=0s",
                 "--KAFKA_BROKERS=127.0.0.1:1",
                 "--spring.kafka.listener.auto-startup=false", "--seatflow.outbox.relay.enabled=false",
                 "--KEYCLOAK_ISSUER=" + ISSUER,
                 "--KEYCLOAK_JWKS_URL=http://127.0.0.1:" + JWKS.getAddress().getPort() + "/jwks"));
+        // a repeated key would be merged by Spring into a list ("0s,3s"), so an extra argument replaces its default
+        for (String override : extra) {
+            String key = override.contains("=") ? override.substring(0, override.indexOf('=') + 1) : override;
+            args.removeIf(arg -> arg.startsWith(key));
+        }
         args.addAll(List.of(extra));
         return new SpringApplicationBuilder(BookingApplication.class).run(args.toArray(new String[0]));
     }

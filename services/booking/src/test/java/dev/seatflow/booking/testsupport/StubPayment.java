@@ -21,6 +21,7 @@ public final class StubPayment implements AutoCloseable {
     public static final String DEFAULT_POLICY_ID = "11111111-1111-1111-1111-111111111111";
 
     private final AtomicInteger policyCalls = new AtomicInteger();
+    private final AtomicInteger tokenCalls = new AtomicInteger();
     private final List<String> authorizations = new CopyOnWriteArrayList<>();
     private volatile String policyBody = body(DEFAULT_POLICY_ID, 3);
     private volatile int policyStatus = 200;
@@ -44,8 +45,11 @@ public final class StubPayment implements AutoCloseable {
     private void listen(int wanted) throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", wanted), 0);
         port = server.getAddress().getPort();
-        server.createContext("/token", exchange -> reply(exchange, 200,
-                "{\"access_token\":\"" + TOKEN + "\",\"expires_in\":300,\"token_type\":\"Bearer\"}"));
+        server.createContext("/token", exchange -> {
+            tokenCalls.incrementAndGet();
+            reply(exchange, 200,
+                "{\"access_token\":\"" + TOKEN + "\",\"expires_in\":300,\"token_type\":\"Bearer\"}");
+        });
         server.createContext("/internal/v1/refund-policies/active", exchange -> {
             policyCalls.incrementAndGet();
             String authorization = exchange.getRequestHeaders().getFirst("Authorization");
@@ -73,6 +77,11 @@ public final class StubPayment implements AutoCloseable {
 
     public String tokenUrl() {
         return url() + "/token";
+    }
+
+    /** How many times a service token was requested. */
+    public int tokenCalls() {
+        return tokenCalls.get();
     }
 
     public int policyCalls() {

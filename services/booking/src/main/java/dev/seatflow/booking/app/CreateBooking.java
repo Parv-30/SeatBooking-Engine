@@ -9,6 +9,7 @@ import dev.seatflow.booking.policy.PolicyCache;
 import dev.seatflow.booking.policy.PolicySnapshot;
 import dev.seatflow.booking.pricing.ShowPricing;
 import dev.seatflow.booking.pricing.ShowPricingPort;
+import dev.seatflow.booking.saga.SagaRunner;
 import dev.seatflow.booking.store.BookingStore;
 import dev.seatflow.booking.store.KeyedBooking;
 import dev.seatflow.booking.store.NewBooking;
@@ -35,6 +36,7 @@ import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -81,9 +83,12 @@ public class CreateBooking {
     private final PolicyCache policies;
     private final TransactionTemplate tx;
     private final Clock clock;
+    private final SagaRunner runner;
+    private final Duration inlineBudget;
 
     public CreateBooking(BookingStore bookings, SagaStore sagas, OutboxWriter outbox, ShowPricingPort pricing,
-            PolicyCache policies, PlatformTransactionManager transactions, Clock clock) {
+            PolicyCache policies, PlatformTransactionManager transactions, Clock clock, SagaRunner runner,
+            @Value("${booking.saga.inline-budget:3s}") Duration inlineBudget) {
         this.bookings = bookings;
         this.sagas = sagas;
         this.outbox = outbox;
@@ -91,6 +96,8 @@ public class CreateBooking {
         this.policies = policies;
         this.tx = new TransactionTemplate(transactions);
         this.clock = clock;
+        this.runner = runner;
+        this.inlineBudget = inlineBudget;
     }
 
     public Result create(Command cmd) {
@@ -145,6 +152,10 @@ public class CreateBooking {
         }
         LOG.atInfo().addKeyValue("bookingId", bookingId).addKeyValue("seatCount", seats.size())
                 .addKeyValue("amountPaise", amount).log("booking created");
+        // RFC 0002 6.2: one inline reserve attempt (3 s budget), then the client polls; the sweep covers any failure
+        if (!inlineBudget.isZero()) {
+            runner.runNow(bookingId, inlineBudget);
+        }
         return new Result(bookingId, true);
     }
 

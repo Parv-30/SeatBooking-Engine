@@ -7,9 +7,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -28,8 +31,22 @@ public class SagaStore {
             Instant deadlineAt) {
     }
 
-    private static final String OWNS = "booking_id = ? AND step = ? AND status = 'ACTIVE' "
+    /**
+     * The step this worker may write: it is the current step, still live (ACTIVE, or STUCK past its deadline but
+     * still retried, which has a retry time; a step stopped for a person has none), and not leased to another worker.
+     */
+    private static final String OWNS = "booking_id = ? AND step = ? "
+            + "AND (status = 'ACTIVE' OR (status = 'STUCK' AND next_retry_at IS NOT NULL)) "
             + "AND (lease_owner IS NULL OR lease_owner = ?)";
+
+    private static final String RETURNING = "RETURNING booking_id, saga, step, retry_count, release_reason, deadline_at";
+
+    private static final RowMapper<Claimed> CLAIMED = (rs, n) -> {
+        OffsetDateTime deadline = rs.getObject("deadline_at", OffsetDateTime.class);
+        return new Claimed(rs.getObject("booking_id", UUID.class), Saga.valueOf(rs.getString("saga")),
+                Step.valueOf(rs.getString("step")), rs.getInt("retry_count"), rs.getString("release_reason"),
+                deadline == null ? null : deadline.toInstant());
+    };
 
     private final JdbcTemplate jdbc;
 
@@ -53,24 +70,60 @@ public class SagaStore {
                 bookingId, saga.name(), step.name(), SagaStatus.ACTIVE.name(), releaseReason, at(deadline));
     }
 
-    /**
-     * Leases up to {@code limit} due ACTIVE steps (retry time reached, no live lease) to {@code owner} for
-     * {@code lease}, in one statement with {@code FOR UPDATE SKIP LOCKED}: concurrent claimers never get the same row
-     * and never wait for each other. An expired lease is claimable again.
-     */
+    /** {@link #claimDue(String, Duration, int, Collection)} over every step. */
     public List<Claimed> claimDue(String owner, Duration lease, int limit) {
+        return claimDue(owner, lease, limit, List.of(Step.values()));
+    }
+
+    /**
+     * Leases up to {@code limit} due steps of the given kinds (retry time reached, no live lease) to {@code owner} for
+     * {@code lease}, in one statement with {@code FOR UPDATE SKIP LOCKED}: concurrent claimers never get the same row
+     * and never wait for each other. An expired lease is claimable again. A step marked STUCK past its deadline is
+     * still due (transient steps keep retrying); one stopped for a person has no retry time and is never claimed.
+     */
+    public List<Claimed> claimDue(String owner, Duration lease, int limit, Collection<Step> steps) {
+        if (steps.isEmpty()) {
+            return List.of();
+        }
         return jdbc.query("UPDATE saga_state SET lease_owner = ?, "
                 + "lease_expires_at = clock_timestamp() + ? * interval '1 millisecond', version = version + 1 "
-                + "WHERE booking_id IN (SELECT booking_id FROM saga_state WHERE status = 'ACTIVE' "
-                + "AND next_retry_at <= clock_timestamp() AND (lease_expires_at IS NULL OR lease_expires_at < clock_timestamp()) "
-                + "ORDER BY next_retry_at LIMIT ? FOR UPDATE SKIP LOCKED) "
-                + "RETURNING booking_id, saga, step, retry_count, release_reason, deadline_at",
-                (rs, n) -> {
-                    OffsetDateTime deadline = rs.getObject("deadline_at", OffsetDateTime.class);
-                    return new Claimed(rs.getObject("booking_id", UUID.class), Saga.valueOf(rs.getString("saga")),
-                            Step.valueOf(rs.getString("step")), rs.getInt("retry_count"),
-                            rs.getString("release_reason"), deadline == null ? null : deadline.toInstant());
-                }, owner, lease.toMillis(), limit);
+                + "WHERE booking_id IN (SELECT booking_id FROM saga_state WHERE status IN ('ACTIVE', 'STUCK') "
+                + "AND next_retry_at <= clock_timestamp() AND step = ANY (?) "
+                + "AND (lease_expires_at IS NULL OR lease_expires_at < clock_timestamp()) "
+                + "ORDER BY next_retry_at LIMIT ? FOR UPDATE SKIP LOCKED) " + RETURNING, CLAIMED,
+                owner, lease.toMillis(), steps.stream().map(Step::name).toArray(String[]::new), limit);
+    }
+
+    /** Leases this booking's step to {@code owner} if it is due and free, as {@link #claimDue} does. */
+    public Optional<Claimed> claim(UUID bookingId, String owner, Duration lease, Collection<Step> steps) {
+        if (steps.isEmpty()) {
+            return Optional.empty();
+        }
+        return jdbc.query("UPDATE saga_state SET lease_owner = ?, "
+                + "lease_expires_at = clock_timestamp() + ? * interval '1 millisecond', version = version + 1 "
+                + "WHERE booking_id = ? AND status IN ('ACTIVE', 'STUCK') AND next_retry_at <= clock_timestamp() "
+                + "AND step = ANY (?) AND (lease_expires_at IS NULL OR lease_expires_at < clock_timestamp()) "
+                + RETURNING, CLAIMED, owner, lease.toMillis(), bookingId,
+                steps.stream().map(Step::name).toArray(String[]::new)).stream().findFirst();
+    }
+
+    /**
+     * RFC 0002 6.7: an ACTIVE step more than {@code grace} past its deadline becomes STUCK (alerted by the caller).
+     * Only the status changes: the booking is untouched, the retry time stays, so a transient step keeps retrying.
+     *
+     * @return the step kind of each row newly marked
+     */
+    public List<Step> markOverdueStuck(Duration grace) {
+        return jdbc.query("UPDATE saga_state SET status = 'STUCK', last_error_code = coalesce(last_error_code, 'DEADLINE_PASSED'), "
+                + "version = version + 1 WHERE status = 'ACTIVE' AND deadline_at IS NOT NULL "
+                + "AND deadline_at + ? * interval '1 millisecond' < clock_timestamp() RETURNING step",
+                (rs, n) -> Step.valueOf(rs.getString("step")), grace.toMillis());
+    }
+
+    /** The reason the current step was scheduled with (a release's reason), or null. */
+    public String releaseReason(UUID bookingId) {
+        return jdbc.query("SELECT release_reason FROM saga_state WHERE booking_id = ?",
+                (rs, n) -> rs.getString("release_reason"), bookingId).stream().findFirst().orElse(null);
     }
 
     /** The step finished: remembered as the last good step, nothing is due. False if it is no longer this worker's active step. */
@@ -90,11 +143,11 @@ public class SagaStore {
                 code, delay.toMillis(), bookingId, step.name(), owner) == 1;
     }
 
-    /** The step needs a person: stop retrying and keep the reason; an alert watches these rows. */
+    /** The step needs a person: stop retrying (no retry time, never claimed again) and keep the reason; an alert watches these rows. */
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean stuck(UUID bookingId, Step step, String owner, String code) {
-        return jdbc.update("UPDATE saga_state SET status = ?, last_error_code = ?, lease_owner = NULL, "
-                + "lease_expires_at = NULL, version = version + 1 WHERE " + OWNS,
+        return jdbc.update("UPDATE saga_state SET status = ?, last_error_code = ?, next_retry_at = NULL, "
+                + "lease_owner = NULL, lease_expires_at = NULL, version = version + 1 WHERE " + OWNS,
                 SagaStatus.STUCK.name(), code, bookingId, step.name(), owner) == 1;
     }
 

@@ -85,6 +85,14 @@ public class ServiceTokenProvider implements AutoCloseable {
         }
     }
 
+    /**
+     * Forgets the cached token, so the next {@link #token()} asks the endpoint again. For a caller that got a 401 with
+     * the token it sent (revoked, rotated key): the cached token may still look valid by its expiry.
+     */
+    public void invalidate() {
+        cached = null;
+    }
+
     private String fallbackOr(Throwable cause) {
         Cached fallback = cached;
         if (stillValid(fallback)) {
