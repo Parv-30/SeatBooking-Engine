@@ -52,7 +52,8 @@ class WebhookReceiverIT {
         assertThat(Webhooks.post(f.w.app, body, null).status()).isEqualTo(401);
         assertThat(Webhooks.post(f.w.app, body, Webhooks.sign("whsec_wrong", now, body)).status()).isEqualTo(401);
         assertThat(Webhooks.post(f.w.app, body, Webhooks.sign(Webhooks.SECRET, now - 301, body)).status()).isEqualTo(401);
-        assertThat(Webhooks.post(f.w.app, body, Webhooks.sign(Webhooks.SECRET, now + 301, body)).status()).isEqualTo(401);
+        // well past the window: the server's clock moves on, so +301 can read as 300. The exact edge is WebhookSignatureTest's.
+        assertThat(Webhooks.post(f.w.app, body, Webhooks.sign(Webhooks.SECRET, now + 360, body)).status()).isEqualTo(401);
         byte[] tampered = body.clone();
         tampered[20] ^= 1;
         assertThat(Webhooks.post(f.w.app, tampered, Webhooks.sign(Webhooks.SECRET, now, body)).status()).isEqualTo(401);
