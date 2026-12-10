@@ -46,6 +46,11 @@
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-mail</artifactId>
     </dependency>
+    <!-- already on the runtime path; compiled against for the SMTP reply code of a refused recipient -->
+    <dependency>
+      <groupId>org.eclipse.angus</groupId>
+      <artifactId>angus-mail</artifactId>
+    </dependency>
     <!-- the ticket QR image: the JDK has no QR encoder -->
     <dependency>
       <groupId>com.google.zxing</groupId>

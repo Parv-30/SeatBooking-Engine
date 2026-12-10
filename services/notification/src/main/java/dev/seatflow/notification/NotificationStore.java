@@ -47,7 +47,10 @@ public class NotificationStore {
                 + "lease_owner = NULL, lease_expires_at = NULL WHERE id = ? AND lease_owner = ?", id, owner);
     }
 
-    /** The booking has no address a mail can go to; it never changes, so retrying cannot help. */
+    /**
+     * The booking has no address a mail can go to, or the server refused it for good. The address never changes, so
+     * retrying cannot help; putting a row back is a manual update to {@code PENDING} with {@code next_retry_at = now()}.
+     */
     public void undeliverable(UUID id, String owner) {
         jdbc.update("UPDATE notification SET status = 'UNDELIVERABLE', next_retry_at = NULL, lease_owner = NULL, "
                 + "lease_expires_at = NULL WHERE id = ? AND lease_owner = ?", id, owner);
