@@ -1,6 +1,7 @@
 package dev.seatflow.booking.saga;
 
 import dev.seatflow.booking.domain.Step;
+import dev.seatflow.booking.store.BookingStore;
 import dev.seatflow.booking.store.SagaStore;
 import dev.seatflow.booking.store.SagaStore.Claimed;
 import dev.seatflow.platform.work.Backoff;
@@ -34,6 +35,7 @@ public class SagaRunner {
     private static final ThreadLocal<String> OWNER = new ThreadLocal<>();
 
     private final SagaStore sagas;
+    private final BookingStore bookings;
     private final Map<Step, SagaStepHandler> handlers = new EnumMap<>(Step.class);
     private final TransactionTemplate tx;
     private final MeterRegistry meters;
@@ -42,9 +44,10 @@ public class SagaRunner {
     private final String owner;
     private final java.util.concurrent.atomic.AtomicLong claims = new java.util.concurrent.atomic.AtomicLong();
 
-    public SagaRunner(SagaStore sagas, List<SagaStepHandler> handlers, PlatformTransactionManager transactions,
+    public SagaRunner(SagaStore sagas, BookingStore bookings, List<SagaStepHandler> handlers, PlatformTransactionManager transactions,
             MeterRegistry meters, SagaAlerts alerts, @Value("${booking.saga.lease:30s}") Duration lease) {
         this.sagas = sagas;
+        this.bookings = bookings;
         for (SagaStepHandler handler : handlers) {
             if (this.handlers.put(handler.step(), handler) != null) {
                 throw new IllegalStateException("two handlers for " + handler.step());
@@ -130,6 +133,11 @@ public class SagaRunner {
 
     /** @return true when the step finished, so the next one it scheduled may be due */
     private boolean execute(Claimed claimed, String owner) {
+        BookingStore.Origin origin = bookings.origin(claimed.bookingId()).orElse(new BookingStore.Origin(null, null));
+        return Correlation.with(origin.correlationId(), origin.traceId(), () -> runAndRecord(claimed, owner));
+    }
+
+    private boolean runAndRecord(Claimed claimed, String owner) {
         StepOutcome outcome;
         OWNER.set(owner);
         try {

@@ -12,6 +12,7 @@ import dev.seatflow.booking.store.BookingStore;
 import dev.seatflow.booking.store.SagaStore;
 import dev.seatflow.booking.testsupport.BookingStack;
 import dev.seatflow.booking.testsupport.CheckoutHarness;
+import dev.seatflow.booking.testsupport.Events;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Duration;
 import java.time.Instant;
@@ -89,22 +90,30 @@ class ReleaseCrashIT {
     /** B7 for real: the customer pays, and Payment answers that there is and will be no payment. */
     private void realPaymentRejection(UUID id) throws Exception {
         h.jdbc.update("UPDATE booking SET pay_by = now() + interval '5 minutes' WHERE booking_id = ?", id);
-        assertThat(h.pay(CheckoutHarness.USER, id, "tok_crash_b7").status()).isEqualTo(202);
-        assertThat(h.booking(id)).containsEntry("card_token", "tok_crash_b7");
+        assertThat(h.pay(CheckoutHarness.USER, id, "tok_crashb7000").status()).isEqualTo(202);
+        assertThat(h.booking(id)).containsEntry("card_token", "tok_crashb7000");
         h.payment.queueCreate("409:BOOKING_CLOSED");
         assertThat(h.runner().sweepOnce(10)).isEqualTo(1); // B7 commits; the release it scheduled has not run
         assertThat(h.booking(id)).containsEntry("card_token", null);
     }
 
-    // B7 runs the real code (StartPaymentStep); B4 is real in ReserveStep
+    /** A decision made by the real consumer, from a booking that still holds its card token. */
+    private void realEvent(UUID id, Decision d) {
+        h.jdbc.update("UPDATE booking SET card_token = 'tok_notyetcleared' WHERE booking_id = ?", id);
+        UUID paymentId = UUID.randomUUID();
+        switch (d.name()) {
+            case "B7e" -> h.deliver(Events.failed(id, paymentId, "CARD_DECLINED"));
+            case "B12" -> h.deliver(Events.seatsExpired(id, Map.of("A1", 501L, "A2", 502L)));
+            case "B16" -> h.deliver(Events.mismatched(id, paymentId, h.amount(id), 100, "INR"));
+            default -> throw new IllegalArgumentException(d.name());
+        }
+        assertThat(h.booking(id)).as(d.name()).containsEntry("card_token", null);
+    }
+
+    // B7 (both its sources), B12 and B16 run the real code; B4 is real in ReserveStep
     // (ReserveDefinitiveIT.tooLittleTimeLeftFailsTheBookingAndReleasesOnce).
-    // TODO(Task 34/35): the other decisions are SIMULATED here (decide + move + schedule in one transaction); each task
-    // must replace its own with the real code and a crash test that also asserts card_token is null afterwards:
-    //   B7  (PaymentFailed consumer)  Task 34 (FailPayment is the shared transition)
-    //   B9  (unpaid expiry)           Task 35 (deadline sweep)
-    //   B12 (SeatsExpired, paid)      Task 34 (SeatsExpired consumer)
-    //   B13 (unknown deadline)        Task 35 (deadline sweep)
-    //   B16 (mismatch / refundForced) Task 34 (PaymentMismatched consumer)
+    // TODO(Task 35): B9 and B13 are SIMULATED here (decide + move + schedule in one transaction); the deadline sweep
+    // must replace them with the real code and a crash test that also asserts card_token is null afterwards.
     @Test
     void eachDecision() throws Exception {
         List<Decision> decisions = List.of(
@@ -112,7 +121,9 @@ class ReleaseCrashIT {
                         BookingStatus.FAILED_SEATS_UNAVAILABLE),
                 new Decision("B7", BookingStatus.AWAITING_PAYMENT, Trigger.PAYMENT_FAILED, "PAYMENT_FAILED", false,
                         BookingStatus.FAILED_PAYMENT),
-                new Decision("B9", BookingStatus.AWAITING_PAYMENT, Trigger.UNPAID_EXPIRY, "BOOKING_EXPIRED", false,
+                new Decision("B7e", BookingStatus.PAYMENT_UNKNOWN, Trigger.PAYMENT_FAILED, "PAYMENT_FAILED", true,
+                        BookingStatus.FAILED_PAYMENT),
+                new Decision("B9", BookingStatus.AWAITING_PAYMENT, Trigger.UNPAID_EXPIRY, "UNPAID_EXPIRY", false,
                         BookingStatus.EXPIRED),
                 new Decision("B12", BookingStatus.AWAITING_PAYMENT, Trigger.SEATS_EXPIRED, "SEATS_EXPIRED", true,
                         BookingStatus.COMPENSATING),
@@ -122,10 +133,10 @@ class ReleaseCrashIT {
                         BookingStatus.COMPENSATING));
         for (Decision d : decisions) {
             UUID id = bookingIn("hold-x16-" + d.name().toLowerCase(), d.from(), d.paymentRequested());
-            if (d.name().equals("B7")) {
-                realPaymentRejection(id);
-            } else {
-                decide(id, d);
+            switch (d.name()) {
+                case "B7" -> realPaymentRejection(id);
+                case "B7e", "B12", "B16" -> realEvent(id, d);
+                default -> decide(id, d);
             }
             // the process dies here: the decision is committed, nothing has called Seat
             assertThat(h.status(id)).as(d.name()).isEqualTo(d.target().name());

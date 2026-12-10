@@ -76,6 +76,7 @@ booking:
     max-stale: 24h     # ... and the last copy is served for at most 24 h while it is down (D18)
 
   pay-margin: 60s      # RFC 0002 section 3: pay_by = reservedUntil - 60 s
+  flag-lead: 45s       # RFC 0002 section 3: this close to reservedUntil an unfinished booking keeps its seats
   saga:
     lease: 30s
     inline-budget: 3s  # RFC 0002 6.2: one inline reserve attempt, then the client polls (0 = none)

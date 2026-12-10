@@ -91,6 +91,66 @@ public final class CheckoutHarness implements AutoCloseable {
         return id;
     }
 
+    /** Waiting for payment, with the customer's pay accepted by Payment (the real B5 and START_PAYMENT step). */
+    public UUID paying(String holdId, String... seatIds) throws Exception {
+        UUID id = awaitingPayment(holdId, seatIds);
+        assertThat(pay(USER, id, "tok_0123456789abcdef").status()).isEqualTo(202);
+        runner().runNow(id, shortWait());
+        assertThat(booking(id).get("payment_id")).isNotNull();
+        return id;
+    }
+
+    /** Settled and waiting for Seat to confirm (the real B6 through the consumer); the confirm has not run. */
+    public UUID confirming(String holdId, String... seatIds) throws Exception {
+        UUID id = paying(holdId, seatIds);
+        deliver(Events.settled(id, paymentId(id), amount(id), false));
+        assertThat(status(id)).isEqualTo("CONFIRMING_SEATS");
+        return id;
+    }
+
+    /** Hands the record to the real consumer of its topic, as the listener container would. */
+    public void deliver(org.apache.kafka.clients.consumer.ConsumerRecord<String, byte[]> record) {
+        if (record.topic().equals("seat.events")) {
+            app.getBean(dev.seatflow.booking.app.SeatEventConsumer.class).on(record);
+        } else {
+            app.getBean(dev.seatflow.booking.app.PaymentEventConsumer.class).on(record);
+        }
+    }
+
+    public UUID paymentId(UUID id) {
+        return jdbc.queryForObject("SELECT payment_id FROM booking WHERE booking_id = ?", UUID.class, id);
+    }
+
+    public long amount(UUID id) {
+        return jdbc.queryForObject("SELECT amount_paise FROM booking WHERE booking_id = ?", Long.class, id);
+    }
+
+    public int tickets(UUID id) {
+        return jdbc.queryForObject("SELECT count(*) FROM ticket WHERE booking_id = ?", Integer.class, id);
+    }
+
+    /** The tests share one show with five seats: earlier bookings' tickets must not block later ones. */
+    public void voidAllTickets() {
+        jdbc.update("UPDATE ticket SET status = 'VOID'");
+    }
+
+    /** The payload of the booking's one event of this type. */
+    public JsonNode payload(UUID id, String type) {
+        List<String> bodies = jdbc.queryForList("SELECT body::text FROM outbox WHERE aggregate_id = ? "
+                + "AND body->>'type' = ?", String.class, id.toString(), type);
+        assertThat(bodies).as(type).hasSize(1);
+        try {
+            return JSON.readTree(bodies.get(0)).path("payload");
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    public double alerts(String type) {
+        return app.getBean(io.micrometer.core.instrument.MeterRegistry.class)
+                .counter("booking_alerts_total", "type", type).count();
+    }
+
     /** POST /v1/bookings/{id}/pay as {@code user} with a fresh idempotency key. */
     public BookingStack.Reply pay(String user, UUID id, String cardToken) throws Exception {
         return BookingStack.call(app, "POST", "/v1/bookings/" + id + "/pay", BookingStack.token(user, "customer"),

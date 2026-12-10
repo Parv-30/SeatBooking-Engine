@@ -170,6 +170,18 @@ public class SagaStore {
                 SagaStatus.DONE.name(), bookingId, step.name(), owner) == 1;
     }
 
+    /**
+     * The step's goal was reached by whoever applied it (the step itself or an event saying the same), so it is done
+     * whoever holds it, also when it was STUCK. The caller holds the booking row lock.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void finish(UUID bookingId, Step step) {
+        jdbc.update("UPDATE saga_state SET status = ?, last_ok_step = step, last_error_code = NULL, "
+                + "lease_owner = NULL, lease_expires_at = NULL, version = version + 1 "
+                + "WHERE booking_id = ? AND step = ? AND status <> ?",
+                SagaStatus.DONE.name(), bookingId, step.name(), SagaStatus.DONE.name());
+    }
+
     /** The step failed this time: count it, record why, make it due again after {@code delay} (database clock). */
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean retry(UUID bookingId, Step step, String owner, String code, Duration delay) {
