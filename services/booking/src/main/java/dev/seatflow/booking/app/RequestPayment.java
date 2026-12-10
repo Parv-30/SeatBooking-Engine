@@ -14,8 +14,8 @@ import dev.seatflow.events.Actor;
 import dev.seatflow.platform.admin.ApiException;
 import dev.seatflow.platform.outbox.EventDraft;
 import dev.seatflow.platform.outbox.OutboxWriter;
-import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -46,18 +46,16 @@ public class RequestPayment {
     private final SagaStore sagas;
     private final OutboxWriter outbox;
     private final TransactionTemplate tx;
-    private final Clock clock;
     private final SagaRunner runner;
     private final Duration inlineBudget;
 
     public RequestPayment(BookingStore bookings, SagaStore sagas, OutboxWriter outbox,
-            PlatformTransactionManager transactions, Clock clock, SagaRunner runner,
+            PlatformTransactionManager transactions, SagaRunner runner,
             @Value("${booking.saga.inline-budget:3s}") Duration inlineBudget) {
         this.bookings = bookings;
         this.sagas = sagas;
         this.outbox = outbox;
         this.tx = new TransactionTemplate(transactions);
-        this.clock = clock;
         this.runner = runner;
         this.inlineBudget = inlineBudget;
     }
@@ -86,12 +84,14 @@ public class RequestPayment {
         if (!code.isMove()) {
             throw new ApiException(409, "BOOKING_NOT_PAYABLE");
         }
-        if (b.payBy() == null || !clock.instant().isBefore(b.payBy())) {
+        // the database clock, which the sweeps compare these times with
+        Instant now = bookings.dbNow();
+        if (b.payBy() == null || !now.isBefore(b.payBy())) {
             throw new ApiException(409, "PAY_BY_EXPIRED");
         }
         Map<String, Object> columns = new HashMap<>();
         columns.put("card_token", cardToken);
-        columns.put("payment_requested_at", clock.instant());
+        columns.put("payment_requested_at", now);
         if (!bookings.move(b, Trigger.PAY, code, columns)) {
             throw new IllegalStateException("B5 lost under the row lock");
         }

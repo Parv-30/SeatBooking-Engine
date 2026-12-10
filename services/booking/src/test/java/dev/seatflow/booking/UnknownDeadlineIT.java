@@ -2,12 +2,10 @@ package dev.seatflow.booking;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import dev.seatflow.booking.domain.Sweep;
 import dev.seatflow.booking.testsupport.BookingStack;
 import dev.seatflow.booking.testsupport.CheckoutHarness;
 import dev.seatflow.booking.testsupport.Events;
 import dev.seatflow.booking.testsupport.Sweeps;
-import java.time.Duration;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -23,8 +21,6 @@ class UnknownDeadlineIT {
     @Container
     static final PostgreSQLContainer POSTGRES = BookingStack.postgres();
 
-    /** reservedUntil + 15 min hard cap - 60 s */
-    private static final Duration AFTER = Duration.ofMinutes(14);
     private static CheckoutHarness h;
 
     @BeforeAll
@@ -44,16 +40,19 @@ class UnknownDeadlineIT {
         return id;
     }
 
+    /** reservedUntil + the 15 min hard cap - the 60 s margin. */
     @Test
     void theDeadlineIsFourteenMinutesAfterTheReservation() throws Exception {
         UUID id = unknown("hold-ud-boundary");
 
-        assertThat(Sweeps.selects(h, Sweep.UNKNOWN_DEADLINE, AFTER, id, "reserved_until", "-840 seconds")).isTrue();
-        assertThat(Sweeps.selects(h, Sweep.UNKNOWN_DEADLINE, AFTER, id, "reserved_until", "-839 seconds")).isFalse();
-
-        h.reservedUntilIn(id, "-13 minutes");
-        h.deadlines().tick();
-        assertThat(h.status(id)).isEqualTo("PAYMENT_UNKNOWN");
+        Sweeps.atOneInstant(h, () -> {
+            h.reservedUntilIn(id, "-839.999 seconds");
+            h.deadlines().tick();
+            assertThat(h.status(id)).isEqualTo("PAYMENT_UNKNOWN");
+            h.reservedUntilIn(id, "-840 seconds");
+            h.deadlines().tick();
+            assertThat(h.status(id)).isEqualTo("COMPENSATING");
+        });
     }
 
     @Test

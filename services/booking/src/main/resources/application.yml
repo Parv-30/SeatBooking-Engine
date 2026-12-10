@@ -92,6 +92,7 @@ booking:
     recheck: 10s
   sweep:
     batch: 100
+    budget: 4s            # per sweep and tick; what does not fit stays due, in order
   saga:
     lease: 30s
     inline-budget: 3s  # RFC 0002 6.2: one inline reserve attempt, then the client polls (0 = none)

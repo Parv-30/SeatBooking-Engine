@@ -32,8 +32,8 @@ public class DeadlineSweep {
     private static final Logger LOG = LoggerFactory.getLogger(DeadlineSweep.class);
     /** How long a claim keeps other replicas away from a booking if this one dies while handling it. */
     private static final Duration LEASE = Duration.ofSeconds(30);
-    private static final Duration BUDGET = Duration.ofSeconds(4);
     private static final int ALERT_AFTER_FAILURES = 3;
+    private static final int ALERT_AGAIN_EVERY = 20;
 
     private final SweepStore sweeps;
     private final BookingTransitions transitions;
@@ -41,6 +41,7 @@ public class DeadlineSweep {
     private final SagaAlerts alerts;
     private final MeterRegistry meters;
     private final boolean enabled;
+    private final Duration budget;
     private final int batch;
     private final Duration flagLead;
     private final Duration unknownAfter;
@@ -48,7 +49,8 @@ public class DeadlineSweep {
 
     public DeadlineSweep(SweepStore sweeps, BookingTransitions transitions, PlatformTransactionManager transactions,
             SagaAlerts alerts, MeterRegistry meters, @Value("${booking.saga.sweep.enabled:true}") boolean enabled,
-            @Value("${booking.sweep.batch:100}") int batch, @Value("${booking.flag-lead:45s}") Duration flagLead,
+            @Value("${booking.sweep.batch:100}") int batch, @Value("${booking.sweep.budget:4s}") Duration budget,
+            @Value("${booking.flag-lead:45s}") Duration flagLead,
             @Value("${booking.reserve-hard-cap:15m}") Duration hardCap,
             @Value("${booking.unknown-margin:60s}") Duration unknownMargin,
             @Value("${booking.unpaid-grace:30s}") Duration unpaidGrace) {
@@ -59,6 +61,7 @@ public class DeadlineSweep {
         this.meters = meters;
         this.enabled = enabled;
         this.batch = batch;
+        this.budget = budget;
         this.flagLead = flagLead;
         this.unknownAfter = hardCap.minus(unknownMargin);
         this.unpaidGrace = unpaidGrace;
@@ -80,13 +83,15 @@ public class DeadlineSweep {
 
     private int run(Sweep sweep, Duration age) {
         int handled = 0;
-        long end = System.nanoTime() + BUDGET.toNanos();
+        long end = System.nanoTime() + budget.toNanos();
         try {
             List<SweepStore.Due> due;
             do {
                 due = sweeps.claim(sweep, age, LEASE, batch);
                 for (SweepStore.Due booking : due) {
-                    handled += handle(sweep, booking) ? 1 : 0;
+                    // the log lines, alerts and events of this booking carry its own ids
+                    handled += Correlation.with(booking.correlationId(), booking.traceId(), () -> handle(sweep, booking))
+                            ? 1 : 0;
                 }
             } while (due.size() == batch && System.nanoTime() < end);
         } catch (RuntimeException e) {
@@ -110,7 +115,7 @@ public class DeadlineSweep {
             LOG.atWarn().addKeyValue("bookingId", due.bookingId()).addKeyValue("sweep", sweep.name())
                     .addKeyValue("failures", failures).addKeyValue("exceptionType", e.getClass().getSimpleName())
                     .log("sweep failed for a booking");
-            if (failures >= ALERT_AFTER_FAILURES) {
+            if (failures == ALERT_AFTER_FAILURES || failures % ALERT_AGAIN_EVERY == 0) {
                 alerts.raise("sweep_failing", due.bookingId(), sweep.name());
             }
             sweeps.later(due.bookingId(), sweep, failures,

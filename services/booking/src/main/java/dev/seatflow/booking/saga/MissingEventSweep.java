@@ -46,9 +46,8 @@ public class MissingEventSweep {
 
     private static final Logger LOG = LoggerFactory.getLogger(MissingEventSweep.class);
     private static final Duration LEASE = Duration.ofSeconds(30);
-    /** One Payment call per booking: a slow Payment must not keep this tick running for a whole batch of timeouts. */
-    private static final Duration BUDGET = Duration.ofSeconds(4);
     private static final int ALERT_AFTER_FAILURES = 3;
+    private static final int ALERT_AGAIN_EVERY = 20;
 
     private final SweepStore sweeps;
     private final SagaStore sagas;
@@ -59,6 +58,8 @@ public class MissingEventSweep {
     private final SagaAlerts alerts;
     private final MeterRegistry meters;
     private final boolean enabled;
+    /** One Payment call per booking: a slow Payment must not keep a tick running for a whole batch of timeouts. */
+    private final Duration budget;
     private final int batch;
     private final Duration after;
     private final Duration recheck;
@@ -67,6 +68,7 @@ public class MissingEventSweep {
     public MissingEventSweep(SweepStore sweeps, SagaStore sagas, BookingStore bookings, BookingTransitions transitions,
             PaymentClient payment, PlatformTransactionManager transactions, SagaAlerts alerts, MeterRegistry meters,
             @Value("${booking.saga.sweep.enabled:true}") boolean enabled, @Value("${booking.sweep.batch:100}") int batch,
+            @Value("${booking.sweep.budget:4s}") Duration budget,
             @Value("${booking.missing-event.after:60s}") Duration after,
             @Value("${booking.missing-event.recheck:10s}") Duration recheck,
             @Value("${booking.confirm-redrive-after:10s}") Duration confirmAfter) {
@@ -80,6 +82,7 @@ public class MissingEventSweep {
         this.meters = meters;
         this.enabled = enabled;
         this.batch = batch;
+        this.budget = budget;
         this.after = after;
         this.recheck = recheck;
         this.confirmAfter = confirmAfter;
@@ -101,7 +104,7 @@ public class MissingEventSweep {
         } catch (RuntimeException e) {
             LOG.atWarn().addKeyValue("exceptionType", e.getClass().getSimpleName()).log("confirm sweep failed");
         }
-        long end = System.nanoTime() + BUDGET.toNanos();
+        long end = System.nanoTime() + budget.toNanos();
         try {
             List<SweepStore.Due> due;
             do {
@@ -111,7 +114,8 @@ public class MissingEventSweep {
                         // out of time: hand the claim back, the next tick takes it
                         sweeps.later(booking.bookingId(), Sweep.MISSING_EVENT, booking.failures(), Duration.ZERO);
                     } else {
-                        handled += handle(booking) ? 1 : 0;
+                        handled += Correlation.with(booking.correlationId(), booking.traceId(), () -> handle(booking))
+                                ? 1 : 0;
                     }
                 }
             } while (due.size() == batch && System.nanoTime() < end);
@@ -124,8 +128,7 @@ public class MissingEventSweep {
     private boolean handle(SweepStore.Due due) {
         UUID id = due.bookingId();
         try {
-            Optional<PaymentState> state = Correlation.with(due.correlationId(), due.traceId(),
-                    () -> payment.byBooking(id));
+            Optional<PaymentState> state = payment.byBooking(id);
             state.ifPresent(record -> tx.executeWithoutResult(s -> apply(id, record)));
             // still waiting (no payment yet, or one in flight): ask again, but not on every tick
             sweeps.later(id, Sweep.MISSING_EVENT, 0, recheck);
@@ -135,7 +138,7 @@ public class MissingEventSweep {
             meters.counter("booking_sweep_failures_total", "sweep", Sweep.MISSING_EVENT.name()).increment();
             LOG.atWarn().addKeyValue("bookingId", id).addKeyValue("failures", failures)
                     .addKeyValue("exceptionType", e.getClass().getSimpleName()).log("missing-event check failed");
-            if (failures >= ALERT_AFTER_FAILURES) {
+            if (failures == ALERT_AFTER_FAILURES || failures % ALERT_AGAIN_EVERY == 0) {
                 alerts.raise("sweep_failing", id, Sweep.MISSING_EVENT.name());
             }
             sweeps.later(id, Sweep.MISSING_EVENT, failures,

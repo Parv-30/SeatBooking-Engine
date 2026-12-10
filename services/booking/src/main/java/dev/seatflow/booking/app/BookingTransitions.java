@@ -100,7 +100,7 @@ public class BookingTransitions {
             case STALE -> {
                 if (settlement) {
                     // RFC 5.1: remembered even when nothing moves, so a late PaymentFailed cannot take B21
-                    bookings.markPaymentSettled(b.bookingId(), clock.instant());
+                    bookings.markPaymentSettled(b.bookingId(), bookings.dbNow());
                 }
                 meters.counter("booking_stale_triggers_total", "trigger", trigger.name(), "state", b.status().name())
                         .increment();
@@ -204,7 +204,7 @@ public class BookingTransitions {
     /** B8. */
     private void unknown(Booking b, Trigger trigger, Code code, TriggerData data) {
         Map<String, Object> columns = new HashMap<>();
-        columns.put("seat_flagged_at", clock.instant());
+        columns.put("seat_flagged_at", bookings.dbNow());
         move(b, trigger, code, columns);
         if (b.seatFlaggedAt() == null) {
             event("PaymentUnknown", b, payload(b), data);
@@ -213,7 +213,7 @@ public class BookingTransitions {
 
     /** The FLAG cell: a confirm still pending near the end of the reservation keeps its seats (once). */
     private void flag(Booking b, TriggerData data) {
-        if (bookings.flagSeats(b.bookingId(), clock.instant())) {
+        if (bookings.flagSeats(b.bookingId(), bookings.dbNow())) {
             event("PaymentUnknown", b, payload(b), data);
         }
     }
@@ -256,7 +256,7 @@ public class BookingTransitions {
     private void mismatched(Booking b, Trigger trigger, Code code, TriggerData data) {
         boolean inCheckout = b.status() == BookingStatus.AWAITING_PAYMENT || b.status() == BookingStatus.PAYMENT_UNKNOWN;
         String reason = inCheckout ? "PAYMENT_MISMATCH" : "LATE_SETTLEMENT";
-        Map<String, Object> columns = settlementColumns(data, clock.instant());
+        Map<String, Object> columns = settlementColumns(data, bookings.dbNow());
         columns.put("status_reason", reason);
         move(b, trigger, code, columns);
         if (inCheckout) {
