@@ -169,6 +169,13 @@ public class BookingStore {
                 d.currency(), d.reservedUntil(), d.payBy(), d.refundStatus(), d.refundPaise(), d.feePaise())).toList();
     }
 
+    /** The customer's contact data and the venue's time zone, for the mail only (never logged). */
+    public Optional<Contact> contact(UUID bookingId) {
+        return jdbc.query("SELECT contact_name, contact_email, venue_tz FROM booking WHERE booking_id = ?",
+                (rs, n) -> new Contact(rs.getString("contact_name"), rs.getString("contact_email"),
+                        rs.getString("venue_tz")), bookingId).stream().findFirst();
+    }
+
     /** The booking's seat ids, sorted. */
     public List<String> seatIds(UUID bookingId) {
         return jdbc.queryForList("SELECT seat_id FROM booking_seat WHERE booking_id = ? ORDER BY seat_id",
