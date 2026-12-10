@@ -7,6 +7,7 @@ import org.springframework.core.Ordered;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.core.annotation.Order;
 import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.dao.RecoverableDataAccessException;
 import org.springframework.dao.TransientDataAccessException;
 import org.springframework.http.HttpHeaders;
@@ -58,6 +59,15 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         // The code is a constant; the message is the status text, never exception text.
         String message = status == null ? "request failed" : status.getReasonPhrase();
         return ResponseEntity.status(e.status()).body(new ErrorBody(e.code(), message));
+    }
+
+    /**
+     * A lost optimistic-lock race is a conflict, not a database that is away, although Spring counts it as transient:
+     * it is answered like any unexpected error. A service that means 409 by it says so in its own advice, which wins.
+     */
+    @ExceptionHandler(OptimisticLockingFailureException.class)
+    ResponseEntity<ErrorBody> optimisticLock(OptimisticLockingFailureException e) {
+        return unexpected(e);
     }
 
     /**
