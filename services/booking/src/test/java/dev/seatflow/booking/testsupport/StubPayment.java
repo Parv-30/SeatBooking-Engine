@@ -70,6 +70,12 @@ public final class StubPayment implements AutoCloseable {
         return report;
     }
 
+    /** Payment has no record of this booking at all: by-booking answers 404. */
+    public void forget(UUID bookingId) {
+        reports.remove(bookingId.toString());
+        payments.remove(bookingId.toString());
+    }
+
     private volatile long readDelayMillis;
 
     /** Every by-booking answer takes this long from now on. */

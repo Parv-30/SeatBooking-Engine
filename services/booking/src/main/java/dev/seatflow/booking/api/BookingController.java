@@ -1,6 +1,8 @@
 package dev.seatflow.booking.api;
 
 import dev.seatflow.booking.app.CreateBooking;
+import dev.seatflow.booking.cancel.CancelService;
+import dev.seatflow.booking.cancel.Quote;
 import dev.seatflow.booking.app.RequestPayment;
 import dev.seatflow.booking.store.BookingDetail;
 import dev.seatflow.booking.store.BookingStore;
@@ -47,12 +49,19 @@ public class BookingController {
         }
     }
 
+    /** Untyped on purpose: only a JSON integer is accepted, never a string or a fraction coerced to one. */
+    public record CancelRequest(Object expectedRefundPaise) {
+    }
+
     private final CreateBooking createBooking;
+    private final CancelService cancelService;
     private final RequestPayment requestPayment;
     private final BookingStore bookings;
 
-    public BookingController(CreateBooking createBooking, RequestPayment requestPayment, BookingStore bookings) {
+    public BookingController(CreateBooking createBooking, RequestPayment requestPayment, CancelService cancelService,
+            BookingStore bookings) {
         this.createBooking = createBooking;
+        this.cancelService = cancelService;
         this.requestPayment = requestPayment;
         this.bookings = bookings;
     }
@@ -87,6 +96,25 @@ public class BookingController {
             throw new ApiException(400, "IDEMPOTENCY_KEY_REQUIRED");
         }
         requestPayment.request(jwt.getSubject(), bookingId, key, body.cardToken());
+        return ResponseEntity.status(202).body(get(jwt, bookingId));
+    }
+
+    @GetMapping("/{bookingId}/cancellation-quote")
+    public Quote cancellationQuote(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID bookingId) {
+        return cancelService.quote(jwt.getSubject(), bookingId);
+    }
+
+    @PostMapping("/{bookingId}/cancel")
+    public ResponseEntity<BookingView> cancel(@RequestHeader(value = "Idempotency-Key", required = false) String key,
+            @AuthenticationPrincipal Jwt jwt, @PathVariable UUID bookingId, @RequestBody CancelRequest body) {
+        if (key == null) {
+            throw new ApiException(400, "IDEMPOTENCY_KEY_REQUIRED");
+        }
+        Object expected = body.expectedRefundPaise();
+        if (!(expected instanceof Integer || expected instanceof Long) || ((Number) expected).longValue() < 0) {
+            throw new ApiException(400, "INVALID_REQUEST");
+        }
+        cancelService.cancel(jwt.getSubject(), bookingId, key, ((Number) expected).longValue());
         return ResponseEntity.status(202).body(get(jwt, bookingId));
     }
 

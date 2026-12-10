@@ -118,7 +118,7 @@ public class BookingStore {
 
     /**
      * The keys of the {@code cancellation} document that the booking view reads for the refund amount and fee. The
-     * cancel decision (Task 36) must write the document with exactly these names, from these constants.
+     * cancel decision writes the document with exactly these names, from these constants.
      */
     public static final String CANCELLATION_REFUND_KEY = "refundPaise";
     public static final String CANCELLATION_FEE_KEY = "feePaise";
@@ -237,6 +237,35 @@ public class BookingStore {
     @Transactional(propagation = Propagation.MANDATORY)
     public Optional<Booking> lock(UUID bookingId) {
         return jdbc.query("SELECT " + COLUMNS + " FROM booking WHERE booking_id = ? FOR UPDATE", ROW, bookingId)
+                .stream().findFirst();
+    }
+
+    /** Reads a booking without locking it (a read-only answer such as the cancellation quote). */
+    public Optional<Booking> find(UUID bookingId) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM booking WHERE booking_id = ?", ROW, bookingId)
+                .stream().findFirst();
+    }
+
+    /** The refund policy as it was when the booking was made; {@code slabsJson} is the full slab array. */
+    public record PolicyTerms(UUID policyId, int version, String slabsJson) {
+    }
+
+    public Optional<PolicyTerms> policyTerms(UUID bookingId) {
+        return jdbc.query("SELECT refund_policy_id, refund_policy_version, refund_policy_snapshot::text AS slabs "
+                + "FROM booking WHERE booking_id = ?", (rs, n) -> new PolicyTerms(
+                        rs.getObject("refund_policy_id", UUID.class), rs.getInt("refund_policy_version"),
+                        rs.getString("slabs")), bookingId).stream().findFirst();
+    }
+
+    /** The cancel decision, if one was recorded. */
+    public Optional<Cancellation> cancellation(UUID bookingId) {
+        return jdbc.query("SELECT cancellation->>'trigger' AS cause, cancellation->>'idempotencyKey' AS request_key, "
+                + "(cancellation->>'slabPercent')::int AS percent, "
+                + "(cancellation->>'" + CANCELLATION_REFUND_KEY + "')::bigint AS refund_paise, "
+                + "(cancellation->>'" + CANCELLATION_FEE_KEY + "')::bigint AS fee_paise, "
+                + "cancellation->>'policyId' AS policy FROM booking WHERE booking_id = ? AND cancellation IS NOT NULL",
+                (rs, n) -> new Cancellation(rs.getString("cause"), rs.getString("request_key"), rs.getInt("percent"),
+                        rs.getLong("refund_paise"), rs.getLong("fee_paise"), rs.getString("policy")), bookingId)
                 .stream().findFirst();
     }
 

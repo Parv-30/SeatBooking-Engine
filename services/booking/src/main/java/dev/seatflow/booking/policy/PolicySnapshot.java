@@ -6,7 +6,7 @@ import java.util.UUID;
 /**
  * The refund policy as Payment published it: a version and the full slab list. A booking stores the whole list, not
  * only the version (CLAUDE.md section 4), so a later policy change never touches a booking already made. Slabs are
- * data: this class checks their shape, it does not interpret them (the refund calculator, Task 36, does).
+ * data: this class checks their shape, it does not interpret them ({@code RefundCalculator} does).
  */
 public record PolicySnapshot(UUID policyId, int version, List<Slab> slabs) {
 

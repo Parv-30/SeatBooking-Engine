@@ -130,6 +130,35 @@ public final class CheckoutHarness implements AutoCloseable {
         return id;
     }
 
+    /** Paid, settled and confirmed by Seat: tickets issued (the real B14). */
+    public UUID confirmed(String holdId, String... seatIds) throws Exception {
+        UUID id = confirming(holdId, seatIds);
+        runner().runNow(id, shortWait());
+        assertThat(status(id)).isEqualTo("CONFIRMED");
+        return id;
+    }
+
+    public dev.seatflow.booking.saga.RefundObligationSweep refunds() {
+        return app.getBean(dev.seatflow.booking.saga.RefundObligationSweep.class);
+    }
+
+    /** POST /v1/bookings/{id}/cancel as {@code user}. */
+    public BookingStack.Reply cancel(String user, UUID id, String key, long expectedRefundPaise) throws Exception {
+        return BookingStack.call(app, "POST", "/v1/bookings/" + id + "/cancel", BookingStack.token(user, "customer"),
+                key, "{\"expectedRefundPaise\":" + expectedRefundPaise + "}");
+    }
+
+    /** GET /v1/bookings/{id}/cancellation-quote as {@code user}. */
+    public BookingStack.Reply quote(String user, UUID id) throws Exception {
+        return BookingStack.call(app, "GET", "/v1/bookings/" + id + "/cancellation-quote",
+                BookingStack.token(user, "customer"), null, null);
+    }
+
+    /** The show starts {@code interval} from now (database clock; negative = it has started). */
+    public void showStartsIn(UUID id, String interval) {
+        jdbc.update("UPDATE booking SET show_starts_at = now() + ?::interval WHERE booking_id = ?", interval, id);
+    }
+
     /** Hands the record to the real consumer of its topic, as the listener container would. */
     public void deliver(org.apache.kafka.clients.consumer.ConsumerRecord<String, byte[]> record) {
         if (record.topic().equals("seat.events")) {
