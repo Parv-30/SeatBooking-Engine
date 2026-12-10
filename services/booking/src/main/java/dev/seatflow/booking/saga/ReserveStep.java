@@ -109,6 +109,8 @@ public class ReserveStep implements SagaStepHandler {
         }
         Booking b = work.booking();
         ReserveResult result;
+        // this service's clock on purpose: it also wrote reserveDeadline, and the margin covers Seat's. The deadline
+        // sweep (database clock) is only the backstop, so a skew moves that backstop by the skew and nothing else.
         if (!clock.instant().isBefore(b.reserveDeadline().minus(DEADLINE_MARGIN))) {
             result = new ReserveResult.Retry("RESERVE_DEADLINE"); // Seat would answer 400; conclude fails the booking
         } else {

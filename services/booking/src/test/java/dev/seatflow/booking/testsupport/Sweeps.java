@@ -1,11 +1,8 @@
 package dev.seatflow.booking.testsupport;
 
-import dev.seatflow.booking.domain.Sweep;
-import dev.seatflow.booking.store.SweepStore;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.Statement;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -26,16 +23,14 @@ public final class Sweeps {
     }
 
     /**
-     * Whether the sweep's query selects the booking when {@code column} is exactly {@code now() + offset}. Update and
-     * query run in one transaction, where {@code now()} is one instant, so a boundary is exact; then all is rolled back.
+     * Runs the test body in one transaction that is rolled back. The sweeps and the transitions join it, so
+     * {@code now()} is one instant for the whole body and a boundary is exact, with the durations the service is
+     * configured with and no dependence on how fast the test runs.
      */
-    public static boolean selects(CheckoutHarness h, Sweep sweep, Duration age, UUID id, String column, String offset) {
-        TransactionTemplate tx = new TransactionTemplate(h.app.getBean(PlatformTransactionManager.class));
-        return tx.execute(s -> {
+    public static void atOneInstant(CheckoutHarness h, Runnable body) {
+        new TransactionTemplate(h.app.getBean(PlatformTransactionManager.class)).executeWithoutResult(s -> {
             s.setRollbackOnly();
-            h.jdbc.update("UPDATE booking SET " + column + " = now() + ?::interval WHERE booking_id = ?", offset, id);
-            return h.app.getBean(SweepStore.class).claim(sweep, age, Duration.ofSeconds(30), 1000).stream()
-                    .anyMatch(due -> due.bookingId().equals(id));
+            body.run();
         });
     }
 

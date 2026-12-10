@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.seatflow.booking.testsupport.BookingStack;
 import dev.seatflow.booking.testsupport.CheckoutHarness;
+import dev.seatflow.booking.testsupport.Sweeps;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -25,7 +26,7 @@ class MissingEventIT {
 
     @BeforeAll
     static void start() throws Exception {
-        h = CheckoutHarness.start(POSTGRES, "--booking.sweep.batch=1",
+        h = CheckoutHarness.start(POSTGRES, "--booking.sweep.batch=1", "--booking.sweep.budget=60s",
                 // the outage test must not leave the breaker open for the others
                 "--resilience4j.circuitbreaker.instances.payment.minimum-number-of-calls=1000");
     }
@@ -99,6 +100,31 @@ class MissingEventIT {
         h.missingEvents().tick();
 
         assertThat(h.payment.reads(id)).isEqualTo(1);
+    }
+
+    /** The 60 s before Payment is asked and the 10 s before a confirm is made due, as configured. */
+    @Test
+    void theAgesAreExact() throws Exception {
+        UUID waiting = h.paying("hold-me-exact", "A1", "A2");
+        h.payment.report(waiting, "INITIATED", h.amount(waiting));
+        UUID confirming = h.confirming("hold-me-exact-confirm", "B1", "B2");
+        h.jdbc.update("UPDATE saga_state SET next_retry_at = now() + interval '1 hour' WHERE booking_id = ?", confirming);
+        String due = "SELECT next_retry_at < now() + interval '1 minute' FROM saga_state WHERE booking_id = ?";
+        String settled = "UPDATE booking SET payment_settled_at = now() - ?::interval WHERE booking_id = ?";
+
+        Sweeps.atOneInstant(h, () -> {
+            h.requestedAgo(waiting, "60 seconds");
+            h.jdbc.update(settled, "10 seconds", confirming);
+            h.missingEvents().tick();
+            assertThat(h.payment.reads(waiting)).isZero();
+            assertThat(h.jdbc.queryForObject(due, Boolean.class, confirming)).isFalse();
+
+            h.requestedAgo(waiting, "60.001 seconds");
+            h.jdbc.update(settled, "10.001 seconds", confirming);
+            h.missingEvents().tick();
+            assertThat(h.payment.reads(waiting)).isEqualTo(1);
+            assertThat(h.jdbc.queryForObject(due, Boolean.class, confirming)).isTrue();
+        });
     }
 
     @Test

@@ -2,12 +2,10 @@ package dev.seatflow.booking;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import dev.seatflow.booking.domain.Sweep;
 import dev.seatflow.booking.testsupport.BookingStack;
 import dev.seatflow.booking.testsupport.CheckoutHarness;
 import dev.seatflow.booking.testsupport.Events;
 import dev.seatflow.booking.testsupport.Sweeps;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -15,6 +13,9 @@ import java.util.concurrent.Callable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -24,18 +25,18 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * or several replicas run it. The real-Seat half of F14 ({@code sweeperDoesNotExpireInFlight}) is an e2e test.
  */
 @Testcontainers
+@ExtendWith(OutputCaptureExtension.class)
 class FlagLeadIT {
 
     @Container
     static final PostgreSQLContainer POSTGRES = BookingStack.postgres();
 
-    private static final Duration LEAD = Duration.ofSeconds(45);
     private static CheckoutHarness h;
 
     @BeforeAll
     static void start() throws Exception {
         // a batch of one, so a booking that keeps failing would be in the way of the next if it were not backed off
-        h = CheckoutHarness.start(POSTGRES, "--booking.sweep.batch=1");
+        h = CheckoutHarness.start(POSTGRES, "--booking.sweep.batch=1", "--booking.sweep.budget=60s");
     }
 
     @AfterAll
@@ -47,14 +48,16 @@ class FlagLeadIT {
     void theFlagIsDueExactlyFortyFiveSecondsBeforeTheReservationEnds() throws Exception {
         UUID id = h.paying("hold-boundary", "A1", "A2");
 
-        assertThat(Sweeps.selects(h, Sweep.FLAG_LEAD, LEAD, id, "reserved_until", "45 seconds")).isTrue();
-        assertThat(Sweeps.selects(h, Sweep.FLAG_LEAD, LEAD, id, "reserved_until", "46 seconds")).isFalse();
+        Sweeps.atOneInstant(h, () -> {
+            h.reservedUntilIn(id, "45.001 seconds");
+            h.deadlines().tick();
+            assertThat(h.status(id)).isEqualTo("AWAITING_PAYMENT");
+            h.reservedUntilIn(id, "45 seconds");
+            h.deadlines().tick();
+            assertThat(h.status(id)).isEqualTo("PAYMENT_UNKNOWN");
+        });
 
-        h.reservedUntilIn(id, "47 seconds");
-        h.deadlines().tick();
-        assertThat(h.status(id)).isEqualTo("AWAITING_PAYMENT");
-
-        h.reservedUntilIn(id, "45 seconds");
+        h.reservedUntilIn(id, "30 seconds");
         h.deadlines().tick();
         h.deadlines().tick();
 
@@ -108,7 +111,7 @@ class FlagLeadIT {
     }
 
     @Test
-    void aBookingThatKeepsFailingIsBackedOffAndTheOthersGoOn() throws Exception {
+    void aBookingThatKeepsFailingIsBackedOffAndTheOthersGoOn(CapturedOutput output) throws Exception {
         UUID poisoned = h.paying("hold-poisoned", "A1", "A2");
         UUID healthy = h.paying("hold-healthy", "B1", "B2");
         h.reservedUntilIn(poisoned, "5 seconds"); // the longer waiting one: claimed first
@@ -123,6 +126,13 @@ class FlagLeadIT {
                 Integer.class, poisoned)).isEqualTo(1);
         assertThat(h.jdbc.queryForObject("SELECT next_at > now() FROM sweep_state WHERE booking_id = ? "
                 + "AND sweep = 'FLAG_LEAD'", Boolean.class, poisoned)).as("not retried at once").isTrue();
+
+        String correlationId = h.jdbc.queryForObject("SELECT correlation_id FROM booking WHERE booking_id = ?",
+                String.class, poisoned);
+        assertThat(output.getAll().lines().filter(line -> line.contains("sweep failed for a booking")
+                && line.contains(poisoned.toString())))
+                .isNotEmpty()
+                .allMatch(line -> line.contains("\"correlationId\":\"" + correlationId + "\""));
 
         double alerts = h.alerts("sweep_failing");
         for (int i = 0; i < 2; i++) {
