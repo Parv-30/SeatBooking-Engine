@@ -14,6 +14,10 @@
   <artifactId>seatflow-notification</artifactId>
   <name>seatflow-notification</name>
 
+  <properties>
+    <zxing.version>3.5.4</zxing.version>
+  </properties>
+
   <dependencies>
     <!-- web, security, outbox, inbox (brings webmvc, jdbc, kafka, actuator) -->
     <dependency>
@@ -37,6 +41,38 @@
       <scope>runtime</scope>
     </dependency>
 
+    <!-- SMTP (MailHog locally) -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-mail</artifactId>
+    </dependency>
+    <!-- the ticket QR image: the JDK has no QR encoder -->
+    <dependency>
+      <groupId>com.google.zxing</groupId>
+      <artifactId>core</artifactId>
+      <version>${zxing.version}</version>
+    </dependency>
+    <!-- MatrixToImageWriter only; its command line parser and TIFF codec are not needed -->
+    <dependency>
+      <groupId>com.google.zxing</groupId>
+      <artifactId>javase</artifactId>
+      <version>${zxing.version}</version>
+      <exclusions>
+        <exclusion>
+          <groupId>com.beust</groupId>
+          <artifactId>jcommander</artifactId>
+        </exclusion>
+        <exclusion>
+          <groupId>org.jcommander</groupId>
+          <artifactId>jcommander</artifactId>
+        </exclusion>
+        <exclusion>
+          <groupId>com.github.jai-imageio</groupId>
+          <artifactId>jai-imageio-core</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
+
     <!-- tests: real Postgres -->
     <dependency>
       <groupId>org.springframework.boot</groupId>
@@ -51,6 +87,12 @@
     <dependency>
       <groupId>org.testcontainers</groupId>
       <artifactId>testcontainers-postgresql</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <!-- consumer tests: a real broker (MailHog runs as a generic container) -->
+    <dependency>
+      <groupId>org.testcontainers</groupId>
+      <artifactId>testcontainers-kafka</artifactId>
       <scope>test</scope>
     </dependency>
   </dependencies>

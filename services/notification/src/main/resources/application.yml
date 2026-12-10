@@ -26,6 +26,19 @@ spring:
     bootstrap-servers: ${KAFKA_BROKERS}
   lifecycle:
     timeout-per-shutdown-phase: 20s
+  mail:
+    host: ${SMTP_HOST:mailhog}
+    port: ${SMTP_PORT:1025}
+    properties:
+      # every socket step is bounded: a dead or silent SMTP server costs a retry, never a stuck worker
+      mail.smtp.connectiontimeout: 3000
+      mail.smtp.timeout: 5000
+      mail.smtp.writetimeout: 5000
+  task:
+    scheduling:
+      shutdown:
+        await-termination: true
+        await-termination-period: 20s
 
 server:
   shutdown: graceful
@@ -37,6 +50,9 @@ seatflow:
     audience: seatflow-api
 
 management:
+  health:
+    mail:
+      enabled: false   # a mail outage only delays mails; it does not make this service unhealthy
   endpoints:
     web:
       exposure:
@@ -59,3 +75,36 @@ logging:
     json:
       add:
         service: notification
+
+booking:
+  # the notification context (contact data and ticket tokens), read with this service's own token
+  base-url: ${BOOKING_BASE_URL:http://booking:8080}
+  connect-timeout: 500ms
+  read-timeout: 3s
+
+notification:
+  mail:
+    from: ${MAIL_FROM:tickets@seatflow.local}
+  send:
+    interval-ms: 5000
+    lease: 60s
+    batch: 100        # rows per tick; what does not fit stays due, in order
+    alert-after: 5    # failed attempts of one mail before it alerts
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      booking:
+        sliding-window-size: 20
+        minimum-number-of-calls: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        record-exceptions:
+          - java.io.IOException
+          - dev.seatflow.notification.BookingUnavailableException
+  bulkhead:
+    instances:
+      booking:
+        max-concurrent-calls: 5
+        max-wait-duration: 0
