@@ -1,7 +1,10 @@
 package dev.seatflow.booking.saga;
 
+import dev.seatflow.booking.app.BookingTransitions;
+import dev.seatflow.booking.app.TriggerData;
 import dev.seatflow.booking.domain.BookingStatus;
 import dev.seatflow.booking.domain.Step;
+import dev.seatflow.booking.domain.Trigger;
 import dev.seatflow.booking.payment.CreateAnswer;
 import dev.seatflow.booking.payment.PaymentClient;
 import dev.seatflow.booking.payment.PaymentCommand;
@@ -22,7 +25,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <ul>
  *   <li>{@code Accepted}: {@code payment_id} stored and the card token nulled; the step is done. The booking stays
  *       where it is: only Payment's events move it. A replay after {@code pay_by} lands here too (F30).</li>
- *   <li>{@code NoPayment}: B7 if the booking is still {@code AWAITING_PAYMENT} or {@code PAYMENT_UNKNOWN}.</li>
+ *   <li>{@code NoPayment}: B7 if the booking is still {@code AWAITING_PAYMENT} or {@code PAYMENT_UNKNOWN}, B21 if it
+ *       is already {@code COMPENSATING}.</li>
  *   <li>{@code Retry}: back-off and an alert, nothing changes. The step never decides by its own clock that no payment
  *       exists; the booking deadlines (B8, B13) bound the retries.</li>
  * </ul>
@@ -41,15 +45,17 @@ public class StartPaymentStep implements SagaStepHandler {
     private final SagaStore sagas;
     private final PaymentClient payment;
     private final FailPayment failPayment;
+    private final BookingTransitions transitions;
     private final TransactionTemplate tx;
     private final SagaAlerts alerts;
 
     public StartPaymentStep(BookingStore bookings, SagaStore sagas, PaymentClient payment, FailPayment failPayment,
-            PlatformTransactionManager transactions, SagaAlerts alerts) {
+            BookingTransitions transitions, PlatformTransactionManager transactions, SagaAlerts alerts) {
         this.bookings = bookings;
         this.sagas = sagas;
         this.payment = payment;
         this.failPayment = failPayment;
+        this.transitions = transitions;
         this.tx = new TransactionTemplate(transactions);
         this.alerts = alerts;
     }
@@ -82,7 +88,12 @@ public class StartPaymentStep implements SagaStepHandler {
             });
             case CreateAnswer.NoPayment none -> tx.execute(s -> {
                 Booking locked = bookings.lock(bookingId).orElseThrow();
-                if (!sagas.done(bookingId, Step.START_PAYMENT, owner)) {
+                boolean mine = sagas.done(bookingId, Step.START_PAYMENT, owner);
+                if (locked.status() == BookingStatus.COMPENSATING) {
+                    // B21: a fact about the payment, true even though compensation replaced this step
+                    transitions.apply(bookingId, Trigger.PAYMENT_FAILED, TriggerData.failure(null, none.code()));
+                    bookings.clearCardToken(bookingId);
+                } else if (!mine) {
                     s.setRollbackOnly(); // another worker holds this step
                 } else if (inCheckout(locked.status())) {
                     failPayment.apply(locked, none.code());

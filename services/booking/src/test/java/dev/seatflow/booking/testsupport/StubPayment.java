@@ -52,6 +52,13 @@ public final class StubPayment implements AutoCloseable {
     private HttpServer server;
     private int port;
 
+    private volatile Runnable beforeCreateAnswer;
+
+    /** Runs once, after the next create arrived and before it is answered (what happens while a call is in flight). */
+    public void beforeNextCreateAnswer(Runnable action) {
+        beforeCreateAnswer = action;
+    }
+
     public static StubPayment start() throws IOException {
         StubPayment stub = new StubPayment();
         stub.listen(0);
@@ -115,6 +122,11 @@ public final class StubPayment implements AutoCloseable {
         creates.add(new Create(key, body, authorization, exchange.getRequestHeaders().getFirst("X-Correlation-Id"),
                 exchange.getRequestHeaders().getFirst("traceparent")));
         String bookingId = body.path("bookingId").asText();
+        Runnable meanwhile = beforeCreateAnswer;
+        beforeCreateAnswer = null;
+        if (meanwhile != null) {
+            meanwhile.run();
+        }
         String scripted;
         synchronized (createScript) {
             scripted = createScript.poll();

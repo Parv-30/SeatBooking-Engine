@@ -78,11 +78,12 @@ class BookingApplicationIT {
     void migrationsApplyAsOwnerAndASecondStartChangesNothing() throws SQLException {
         start().close();
         List<String> history = history();
-        assertThat(history).hasSize(4);
+        assertThat(history).hasSize(5);
         assertThat(history.get(0)).startsWith("1|messaging|true|");
         assertThat(history.get(1)).startsWith("2|protect schema history|true|");
         assertThat(history.get(2)).startsWith("3|booking|true|");
         assertThat(history.get(3)).startsWith("4|booking policy ref|true|");
+        assertThat(history.get(4)).startsWith("5|one live ticket per seat|true|");
         assertThat(asAdmin("SELECT tablename || ':' || tableowner FROM pg_tables WHERE schemaname = '"
                 + SERVICE + "' ORDER BY tablename"))
                 .containsExactly(

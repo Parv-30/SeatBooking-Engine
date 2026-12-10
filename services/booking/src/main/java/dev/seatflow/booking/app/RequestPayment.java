@@ -35,10 +35,11 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class RequestPayment {
 
     /**
-     * The gateway simulator's opaque token. The prefix keeps a card number from ever being stored, should a client
+     * The gateway simulator's opaque token, in exactly the format the Ledger accepts: a token it would refuse must
+     * not use up the booking's one payment. The prefix keeps a card number from ever being stored, should a client
      * send one by mistake (invariant 11).
      */
-    private static final Pattern CARD_TOKEN = Pattern.compile("tok_[A-Za-z0-9_-]{1,124}");
+    private static final Pattern CARD_TOKEN = Pattern.compile("tok_[A-Za-z0-9]{8,64}");
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final BookingStore bookings;

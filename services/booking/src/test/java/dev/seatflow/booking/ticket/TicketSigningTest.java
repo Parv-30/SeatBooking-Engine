@@ -27,6 +27,24 @@ class TicketSigningTest {
     }
 
     @Test
+    void aKeyRingThatNamesAKeyIdTwiceIsRefused() {
+        String entry = TicketKeys.entry(k1, true).toString();
+        String other = TicketKeys.entry(k2, true).toString();
+        String json = "{\"active\":\"k1\",\"keys\":{\"k1\":" + entry + ",\"k1\":" + other + "}}";
+        assertThatThrownBy(() -> TicketKeyRing.parse(Base64.getEncoder().encodeToString(json.getBytes())))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("appears twice")
+                .hasNoCause();
+    }
+
+    @Test
+    void aTicketViewNeverPrintsItsToken() {
+        String token = signer("k1", true, false).sign(UUID.randomUUID());
+        var view = new TicketController.TicketView(UUID.randomUUID(), "A1", token);
+        assertThat(view.toString()).contains("A1").doesNotContain(token).doesNotContain(token.split("\\.")[3]);
+        assertThat(java.util.List.of(view).toString()).doesNotContain(token);
+    }
+
+    @Test
     void roundTripAndFormat() {
         TicketSigner signer = signer("k1", true, false);
         UUID id = UUID.randomUUID();

@@ -1,9 +1,8 @@
 package dev.seatflow.booking.saga;
 
-import dev.seatflow.booking.app.CreateBooking;
-import dev.seatflow.booking.domain.BookingMachine;
+import dev.seatflow.booking.app.BookingTransitions;
+import dev.seatflow.booking.app.TriggerData;
 import dev.seatflow.booking.domain.BookingStatus;
-import dev.seatflow.booking.domain.Code;
 import dev.seatflow.booking.domain.Step;
 import dev.seatflow.booking.domain.Trigger;
 import dev.seatflow.booking.seat.ReleaseResult;
@@ -12,13 +11,9 @@ import dev.seatflow.booking.store.Booking;
 import dev.seatflow.booking.store.BookingDetail;
 import dev.seatflow.booking.store.BookingStore;
 import dev.seatflow.booking.store.SagaStore;
-import dev.seatflow.events.Actor;
-import dev.seatflow.platform.outbox.EventDraft;
-import dev.seatflow.platform.outbox.OutboxWriter;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.stereotype.Component;
@@ -41,22 +36,21 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class ReleaseStep implements SagaStepHandler {
 
     static final Duration PENDING_ALERT_AFTER = Duration.ofSeconds(60);
-    private static final Actor SYSTEM = new Actor("booking", "system");
 
     private final BookingStore bookings;
     private final SagaStore sagas;
     private final SeatClient seat;
-    private final OutboxWriter outbox;
+    private final BookingTransitions transitions;
     private final TransactionTemplate tx;
     private final Clock clock;
     private final SagaAlerts alerts;
 
-    public ReleaseStep(BookingStore bookings, SagaStore sagas, SeatClient seat, OutboxWriter outbox,
+    public ReleaseStep(BookingStore bookings, SagaStore sagas, SeatClient seat, BookingTransitions transitions,
             PlatformTransactionManager transactions, Clock clock, SagaAlerts alerts) {
         this.bookings = bookings;
         this.sagas = sagas;
         this.seat = seat;
-        this.outbox = outbox;
+        this.transitions = transitions;
         this.tx = new TransactionTemplate(transactions);
         this.clock = clock;
         this.alerts = alerts;
@@ -109,15 +103,7 @@ public class ReleaseStep implements SagaStepHandler {
             return new StepOutcome.Done();
         }
         if (b.status() == BookingStatus.CANCELLATION_PENDING) {
-            Code code = BookingMachine.decide(b.status(), Trigger.RELEASED, b.facts());
-            Map<String, Object> columns = new HashMap<>();
-            columns.put("card_token", null);
-            if (!bookings.move(b, Trigger.RELEASED, code, columns)) {
-                throw new IllegalStateException("B19 lost under the row lock");
-            }
-            outbox.add(new EventDraft("BookingCancelled", bookingId.toString(), SYSTEM, null,
-                    ReserveStep.JsonPayload.of("bookingId", bookingId.toString(), "showId", b.showId())),
-                    CreateBooking.TOPIC, bookingId.toString());
+            transitions.apply(bookingId, Trigger.RELEASED, TriggerData.NONE); // B19, in this transaction
         }
         return new StepOutcome.Done();
     }

@@ -272,9 +272,23 @@ class BookingStoreIT {
         Booking b = lockAndRead(id);
         assertThat(b.paymentSettledAt()).isEqualTo(at);
         assertThat(b.status()).as("not a status move").isEqualTo(BookingStatus.COMPENSATING);
-        assertThat(b.version()).isZero();
+        assertThat(b.version()).as("a booking read before the mark loses its move").isEqualTo(1);
         assertThat(BookingMachine.decide(b.status(), Trigger.PAYMENT_FAILED, b.facts()).kind()).isEqualTo(Kind.STALE);
         assertThat(fire(id, Trigger.PAYMENT_FAILED, Map.of())).isFalse();
+    }
+
+    /** R-1: a booking read before a concurrent settlement mark can never take B21 over a settled payment. */
+    @Test
+    void aBookingReadBeforeTheSettlementMarkCannotTakeB21() {
+        UUID id = insert("COMPENSATING");
+        Booking before = lockAndRead(id);
+        Code b21 = BookingMachine.decide(before.status(), Trigger.PAYMENT_FAILED, before.facts());
+        assertThat(b21.transition()).isEqualTo(21);
+
+        assertThat(inTx(() -> bookings.markPaymentSettled(id, Instant.now()))).isTrue();
+
+        assertThat(inTx(() -> bookings.move(before, Trigger.PAYMENT_FAILED, b21, Map.of()))).isFalse();
+        assertThat(lockAndRead(id).status()).isEqualTo(BookingStatus.COMPENSATING);
     }
 
     @Test

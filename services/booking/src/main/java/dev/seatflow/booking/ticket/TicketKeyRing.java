@@ -1,5 +1,8 @@
 package dev.seatflow.booking.ticket;
 
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.JsonParseException;
+import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
@@ -29,7 +32,9 @@ public final class TicketKeyRing {
     static final Pattern KID = Pattern.compile("[A-Za-z0-9_-]{1,32}");
     private static final int MAX_KEYS = 32;
     private static final int MAX_INPUT = 64 * 1024;
-    private static final ObjectMapper JSON = new ObjectMapper();
+    /** Strict: a repeated field would silently replace a key (the last one wins), so it is refused. */
+    private static final ObjectMapper JSON = new ObjectMapper(
+            JsonFactory.builder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build());
 
     private final String activeKid;
     private final PrivateKey activeKey;
@@ -87,6 +92,9 @@ public final class TicketKeyRing {
             return new TicketKeyRing(active, activeKey, publics);
         } catch (IllegalStateException e) {
             throw e;
+        } catch (JsonParseException e) {
+            // not chained and not quoted: the parser's message can quote input
+            throw invalid("not JSON, or a key id or field appears twice");
         } catch (Exception e) {
             // the cause is deliberately not chained: its message can quote input
             throw invalid("cannot be read (" + e.getClass().getSimpleName() + ")");

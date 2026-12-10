@@ -261,13 +261,45 @@ public class BookingStore {
 
     /**
      * RFC 5.1: a settlement or mismatch that is stale in CM, RP or RD still records {@code payment_settled_at} once, so
-     * a late PaymentFailed cannot take B21. No status or version change, so it cannot lose a race with a move.
+     * a late PaymentFailed cannot take B21. No status change, but the version moves: a booking read before this mark
+     * then loses its {@link #move}, so a decision taken on "not settled" can never be applied over a settlement.
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean markPaymentSettled(UUID bookingId, Instant at) {
-        return jdbc.update("UPDATE booking SET payment_settled_at = ?, updated_at = now() "
+        return jdbc.update("UPDATE booking SET payment_settled_at = ?, version = version + 1, updated_at = now() "
                 + "WHERE booking_id = ? AND payment_settled_at IS NULL",
                 OffsetDateTime.ofInstant(at, ZoneOffset.UTC), bookingId) == 1;
+    }
+
+    /** Remembers that Seat was told to keep the seats; true only the first time. No status change. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean flagSeats(UUID bookingId, Instant at) {
+        return jdbc.update("UPDATE booking SET seat_flagged_at = ?, version = version + 1, updated_at = now() "
+                + "WHERE booking_id = ? AND seat_flagged_at IS NULL",
+                OffsetDateTime.ofInstant(at, ZoneOffset.UTC), bookingId) == 1;
+    }
+
+    /**
+     * The refund display mirror alone (a MIRROR cell), which never moves backwards from SETTLED. No status change, and
+     * {@code updated_at} stays: it times how long a booking has waited in its state.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void mirrorRefund(UUID bookingId, String refund) {
+        if (refund == null || !REFUND_MIRROR.contains(refund)) {
+            throw new IllegalArgumentException("refund mirror must be one of " + REFUND_MIRROR + ", not " + refund);
+        }
+        jdbc.update("UPDATE booking SET refund_status = ? WHERE booking_id = ? "
+                + "AND refund_status IS DISTINCT FROM 'SETTLED'", refund, bookingId);
+    }
+
+    /** The ids the booking was created with, for work that has no request of its own. */
+    public record Origin(String correlationId, String traceId) {
+    }
+
+    public Optional<Origin> origin(UUID bookingId) {
+        return jdbc.query("SELECT correlation_id, trace_id FROM booking WHERE booking_id = ?",
+                (rs, n) -> new Origin(rs.getString("correlation_id"), rs.getString("trace_id")), bookingId)
+                .stream().findFirst();
     }
 
     /** The target of {@code code}: a MOVE that is exactly what the machine decides for this booking and trigger. */

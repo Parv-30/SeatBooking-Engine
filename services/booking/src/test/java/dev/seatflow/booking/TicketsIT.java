@@ -68,11 +68,11 @@ class TicketsIT {
         jdbc.update("INSERT INTO booking (booking_id, user_id, show_id, show_version, show_starts_at, venue_tz, "
                 + "amount_paise, currency, hold_id, fencing_generation, fencing_counter, status, reserve_deadline, "
                 + "refund_policy_snapshot, idempotency_key, request_hash, correlation_id, trace_id, payment_settled_at, cancellation) "
-                + "VALUES (?, ?, 'show-1', 1, now() + interval '3 days', 'Asia/Kolkata', 50000, 'INR', 'hold-1', 1, 7, "
+                + "VALUES (?, ?, ?, 1, now() + interval '3 days', 'Asia/Kolkata', 50000, 'INR', 'hold-1', 1, 7, "
                 + "?, now() + interval '10 minutes', ?::jsonb, ?, repeat('a', 64), 'corr', 'trace', "
                 + "CASE WHEN ? IN ('CONFIRMED', 'CONFIRMING_SEATS') THEN now() END, "
                 + "CASE WHEN ? IN ('CANCELLATION_PENDING', 'CANCELLED') THEN '{\"slab\":90}'::jsonb END)",
-                id, user, status, SNAPSHOT, UUID.randomUUID().toString(), status, status);
+                id, user, "show-" + id, status, SNAPSHOT, UUID.randomUUID().toString(), status, status);
         for (String seat : seats) {
             jdbc.update("INSERT INTO booking_seat (booking_id, seat_id, price_paise, tier) VALUES (?, ?, 1000, 'GOLD')",
                     id, seat);

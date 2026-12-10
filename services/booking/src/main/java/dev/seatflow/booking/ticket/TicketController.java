@@ -23,6 +23,11 @@ import org.springframework.web.bind.annotation.RestController;
 public class TicketController {
 
     public record TicketView(UUID ticketId, String seatId, String token) {
+        /** The token is a credential: it is never part of a log line or an error message. */
+        @Override
+        public String toString() {
+            return "TicketView[ticketId=" + ticketId + ", seatId=" + seatId + "]";
+        }
     }
 
     private final BookingStore bookings;

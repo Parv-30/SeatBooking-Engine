@@ -34,6 +34,8 @@ import java.util.concurrent.atomic.AtomicLong;
  *   <li>it keeps what it reserved, so a release with the right versions frees, an unknown booking is
  *       "already released", and other versions are {@code STALE_OWNERSHIP}.</li>
  * </ul>
+ * A confirm of rows it already confirmed answers {@code confirm-already}, and one of rows it {@link #expire}d
+ * answers {@code confirm-lost}.
  * A scripted name {@code status:503} answers that bare status (for what no fixture covers).
  * A test scripts failures with {@link #queueReserve}, {@link #queueRelease}, {@link #queueConfirm},
  * {@link #commitButDropNextReserveReply}, {@link #delayNextReserve} and {@link #unauthorizedNext}. Every call is
@@ -54,6 +56,9 @@ public final class StubSeat implements AutoCloseable {
     private final Deque<String> releaseScript = new ArrayDeque<>();
     private final Deque<String> confirmScript = new ArrayDeque<>();
     private final AtomicLong versions = new AtomicLong(100);
+    private final java.util.Set<UUID> confirmed = ConcurrentHashMap.newKeySet();
+    private final java.util.Set<UUID> expired = ConcurrentHashMap.newKeySet();
+    private volatile int dropConfirmReplies;
     private final String expectedToken;
     private volatile Duration reservedUntilIn = Duration.ofMinutes(10);
     private volatile int unauthorized;
@@ -105,6 +110,25 @@ public final class StubSeat implements AutoCloseable {
     /** The next reserve is committed in Seat (rows exist) but the reply is lost: the connection just closes. */
     public void commitButDropNextReserveReply() {
         dropReplies++;
+    }
+
+    /** The next confirm is committed in Seat but the reply is lost: the connection just closes. */
+    public void commitButDropNextConfirmReply() {
+        dropConfirmReplies++;
+    }
+
+    /** Seat's sweeper deleted the booking's rows. */
+    public void expire(UUID bookingId) {
+        reserved.remove(bookingId);
+        expired.add(bookingId);
+    }
+
+    public boolean isConfirmed(UUID bookingId) {
+        return confirmed.contains(bookingId);
+    }
+
+    public List<Call> confirmCalls(UUID bookingId) {
+        return calls("POST", "/internal/v1/reservations/" + bookingId + "/confirm");
     }
 
     /** The next reserve answers after this long (a timeout when longer than the client's read timeout). */
@@ -271,7 +295,21 @@ public final class StubSeat implements AutoCloseable {
         Map<String, Long> rows = new TreeMap<>();
         body.path("ownershipVersions").fields().forEachRemaining(e -> rows.put(e.getKey(), e.getValue().asLong()));
         echo.set("seats", seatList(rows));
-        serveWithEcho(exchange, scripted != null ? scripted : "confirm-ok", bookingId, echo);
+        if (scripted != null) {
+            serveWithEcho(exchange, scripted, bookingId, echo);
+            return;
+        }
+        if (expired.contains(bookingId)) {
+            serveWithEcho(exchange, "confirm-lost", bookingId, echo);
+            return;
+        }
+        boolean again = !confirmed.add(bookingId);
+        if (dropConfirmReplies > 0) {
+            dropConfirmReplies--;
+            exchange.close(); // committed, no reply
+            return;
+        }
+        serveWithEcho(exchange, again ? "confirm-already" : "confirm-ok", bookingId, echo);
     }
 
     private void release(HttpExchange exchange, UUID bookingId, JsonNode body) throws IOException {

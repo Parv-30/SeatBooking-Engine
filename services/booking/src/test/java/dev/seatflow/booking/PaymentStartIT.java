@@ -373,7 +373,9 @@ class PaymentStartIT {
                 .contains("INVALID_IDEMPOTENCY_KEY");
         // a card number is not a token, and must never be stored
         for (String token : List.of("4111111111111111", "tok_", "tok_has space", "tok_<script>",
-                "tok_" + "a".repeat(200), "")) {
+                "tok_" + "a".repeat(200), "",
+                // the Ledger accepts tok_[A-Za-z0-9]{8,64} only: anything else must not use up the one payment
+                "tok_abc", "tok_abc-defgh", "tok_abc_defgh", "tok_" + "a".repeat(65))) {
             BookingStack.Reply reply = h.pay(CheckoutHarness.USER, id, token);
             assertThat(reply.status()).as(token).isEqualTo(400);
             assertThat(reply.body()).as(token).contains("INVALID_CARD_TOKEN").doesNotContain("4111111111111111");
