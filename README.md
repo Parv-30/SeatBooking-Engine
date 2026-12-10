@@ -75,7 +75,7 @@ make reset         # stop and delete all data
 Local endpoints: Postgres `localhost:5432` (db `seatflow`), Redis `localhost:6379`, Kafka `localhost:9092`,
 Keycloak `http://localhost:8080` (realm `seatflow`), Seat Service `http://127.0.0.1:8090`, Waiting Room
 `http://127.0.0.1:8091`, Booking `http://127.0.0.1:8092`, Payment `http://127.0.0.1:8093`, Notification
-`http://127.0.0.1:8094` (Payment serves `/internal/v1/payments`, `/internal/v1/refund-policies/active`, the signed `/v1/provider/webhooks` and `/admin/**`; Booking serves `POST|GET /v1/bookings` for create and reads, with no payment or cancel step yet; Notification is still a skeleton with only `/actuator/health`). Dev users `customer1`, `customer2`, `admin1`, `support1`; passwords come from
+`http://127.0.0.1:8094` (Payment serves `/internal/v1/payments`, `/internal/v1/refund-policies/active`, the signed `/v1/provider/webhooks` and `/admin/**`; Booking serves `POST|GET /v1/bookings` and `POST /v1/bookings/{id}/pay`, with no confirm or cancel step yet; Notification is still a skeleton with only `/actuator/health`). Dev users `customer1`, `customer2`, `admin1`, `support1`; passwords come from
 `deploy/compose/.env` (copied from `.env.example` by `make env`, which also generates the admission key pair; never commit `.env`).
 Each Java service has its own Keycloak client (`seatflow-booking`, `seatflow-payment`, `seatflow-notification`; role
 `service`, client credentials only) with its secret in `.env` (`make env` adds missing ones); `seatflow-svc` is for smoke
