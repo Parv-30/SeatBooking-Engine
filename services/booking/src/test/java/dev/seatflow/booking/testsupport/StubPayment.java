@@ -70,6 +70,13 @@ public final class StubPayment implements AutoCloseable {
         return report;
     }
 
+    private volatile long readDelayMillis;
+
+    /** Every by-booking answer takes this long from now on. */
+    public void slowReads(long millis) {
+        readDelayMillis = millis;
+    }
+
     /** How often by-booking was asked about this booking. */
     public long reads(UUID bookingId) {
         return reads.stream().filter(bookingId.toString()::equals).count();
@@ -129,6 +136,13 @@ public final class StubPayment implements AutoCloseable {
             String bookingId = path.substring(path.lastIndexOf('/') + 1);
             UUID paymentId = payments.get(bookingId);
             reads.add(bookingId);
+            if (readDelayMillis > 0) {
+                try {
+                    Thread.sleep(readDelayMillis);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
             ObjectNode report = reports.get(bookingId);
             if (report != null) {
                 reply(exchange, 200, report.toString());

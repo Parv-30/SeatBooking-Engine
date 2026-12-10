@@ -3,6 +3,7 @@ package dev.seatflow.booking.store;
 import dev.seatflow.booking.domain.BookingStatus;
 import dev.seatflow.booking.domain.Sweep;
 import java.time.Duration;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -19,8 +20,12 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class SweepStore {
 
-    /** One claimed booking. {@code failures} counts the consecutive failed attempts before this one. */
-    public record Due(UUID bookingId, BookingStatus status, int failures, String correlationId, String traceId) {
+    /**
+     * One claimed booking. {@code failures} counts the consecutive failed attempts before this one; {@code dueAt} is its
+     * place in the order, which {@link #handBack} restores.
+     */
+    public record Due(UUID bookingId, BookingStatus status, int failures, String correlationId, String traceId,
+            OffsetDateTime dueAt) {
     }
 
     /** A sweep's condition and the moment a booking became due, each with the sweep's duration as one parameter. */
@@ -77,11 +82,21 @@ public class SweepStore {
                 + "SELECT booking_id, ?, now() + ? * interval '1 millisecond' FROM due "
                 + "ON CONFLICT (booking_id, sweep) DO UPDATE SET next_at = EXCLUDED.next_at "
                 + "WHERE sweep_state.next_at <= now() RETURNING booking_id, failures) "
-                + "SELECT d.booking_id, d.status, c.failures, d.correlation_id, d.trace_id "
+                + "SELECT d.booking_id, d.status, c.failures, d.correlation_id, d.trace_id, d.due_at "
                 + "FROM due d JOIN claimed c USING (booking_id) ORDER BY d.due_at",
                 (rs, n) -> new Due(rs.getObject("booking_id", UUID.class), BookingStatus.valueOf(rs.getString("status")),
-                        rs.getInt("failures"), rs.getString("correlation_id"), rs.getString("trace_id")),
+                        rs.getInt("failures"), rs.getString("correlation_id"), rs.getString("trace_id"),
+                        rs.getObject("due_at", OffsetDateTime.class)),
                 age.toMillis(), sweep.name(), age.toMillis(), limit, sweep.name(), lease.toMillis());
+    }
+
+    /**
+     * Gives up a claim without having looked at the booking: it is due since the same moment as before, so what became
+     * due after it (also what was looked at meanwhile) does not go first. The failure count is untouched.
+     */
+    public void handBack(Due due, Sweep sweep) {
+        jdbc.update("UPDATE sweep_state SET next_at = ? WHERE booking_id = ? AND sweep = ?", due.dueAt(),
+                due.bookingId(), sweep.name());
     }
 
     /** The sweep did what it had to: forget the claim. */

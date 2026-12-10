@@ -111,8 +111,8 @@ public class MissingEventSweep {
                 due = sweeps.claim(Sweep.MISSING_EVENT, after, LEASE, batch);
                 for (SweepStore.Due booking : due) {
                     if (System.nanoTime() >= end) {
-                        // out of time: hand the claim back, the next tick takes it
-                        sweeps.later(booking.bookingId(), Sweep.MISSING_EVENT, booking.failures(), Duration.ZERO);
+                        // out of time: hand the claim back with its place in the order, the next tick takes it
+                        sweeps.handBack(booking, Sweep.MISSING_EVENT);
                     } else {
                         handled += Correlation.with(booking.correlationId(), booking.traceId(), () -> handle(booking))
                                 ? 1 : 0;
