@@ -83,6 +83,20 @@ public final class CheckoutHarness implements AutoCloseable {
         return UUID.fromString(view.path("bookingId").asText());
     }
 
+    /** A booking whose seats are reserved and which waits for payment (the real create and reserve step). */
+    public UUID awaitingPayment(String holdId, String... seatIds) throws Exception {
+        UUID id = create(holdId, seatIds);
+        runner().runNow(id, shortWait());
+        assertThat(status(id)).isEqualTo("AWAITING_PAYMENT");
+        return id;
+    }
+
+    /** POST /v1/bookings/{id}/pay as {@code user} with a fresh idempotency key. */
+    public BookingStack.Reply pay(String user, UUID id, String cardToken) throws Exception {
+        return BookingStack.call(app, "POST", "/v1/bookings/" + id + "/pay", BookingStack.token(user, "customer"),
+                UUID.randomUUID().toString(), "{\"cardToken\":\"" + cardToken + "\"}");
+    }
+
     public Map<String, Object> booking(UUID id) {
         return jdbc.queryForMap("SELECT * FROM booking WHERE booking_id = ?", id);
     }

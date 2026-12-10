@@ -202,6 +202,32 @@ public class BookingStore {
                 bookingId).stream().findFirst().orElse(null);
     }
 
+    /**
+     * The opaque card token still waiting for Payment, if any. Not part of {@link Booking} on purpose: only the step
+     * that hands it to Payment reads it.
+     */
+    public Optional<String> cardToken(UUID bookingId) {
+        return jdbc.queryForList("SELECT card_token FROM booking WHERE booking_id = ? AND card_token IS NOT NULL",
+                String.class, bookingId).stream().findFirst();
+    }
+
+    /**
+     * Payment accepted the create: remember its id (the first one ever written stays) and forget the card token. No
+     * status change.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void recordPaymentAccepted(UUID bookingId, UUID paymentId) {
+        jdbc.update("UPDATE booking SET payment_id = coalesce(payment_id, ?), card_token = NULL, "
+                + "version = version + 1, updated_at = now() WHERE booking_id = ?", paymentId, bookingId);
+    }
+
+    /** Forgets the card token of a booking that will not be charged with it any more. No status change. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void clearCardToken(UUID bookingId) {
+        jdbc.update("UPDATE booking SET card_token = NULL, version = version + 1, updated_at = now() "
+                + "WHERE booking_id = ? AND card_token IS NOT NULL", bookingId);
+    }
+
     /** Reads and row-locks a booking for the rest of the transaction. */
     @Transactional(propagation = Propagation.MANDATORY)
     public Optional<Booking> lock(UUID bookingId) {

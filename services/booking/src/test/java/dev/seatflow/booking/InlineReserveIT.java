@@ -52,4 +52,15 @@ class InlineReserveIT {
         h.sweepUntilQuiet(3);
         assertThat(h.status(id)).isEqualTo("AWAITING_PAYMENT");
     }
+
+    @Test
+    void thePayAnswerFindsThePaymentAlreadyAccepted() throws Exception {
+        UUID id = h.create("hold-inline-3", "B1");
+
+        assertThat(h.pay(CheckoutHarness.USER, id, "tok_inline0001").status()).isEqualTo(202);
+
+        assertThat(h.payment.creates(id)).hasSize(1);
+        assertThat(h.booking(id)).containsEntry("payment_id", h.payment.paymentOf(id)).containsEntry("card_token", null);
+        assertThat(h.saga(id)).containsEntry("step", "START_PAYMENT").containsEntry("status", "DONE");
+    }
 }

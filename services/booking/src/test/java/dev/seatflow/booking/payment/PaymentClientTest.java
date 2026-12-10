@@ -3,9 +3,12 @@ package dev.seatflow.booking.payment;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.seatflow.platform.inbox.EventReader;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.Set;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -36,6 +39,40 @@ class PaymentClientTest {
             assertThatThrownBy(() -> PaymentClient.parsePolicy(bad)).as(bad)
                     .isInstanceOf(PaymentUnavailableException.class);
         }
+    }
+
+    @Test
+    void theByBookingAnswerIsReadLenientlyButNeverGuessed() throws Exception {
+        UUID booking = UUID.randomUUID();
+        UUID payment = UUID.randomUUID();
+        String body = "{\"paymentId\":\"" + payment + "\",\"bookingId\":\"" + booking + "\",\"status\":\"CAPTURED\","
+                + "\"amountPaise\":50000,\"currency\":\"INR\",\"ledgerTransactionId\":null,\"failureCode\":null,"
+                + "\"escalationReason\":\"MISMATCH\",\"postedPaise\":40000,\"postedCurrency\":\"INR\",\"refundForced\":true,"
+                + "\"refund\":{\"refundId\":\"" + payment + "\",\"status\":\"PENDING\",\"amountPaise\":40000},"
+                + "\"newer\":1}";
+        var json = new ObjectMapper();
+        PaymentState state = PaymentClient.parseState(booking, json.readTree(body));
+        assertThat(state.paymentId()).isEqualTo(payment);
+        assertThat(state.escalationReason()).isEqualTo("MISMATCH");
+        assertThat(state.postedPaise()).isEqualTo(40000L);
+        assertThat(state.ledgerTransactionId()).isNull();
+        assertThat(state.refundForced()).isTrue();
+        assertThat(state.refund().amountPaise()).isEqualTo(40000L);
+
+        for (String bad : new String[] {"{}", "[]", body.replace(booking.toString(), UUID.randomUUID().toString()),
+                body.replace("\"amountPaise\":50000", "\"amountPaise\":\"50000\""),
+                body.replace("\"refundForced\":true,", ""), body.replace("\"status\":\"PENDING\",", "")}) {
+            assertThatThrownBy(() -> PaymentClient.parseState(booking, json.readTree(bad))).as(bad)
+                    .isInstanceOf(PaymentUnavailableException.class);
+        }
+    }
+
+    @Test
+    void theCardTokenIsNotInTheCommandsText() {
+        var command = new PaymentCommand(UUID.randomUUID(), "user", 1, "INR", "tok_secret_value", Instant.now());
+        assertThat(command.toString()).doesNotContain("tok_secret_value");
+        assertThat(new dev.seatflow.booking.api.BookingController.PayRequest("tok_secret_value").toString())
+                .doesNotContain("tok_secret_value");
     }
 
     @Test

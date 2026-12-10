@@ -1,6 +1,7 @@
 package dev.seatflow.booking.api;
 
 import dev.seatflow.booking.app.CreateBooking;
+import dev.seatflow.booking.app.RequestPayment;
 import dev.seatflow.booking.store.BookingDetail;
 import dev.seatflow.booking.store.BookingStore;
 import dev.seatflow.platform.admin.ApiException;
@@ -38,11 +39,21 @@ public class BookingController {
     public record Fencing(Long generation, Long counter) {
     }
 
+    /** The token is opaque and never part of {@code toString}. */
+    public record PayRequest(String cardToken) {
+        @Override
+        public String toString() {
+            return "PayRequest[]";
+        }
+    }
+
     private final CreateBooking createBooking;
+    private final RequestPayment requestPayment;
     private final BookingStore bookings;
 
-    public BookingController(CreateBooking createBooking, BookingStore bookings) {
+    public BookingController(CreateBooking createBooking, RequestPayment requestPayment, BookingStore bookings) {
         this.createBooking = createBooking;
+        this.requestPayment = requestPayment;
         this.bookings = bookings;
     }
 
@@ -67,6 +78,16 @@ public class BookingController {
                 .orElseThrow(() -> new IllegalStateException("booking vanished after create"));
         BookingView view = BookingView.of(detail);
         return result.created() ? ResponseEntity.status(201).body(view) : ResponseEntity.ok(view);
+    }
+
+    @PostMapping("/{bookingId}/pay")
+    public ResponseEntity<BookingView> pay(@RequestHeader(value = "Idempotency-Key", required = false) String key,
+            @AuthenticationPrincipal Jwt jwt, @PathVariable UUID bookingId, @RequestBody PayRequest body) {
+        if (key == null) {
+            throw new ApiException(400, "IDEMPOTENCY_KEY_REQUIRED");
+        }
+        requestPayment.request(jwt.getSubject(), bookingId, key, body.cardToken());
+        return ResponseEntity.status(202).body(get(jwt, bookingId));
     }
 
     @GetMapping
