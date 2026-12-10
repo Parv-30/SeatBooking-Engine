@@ -2,122 +2,297 @@
 
 [![ci](https://github.com/Parv-30/SeatBooking-Engine/actions/workflows/ci.yml/badge.svg)](https://github.com/Parv-30/SeatBooking-Engine/actions/workflows/ci.yml)
 
-A BookMyShow-style movie and event ticket booking backend, built to show production-grade design under extreme
-contention: no seat is ever sold twice, a ticket exists only if the money really moved, and every business action is
-auditable. It runs entirely free and locally (Docker Compose, 16 GB machine).
+A BookMyShow-style ticket booking backend built around one hard moment: thousands of people trying to buy the same few
+hundred seats at once, while payments are slow, services crash and messages arrive twice or not at all.
 
-## What it demonstrates
+Three promises shape every design decision:
 
-- **Correctness under contention.** Redis Lua holds are an optimisation; Postgres (`seat_booking`, primary key
-  `(show_id, seat_id)`) is the final authority. Fencing tokens, a two-stage reserve handoff and conditional release keep
-  the system correct through restarts, Redis loss and retries. Target: zero double-bookings under a 10,000-user k6 spike
-  on one 500-seat show, checked by a reconciliation job.
-- **Money through a real provider boundary.** Payments go to a separate Ledger service (a fork of the author's Ledger
-  Platform, acting as "Razorpay + bank"): API key in, signed webhook out, its own database. A booking is confirmed only
-  after the Ledger's posted transaction matches it. Refunds follow a time-based slab policy and can never exceed the payment.
-- **Event-driven with sagas.** Transactional outbox, idempotent inbox consumers, Kafka, checkout and cancel sagas with
-  recovery sweeps and an explicit `UNKNOWN` (uncertain) state that is never treated as `FAILED`.
-- **Auditability.** Hash-chained, append-only audit trail with signed checkpoints; `traceId` links audit records to logs
-  and traces.
+1. **A seat is never sold twice.**
+2. **A ticket exists only if the money really moved.**
+3. **Money is never taken and then forgotten.** It ends as a ticket or as a refund, or an alert says why not yet.
+
+Go runs the hot path, Java/Spring Boot runs the transactional services, and a separate Ledger service plays the part of
+the payment provider and bank. Everything runs free on one 16 GB machine with Docker Compose.
+
+---
+
+## Contents
+
+- [The problems, and how they are solved](#the-problems-and-how-they-are-solved)
+- [Architecture](#architecture)
+- [How a booking works](#how-a-booking-works)
+- [Booking states](#booking-states)
+- [When things go wrong](#when-things-go-wrong)
+- [Refund policy](#refund-policy)
+- [API](#api)
+- [What is built and what is not](#what-is-built-and-what-is-not)
+- [Testing](#testing)
+- [Running it](#running-it)
+- [Repository layout](#repository-layout)
+
+## The problems, and how they are solved
+
+| Problem | What SeatFlow does |
+|---|---|
+| 10,000 people click the same seat | A single Redis Lua script holds all requested seats or none, and says which ones were taken. Redis only makes this fast. Postgres (`seat_booking`, primary key `(show_id, seat_id)`) has the final word. |
+| Redis restarts or loses data, and old holds look valid | Every hold carries a fencing token `(generation, counter)`. A changed Redis `run_id` bumps the generation in Postgres, which voids all older holds. While Redis is down, holds fail closed. |
+| The hold expires while the customer is paying | Seats are written to Postgres as `PENDING_PAYMENT` **before** any money moves. |
+| A surge flattens the seat service | Hot shows go through a waiting room that admits users at a fixed rate with a signed, short-lived admission token. |
+| A payment call times out | The outcome is `UNKNOWN`, never `FAILED`. The same idempotency key is retried and the provider is asked, so a retry cannot charge twice. |
+| A webhook is forged, duplicated or lost | Webhooks are signed and deduplicated. A lost one is recovered by reading the posted record from the provider. |
+| A service crashes halfway through | Saga steps live in the database with leases and retry times. Another replica picks them up. |
+| An event is published but the database change rolled back, or the reverse | Transactional outbox: the change and the event commit together. Consumers record each `eventId` in the same transaction as their work. |
+| A customer double-clicks "Book" or "Pay" | Every mutating call takes an idempotency key. One booking, one payment. |
 
 ## Architecture
 
+```mermaid
+flowchart LR
+  Browser --> WR["Waiting Room (Go)"]
+  Browser --> Seat["Seat (Go)"]
+  Browser --> Booking["Booking (Java)"]
+  Booking --> Seat
+  Booking --> Payment["Payment (Java)"]
+  Payment -- "API key" --> Ledger["Ledger: payment provider"]
+  Ledger -- "signed webhook" --> Payment
+  Browser -- "card number, tokenized" --> Ledger
+  Seat <--> Kafka[("Kafka")]
+  Booking <--> Kafka
+  Payment <--> Kafka
+  Kafka --> Notification["Notification (Java)"]
+  Notification --> Mail["MailHog"]
 ```
-Browser -> Gateway (Java) -> Catalog (Java) | Waiting Room (Go) | Seat (Go) | Booking (Java) | Payment (Java)
-Kafka <- every service publishes through a transactional outbox -> Audit (Go), Notification (Java)
-Ledger (separate payment provider, own Postgres and network): Payment -> API, Ledger -> signed webhook
+
+| Service | Language | Owns |
+|---|---|---|
+| Waiting Room | Go | the queue for hot shows and the admission tokens |
+| Seat | Go | holds, fencing, seat ownership in Postgres, the live seat feed (WebSocket) |
+| Booking | Java | the booking state machine, checkout and cancel sagas, signed tickets, recovery sweeps |
+| Payment | Java | payments, refunds, the refund policy, the provider client and webhook receiver |
+| Notification | Java | ticket and notice email |
+| Ledger | Java | double-entry money records, card capture, refunds, webhooks |
+
+Each service has its own database schema and database role and never reads another's tables. The Ledger has its own
+Postgres and its own network: SeatFlow reaches it only through its public API, as it would a real provider. No SeatFlow
+service ever sees a card number.
+
+Planned services (Gateway, Catalog, Audit) are in [What is built and what is not](#what-is-built-and-what-is-not).
+
+## How a booking works
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant C as Customer
+  participant S as Seat
+  participant B as Booking
+  participant P as Payment
+  participant L as Ledger
+  participant N as Notification
+
+  C->>S: hold seats
+  S-->>C: holdId and fencing token
+  C->>B: create booking
+  B->>S: reserve seats (durable, before any charge)
+  C->>L: card details
+  L-->>C: card token
+  C->>B: pay with token
+  B->>P: create payment
+  P->>L: charge, idempotent per booking
+  L-->>P: signed webhook, money posted
+  P->>B: PaymentSettled (matched on reference, amount, currency, transaction)
+  B->>S: confirm seats
+  B->>B: CONFIRMED and tickets, in one transaction
+  B->>N: BookingConfirmed
+  N-->>C: email with one QR ticket per seat
 ```
 
-Go for the hot path (Seat, Waiting Room, Audit), Java/Spring Boot for transactional services. Details:
-`docs/superpowers/specs/2026-12-06-booking-engine-design.md` (design), `docs/rfcs/` (seat ownership, booking and payment
-saga, failure and recovery), `CLAUDE.md` (rules and invariants).
+A booking is confirmed only after the Ledger's **posted** transaction matches it. A successful create response, a
+timeout or an unverified notification confirms nothing.
 
-## Status
+Tickets are Ed25519-signed and voided on cancellation. Door scanning is out of scope.
 
-| Area | State |
+## Booking states
+
+```mermaid
+stateDiagram-v2
+  [*] --> PENDING
+  PENDING --> RESERVING_SEATS
+  RESERVING_SEATS --> AWAITING_PAYMENT
+  RESERVING_SEATS --> FAILED_SEATS_UNAVAILABLE
+  AWAITING_PAYMENT --> CONFIRMING_SEATS : money posted
+  AWAITING_PAYMENT --> PAYMENT_UNKNOWN : outcome unclear
+  AWAITING_PAYMENT --> FAILED_PAYMENT : declined
+  AWAITING_PAYMENT --> EXPIRED : never paid
+  PAYMENT_UNKNOWN --> CONFIRMING_SEATS
+  PAYMENT_UNKNOWN --> FAILED_PAYMENT
+  PAYMENT_UNKNOWN --> COMPENSATING
+  CONFIRMING_SEATS --> CONFIRMED
+  CONFIRMING_SEATS --> COMPENSATING : reservation lost
+  CONFIRMED --> CANCELLATION_PENDING : customer cancels
+  CANCELLATION_PENDING --> CANCELLED : seats freed
+  COMPENSATING --> REFUND_PENDING
+  REFUND_PENDING --> REFUNDED
+```
+
+The diagram shows the main paths. The full transition grid, including every late and out-of-order event, is in
+[RFC 0002](docs/rfcs/0002-booking-and-payment-saga.md), and the code is tested against that grid cell by cell. There is
+deliberately no generic `FAILED` state.
+
+## When things go wrong
+
+| Failure | Result |
 |---|---|
-| Foundation (Compose, Kafka, Redis, Postgres, Keycloak, event envelope, CI) | done |
-| Seat Service and Waiting Room (Go) | done; the large k6 load run is still to do |
-| Ledger payment provider (merchant API, webhooks, refunds, failure tests) | done; provider failure suite passes (`docs/ledger/provider-failure-tests.md`) |
-| Payment service (create payment, Ledger client and worker, signed webhooks, matching and settlement, refunds, admin retries) | done and tested against a stub of the Ledger; the first run against the real Ledger in Compose is CI's smoke job |
-| Booking (state machine, checkout and cancel sagas) and Notification (tickets) | in progress: checkout confirms seats and issues tickets, customer cancel refunds by slab, tested against stubs of Seat and Payment; Notification mails tickets (QR) and notices, tested with MailHog against a stub of Booking |
-| Audit, Catalog and TMDB seeding, customer site, admin console, Kubernetes and the final load test | planned |
+| Card declined | seats released, booking `FAILED_PAYMENT` |
+| Payment outcome unknown | reconciled by idempotency key; after a hard cap the seats are released and any money that arrives later is refunded |
+| Money arrives for a dead booking | automatic 100% refund |
+| Seat reservation lost after payment | automatic 100% refund |
+| Payment or seat event lost | a sweep asks the owning service and applies the answer |
+| Refund request or event lost | a sweep finds bookings still owed a refund and sends the request again |
+| Kafka down | events wait in the outbox and are delivered later |
+| Database down | `503`, and consumers keep their place and retry |
+| Mail server down | mail is retried without holding up anything else |
 
-## Tests and CI
+One case still needs a person: if seat confirmation stops permanently after payment, the booking stays in
+`CONFIRMING_SEATS` and raises an alert.
 
-GitHub Actions runs on every push to `main` and on pull requests: Go vet, gofmt, race tests and govulncheck per module;
-Java `mvn -B verify` with Testcontainers; the Ledger's own build and secret check; schema compatibility; Trivy over the
-repository and all seven images; OWASP dependency-check; and a Compose smoke job that starts the stack with the ledger
-profile and runs the infrastructure, service and provider checks plus the integration tests.
+## Refund policy
 
-Locally: `make lint`, `make test`, `make test-int`, `make smoke`, `make smoke-ledger`. The provider failure suite
-(`make -C services/ledger failure-test`, about 16 minutes) kills containers on purpose and uses its own Compose project.
+| Time before the show | Refund |
+|---|---|
+| more than 48 h | 90% |
+| 12 h to 48 h | 75% |
+| 4 h to 12 h | 50% |
+| under 4 h, or started | not cancellable |
 
-## Running locally
+Exactly 48 h or 12 h gives 75%, exactly 4 h gives 50%. Money is whole paise and the refund is rounded down. The full
+policy is copied onto each booking when it is made, so a later policy change never alters what a customer was promised.
+Cancellation saves the decision, frees the seats at once, and runs the refund on its own: a slow refund never keeps a
+seat off sale.
 
-### Prerequisites
+## API
 
-Docker (with Compose v2), Git Bash, GNU Make, Go 1.26+, JDK 21, Maven 3.9+, Node 20+ (used by check scripts).
+Customer endpoints need a Keycloak access token. Mutating calls take an `Idempotency-Key` header.
 
-### Quickstart
+**Seat** (`:8090`)
+
+| Method and path | Purpose |
+|---|---|
+| `POST /v1/shows/{id}/holds` | hold up to 6 seats for 5 minutes |
+| `POST /v1/shows/{id}/holds/renew`, `DELETE .../holds/{holdId}` | renew or release a hold |
+| `GET /v1/shows/{id}/seats` | seat snapshot |
+| `GET /v1/shows/{id}/feed` | live seat changes over WebSocket |
+
+**Waiting Room** (`:8091`)
+
+| Method and path | Purpose |
+|---|---|
+| `POST /v1/shows/{id}/queue` | join the queue |
+| `GET`, `DELETE /v1/shows/{id}/queue/me` | check your place or leave |
+
+**Booking** (`:8092`)
+
+| Method and path | Purpose |
+|---|---|
+| `POST /v1/bookings` | create from a hold; prices are computed by the server |
+| `GET /v1/bookings`, `GET /v1/bookings/{id}` | your bookings (anyone else's is a `404`) |
+| `POST /v1/bookings/{id}/pay` | pay with a card token |
+| `GET /v1/bookings/{id}/tickets` | signed ticket tokens, once confirmed |
+| `GET /v1/bookings/{id}/cancellation-quote` | what a cancellation would refund now |
+| `POST /v1/bookings/{id}/cancel` | cancel at the quoted amount |
+
+Internal endpoints (`/internal/**`) accept only service tokens, and `/admin/**` only the `admin` role. Every service
+validates tokens and ownership itself.
+
+## What is built and what is not
+
+| Part | State |
+|---|---|
+| Foundation: Compose, Kafka, Redis, Postgres, Keycloak, event schemas, CI | built |
+| Seat Service and Waiting Room | built |
+| Ledger as payment provider: merchant API, webhooks, capped refunds | built; its failure suite passes ([record](docs/ledger/provider-failure-tests.md)) |
+| Payment | built |
+| Booking: checkout, tickets, cancellation, recovery sweeps | built |
+| Notification: ticket and notice email | built |
+| Reconciliation of money against bookings and seats | next |
+| End-to-end, failure and load tests of the whole checkout | next |
+| Audit service (hash-chained trail), logs and traces | planned |
+| Catalog and movie data | planned; prices come from a fixture file until then |
+| Customer website, admin console, Gateway | planned |
+| Kubernetes and the final 10,000-user load test | planned |
+
+**What has not been proven yet.** The Java services are tested against stand-ins for each other, and the complete
+checkout has not yet been run end to end on the real stack. The headline target, zero double-bookings under a
+10,000-user spike on one 500-seat show with p99 hold latency under 150 ms, has not been measured. No load results are
+published until a real run exists.
+
+## Testing
+
+- **Unit:** refund slab boundaries, every cell of the booking transition grid, payment and refund state machines, the
+  seat Lua script, webhook signatures.
+- **Integration:** real Postgres, Redis and Kafka through Testcontainers, including crashes between saga steps, lease
+  takeover, duplicate and reordered events, and database and broker outages.
+- **Provider failure suite:** kills Ledger containers on purpose and checks the money afterwards.
+- **Contracts:** event schemas are checked for backward compatibility, and Go and Java read the same fixtures.
+
+CI runs on every push to `main` and on pull requests: Go vet, race tests and govulncheck, Java `mvn verify`, the Ledger
+build and secret check, schema compatibility, Trivy over the repository and all seven images, and a smoke job that
+starts the stack in Compose. OWASP dependency-check runs when the `NVD_API_KEY` secret is set.
+
+## Running it
+
+**You need:** Docker with Compose v2, Git Bash, GNU Make, Go 1.26+, JDK 21, Maven 3.9+ and Node 20+.
 
 ```bash
-make up            # Postgres, Redis, Kafka (+topics), Keycloak (+dev users) and the five services (images are built)
-make smoke         # infrastructure and service checks (incl. admission token accepted/revoked across services)
-make test          # Go and Java unit tests (use RACE= if no C compiler on Windows)
-make test-int      # Go integration tests against the running stack (pauses the service containers meanwhile, then restarts them), then the Java tests
-make up-ledger     # core plus the payment provider (ledger profile)
-make smoke-ledger  # payment provider checks (after make up-ledger)
-make down          # stop, keep data
+make up            # infrastructure and the services (builds the images)
+make up-ledger     # the same plus the payment provider
+make smoke         # infrastructure and service checks
+make smoke-ledger  # provider checks
+make test          # unit tests (add RACE= on Windows without a C compiler)
+make test-int      # integration tests (pauses the services meanwhile)
+make down          # stop and keep data
 make reset         # stop and delete all data
 ```
 
-Local endpoints: Postgres `localhost:5432` (db `seatflow`), Redis `localhost:6379`, Kafka `localhost:9092`,
-Keycloak `http://localhost:8080` (realm `seatflow`), Seat Service `http://127.0.0.1:8090`, Waiting Room
-`http://127.0.0.1:8091`, Booking `http://127.0.0.1:8092`, Payment `http://127.0.0.1:8093`, Notification
-`http://127.0.0.1:8094` (Payment serves `/internal/v1/payments`, `/internal/v1/refund-policies/active`, the signed `/v1/provider/webhooks` and `/admin/**`; Booking serves `POST|GET /v1/bookings` and `POST /v1/bookings/{id}/pay`, payment and seat events confirm the seats and issue tickets (`GET /v1/bookings/{id}/tickets`), deadline, missing-event and refund obligation sweeps cover lost events and timeouts, the owner cancels with `GET /v1/bookings/{id}/cancellation-quote` and `POST /v1/bookings/{id}/cancel`; Notification has no business API: it consumes booking and refund events and mails the ticket QR codes and notices, readable in MailHog at `http://127.0.0.1:8025`). Dev users `customer1`, `customer2`, `admin1`, `support1`; passwords come from
-`deploy/compose/.env` (copied from `.env.example` by `make env`, which also generates the admission key pair and the ticket signing key; never commit `.env`).
-Each Java service has its own Keycloak client (`seatflow-booking`, `seatflow-payment`, `seatflow-notification`; role
-`service`, client credentials only) with its secret in `.env` (`make env` adds missing ones); `seatflow-svc` is for smoke
-checks and tests.
-Payment gets `PROVIDER_BASE_URL` (`http://ledger-service:8080`), `PROVIDER_API_KEY` and `PROVIDER_WEBHOOK_SECRETS` from Compose (`make env`
-generates the key and the webhook secret together with the Ledger's `LEDGER_MERCHANT_SECRET_KEYS` / `LEDGER_WEBHOOK_SECRETS`). With the
-core profile alone Payment still starts, but its provider calls fail as unavailable until `make up-ledger`; `tools/checks/payment.sh`
-does the provider round trip (decline test card, no money moves) and so needs the ledger profile.
+| What | Address |
+|---|---|
+| Seat, Waiting Room | `127.0.0.1:8090`, `:8091` |
+| Booking, Payment, Notification | `127.0.0.1:8092`, `:8093`, `:8094` |
+| Keycloak (realm `seatflow`) | `localhost:8080` |
+| Card tokenization (the only public provider route) | `127.0.0.1:8095` |
+| Sent mail (MailHog) | `127.0.0.1:8025` |
+| Postgres (db `seatflow`), Redis, Kafka | `localhost:5432`, `:6379`, `:9092` |
 
-**Realm changes need `make reset`:** Keycloak imports the realm only into an empty database, so after pulling a change to
-`deploy/compose/keycloak/realm/` run `make reset && make up` (this deletes all local data).
+Notes:
 
-Host ports can be overridden in `.env` (`POSTGRES_HOST_PORT`, `KEYCLOAK_HOST_PORT`, `SEAT_HOST_PORT`, `WAITING_ROOM_HOST_PORT`,
-`BOOKING_HOST_PORT`, `PAYMENT_HOST_PORT`, `NOTIFICATION_HOST_PORT`).
+- `make env` creates `deploy/compose/.env` and generates the dev secrets and signing keys. Never commit it. Run it once
+  after pulling changes that add a secret.
+- Dev users are `customer1`, `customer2`, `admin1` and `support1`, with passwords in `.env`.
+- **Realm and database role changes need `make reset`**, which deletes all local data.
+- Host ports can be changed with the `*_HOST_PORT` variables in `.env`.
+- For a second stack beside the first, set `SEATFLOW_PROJECT`, `SEATFLOW_ENV_FILE` and `SEATFLOW_COMPOSE_OVERRIDE`. The
+  override must also change the image tags and the Redis and Kafka host ports.
+- Idle memory for the core profile was about 1.8 GiB when measured; container limits add up to about 5 GiB.
+- Load testing uses the separate `docker-compose.loadtest.yml` override; see [loadtest/README.md](loadtest/README.md).
+- `make schema-compat` checks event schemas before a pull request. The envelope contract is
+  `libs/events/schema/envelope.v1.json`.
 
-Payment provider (`make up-ledger`): the only provider port on the host is the card simulator's public connector,
-`http://127.0.0.1:8095` (`SIM_PUBLIC_HOST_PORT`), which tokenizes cards with the publishable key and serves nothing else.
-`ledger-service` has no host port; Payment reaches it on the `provider-edge` network. `make env` generates the Ledger's random
-dev secrets in `.env`; an `.env` from before the ledger profile needs one `make env` before any `make down|ps|logs`.
+## Repository layout
 
-A second stack beside the default one (for example to test a branch): `tools/lib.sh` honours `SEATFLOW_ENV_FILE`,
-`SEATFLOW_PROJECT` and `SEATFLOW_COMPOSE_OVERRIDE` (an extra Compose file), so `tools/checks/*.sh` can run against it. The Compose
-file hard-codes the `seatflow/<service>:dev` image tags and the Redis (6379) and Kafka (9092) host ports, so the override must
-change those too (`image:` per service, `ports: !override` for redis and kafka); the other host ports have `*_HOST_PORT` variables.
+```
+services/   booking, payment, notification (Java), seat, waiting-room (Go), ledger (payment provider)
+libs/       events (schemas and Go/Java bindings), platform (outbox, inbox, security, logging)
+deploy/     Docker Compose
+tools/      smoke checks, key generation, reconciliation
+loadtest/   k6 scripts and invariant checks
+tests/      shared HTTP contract fixtures
+docs/       design spec, RFCs, plans, deferred scope
+```
 
-Container healthchecks use the binary itself (`/seat -healthcheck`, `/waiting-room -healthcheck`): the distroless images
-have no shell or curl. The Java images (booking, payment, notification) use `wget` on `/actuator/health/readiness`.
+Start with the [design spec](docs/superpowers/specs/2026-12-06-booking-engine-design.md), then the RFCs:
+[seat ownership and concurrency](docs/rfcs/0001-seat-ownership-and-concurrency.md),
+[booking and payment saga](docs/rfcs/0002-booking-and-payment-saga.md),
+[failure and recovery](docs/rfcs/0003-failure-and-recovery.md).
 
-Load testing: `deploy/compose/docker-compose.loadtest.yml` is an override (never part of `core`) that points Seat and Waiting Room
-at a static JWKS served from `loadtest/.generated/jwks.json` (gitignored; written by the token minter added with the load-test
-work), sets `SEAT_DEV_SEED=1` and raises `HOLD_CONCURRENCY_PER_SHOW`.
-
-Memory (core profile, measured with `docker stats --no-stream`, idle after `make up`, tests and smoke on existing
-volumes): Keycloak 557 MiB, Kafka 532 MiB, Booking 222 MiB, Payment 208 MiB, Notification 199 MiB, Postgres 125 MiB,
-Redis 14 MiB, Seat 12 MiB, Waiting Room 7 MiB; about 1.8 GiB combined. The container limits add up to about 5.1 GiB
-(stop and look if core ever exceeds 6 GB).
-
-## Layout
-
-See `CLAUDE.md` section 6. The `obs` Compose profile arrives in sub-project 4; the `ledger` profile is described above.
-
-## Event contract
-
-`libs/events/schema/envelope.v1.json` is the contract. Go and Java bindings are tested against the same fixtures in
-`libs/events/fixtures`. Run `make schema-compat` before opening a PR; backward-incompatible changes need a new schema version.
+Deliberately left out: real payments, cloud deployment, multi-region, partial cancellation and a service mesh. Items
+postponed rather than dropped are listed in [docs/deferred-scope.md](docs/deferred-scope.md).
