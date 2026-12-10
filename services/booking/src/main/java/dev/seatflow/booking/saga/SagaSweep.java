@@ -21,7 +21,7 @@ public class SagaSweep {
 
     static final Duration STUCK_GRACE = Duration.ofMinutes(5);
     /**
-     * Steps claimed at once. They run one after another under one 30 s lease; a step is bounded by its Seat call
+     * Steps claimed at once. They run one after another under one 30 s lease; a step is bounded by its Seat or Payment call
      * (about 3.5 s) plus a few database round trips, so keep {@code BATCH x worst step <= lease / 2}.
      */
     static final int BATCH = 2;

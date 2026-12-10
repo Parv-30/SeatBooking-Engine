@@ -1,25 +1,49 @@
 package dev.seatflow.booking.testsupport;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Payment's side of what Booking calls: the Keycloak token endpoint and {@code GET /internal/v1/refund-policies/active}
- * (shape of {@code PolicyService.Policy}). It checks the bearer token it issued, so a test proves a service token
+ * Payment's side of what Booking calls: the Keycloak token endpoint, {@code GET /internal/v1/refund-policies/active}
+ * (shape of {@code PolicyService.Policy}) and {@code /internal/v1/payments} (create and by-booking, as
+ * {@code InternalPaymentController}). It checks the bearer token it issued, so a test proves a service token
  * reached Payment. It can be stopped and restarted on the same port (an outage) or made to answer 503.
+ *
+ * <p>A create behaves as the real one: the idempotency key must be {@code booking:{id}:charge}; a booking that has a
+ * payment is answered with it <b>before</b> any other check (so a replay after {@code payBy} is 202); a new one past
+ * {@code payBy} is {@code 409 PAY_BY_EXPIRED}. A test scripts other answers with {@link #queueCreate}:
+ * {@code "status:CODE"} (for example {@code "409:BOOKING_CLOSED"}, or a bare {@code "500"}), {@code "drop"} (the
+ * payment is stored but the connection closes without a reply), {@code "slow"} (stored, answered after 3 s) and
+ * {@code "raw:STATUS:BODY"}.
  */
 public final class StubPayment implements AutoCloseable {
 
     public static final String TOKEN = "stub-service-token";
     public static final String DEFAULT_POLICY_ID = "11111111-1111-1111-1111-111111111111";
 
+    /** One recorded call of {@code /internal/v1/payments}. */
+    public record Create(String idempotencyKey, JsonNode body, String authorization, String correlationId,
+            String traceparent) {
+    }
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private final List<Create> creates = new CopyOnWriteArrayList<>();
+    private final Map<String, UUID> payments = new ConcurrentHashMap<>();
+    private final Deque<String> createScript = new ArrayDeque<>();
     private final AtomicInteger policyCalls = new AtomicInteger();
     private final AtomicInteger tokenCalls = new AtomicInteger();
     private final List<String> authorizations = new CopyOnWriteArrayList<>();
@@ -44,6 +68,7 @@ public final class StubPayment implements AutoCloseable {
 
     private void listen(int wanted) throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", wanted), 0);
+        server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
         port = server.getAddress().getPort();
         server.createContext("/token", exchange -> {
             tokenCalls.incrementAndGet();
@@ -60,7 +85,90 @@ public final class StubPayment implements AutoCloseable {
             }
             reply(exchange, policyStatus, policyStatus == 200 ? policyBody : "{\"code\":\"NO_ACTIVE_POLICY\"}");
         });
+        server.createContext("/internal/v1/payments", this::payments);
         server.start();
+    }
+
+    private void payments(HttpExchange exchange) throws IOException {
+        String authorization = exchange.getRequestHeaders().getFirst("Authorization");
+        String raw = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+        if (!("Bearer " + TOKEN).equals(authorization)) {
+            reply(exchange, 401, "{\"code\":\"UNAUTHORIZED\"}");
+            return;
+        }
+        String path = exchange.getRequestURI().getPath();
+        if (exchange.getRequestMethod().equals("GET")) {
+            String bookingId = path.substring(path.lastIndexOf('/') + 1);
+            UUID paymentId = payments.get(bookingId);
+            if (paymentId == null) {
+                reply(exchange, 404, "{\"code\":\"PAYMENT_NOT_FOUND\",\"message\":\"Not Found\"}");
+                return;
+            }
+            reply(exchange, 200, "{\"paymentId\":\"" + paymentId + "\",\"bookingId\":\"" + bookingId
+                    + "\",\"status\":\"INITIATED\",\"amountPaise\":50000,\"currency\":\"INR\",\"ledgerTransactionId\":null,"
+                    + "\"failureCode\":null,\"escalationReason\":null,\"postedPaise\":null,\"postedCurrency\":null,"
+                    + "\"refundForced\":false,\"refund\":null}");
+            return;
+        }
+        JsonNode body = JSON.readTree(raw);
+        String key = exchange.getRequestHeaders().getFirst("Idempotency-Key");
+        creates.add(new Create(key, body, authorization, exchange.getRequestHeaders().getFirst("X-Correlation-Id"),
+                exchange.getRequestHeaders().getFirst("traceparent")));
+        String bookingId = body.path("bookingId").asText();
+        String scripted;
+        synchronized (createScript) {
+            scripted = createScript.poll();
+        }
+        if (scripted != null && scripted.startsWith("raw:")) {
+            String[] parts = scripted.split(":", 3);
+            reply(exchange, Integer.parseInt(parts[1]), parts[2].replace("{bookingId}", bookingId));
+            return;
+        }
+        if (scripted != null && !scripted.equals("drop") && !scripted.equals("slow")) {
+            String[] parts = scripted.split(":", 2);
+            reply(exchange, Integer.parseInt(parts[0]),
+                    parts.length > 1 ? "{\"code\":\"" + parts[1] + "\",\"message\":\"x\"}" : "");
+            return;
+        }
+        if (!("booking:" + bookingId + ":charge").equals(key)) {
+            reply(exchange, 400, "{\"code\":\"IDEMPOTENCY_KEY_REQUIRED\"}");
+            return;
+        }
+        if (!payments.containsKey(bookingId) && !Instant.now().isBefore(Instant.parse(body.path("payBy").asText()))) {
+            reply(exchange, 409, "{\"code\":\"PAY_BY_EXPIRED\"}");
+            return;
+        }
+        UUID paymentId = payments.computeIfAbsent(bookingId, id -> UUID.randomUUID());
+        if ("drop".equals(scripted)) {
+            exchange.close();
+            return;
+        }
+        if ("slow".equals(scripted)) {
+            try {
+                Thread.sleep(3000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        reply(exchange, 202, "{\"paymentId\":\"" + paymentId + "\",\"bookingId\":\"" + bookingId
+                + "\",\"status\":\"INITIATED\",\"addedLater\":true}");
+    }
+
+    /** The answers of the next creates, one each. */
+    public void queueCreate(String... answers) {
+        synchronized (createScript) {
+            createScript.addAll(List.of(answers));
+        }
+    }
+
+    /** The recorded creates for one booking. */
+    public List<Create> creates(UUID bookingId) {
+        return creates.stream().filter(c -> c.body().path("bookingId").asText().equals(bookingId.toString())).toList();
+    }
+
+    /** The payment this stub holds for the booking, or null. */
+    public UUID paymentOf(UUID bookingId) {
+        return payments.get(bookingId.toString());
     }
 
     private static void reply(HttpExchange exchange, int status, String body) throws IOException {
