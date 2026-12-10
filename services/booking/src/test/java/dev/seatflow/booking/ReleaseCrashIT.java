@@ -2,13 +2,10 @@ package dev.seatflow.booking;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import dev.seatflow.booking.domain.BookingMachine;
 import dev.seatflow.booking.domain.BookingStatus;
 import dev.seatflow.booking.domain.Saga;
 import dev.seatflow.booking.domain.Step;
 import dev.seatflow.booking.domain.Trigger;
-import dev.seatflow.booking.store.Booking;
-import dev.seatflow.booking.store.BookingStore;
 import dev.seatflow.booking.store.SagaStore;
 import dev.seatflow.booking.testsupport.BookingStack;
 import dev.seatflow.booking.testsupport.CheckoutHarness;
@@ -72,21 +69,6 @@ class ReleaseCrashIT {
         return id;
     }
 
-    /** The decision's transaction: the transition and the release step commit together (what B4, B7, B9, B12, B13, B16 do). */
-    private void decide(UUID id, Decision d) {
-        SagaStore sagas = h.app.getBean(SagaStore.class);
-        BookingStore bookings = h.app.getBean(BookingStore.class);
-        Boolean moved = tx().execute(s -> {
-            Booking b = bookings.lock(id).orElseThrow();
-            var code = BookingMachine.decide(b.status(), d.trigger(), b.facts());
-            assertThat(code.isMove()).as(d.name()).isTrue();
-            boolean ok = bookings.move(b, d.trigger(), code, new HashMap<>());
-            sagas.schedule(id, Saga.CHECKOUT, Step.RELEASE_SEATS, d.reason(), Instant.now().plusSeconds(600));
-            return ok;
-        });
-        assertThat(moved).isTrue();
-    }
-
     /** B7 for real: the customer pays, and Payment answers that there is and will be no payment. */
     private void realPaymentRejection(UUID id) throws Exception {
         h.jdbc.update("UPDATE booking SET pay_by = now() + interval '5 minutes' WHERE booking_id = ?", id);
@@ -110,10 +92,22 @@ class ReleaseCrashIT {
         assertThat(h.booking(id)).as(d.name()).containsEntry("card_token", null);
     }
 
-    // B7 (both its sources), B12 and B16 run the real code; B4 is real in ReserveStep
-    // (ReserveDefinitiveIT.tooLittleTimeLeftFailsTheBookingAndReleasesOnce).
-    // TODO(Task 35): B9 and B13 are SIMULATED here (decide + move + schedule in one transaction); the deadline sweep
-    // must replace them with the real code and a crash test that also asserts card_token is null afterwards.
+    /** B4, B9 and B13 by the real deadline sweep, from a booking that still holds its card token. */
+    private void realDeadline(UUID id, Decision d) {
+        h.jdbc.update("UPDATE booking SET card_token = 'tok_notyetcleared' WHERE booking_id = ?", id);
+        switch (d.name()) {
+            case "B4" -> h.jdbc.update("UPDATE booking SET reserve_deadline = now() - interval '1 second' "
+                    + "WHERE booking_id = ?", id);
+            case "B9" -> h.reservedUntilIn(id, "-31 seconds");
+            case "B13" -> h.reservedUntilIn(id, "-15 minutes");
+            default -> throw new IllegalArgumentException(d.name());
+        }
+        h.deadlines().tick();
+        assertThat(h.booking(id)).as(d.name()).containsEntry("card_token", null);
+    }
+
+    // Every decision here runs the real code: the deadline sweep (B4, B9, B13), the payment-create answer (B7) and the
+    // consumers (B7e, B12, B16).
     @Test
     void eachDecision() throws Exception {
         List<Decision> decisions = List.of(
@@ -136,7 +130,7 @@ class ReleaseCrashIT {
             switch (d.name()) {
                 case "B7" -> realPaymentRejection(id);
                 case "B7e", "B12", "B16" -> realEvent(id, d);
-                default -> decide(id, d);
+                default -> realDeadline(id, d);
             }
             // the process dies here: the decision is committed, nothing has called Seat
             assertThat(h.status(id)).as(d.name()).isEqualTo(d.target().name());

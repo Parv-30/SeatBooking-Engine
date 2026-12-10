@@ -49,9 +49,10 @@ public class FailPayment {
     /**
      * @param b a booking locked by this transaction, in {@code AWAITING_PAYMENT} or {@code PAYMENT_UNKNOWN}
      * @param reason why, as the booking's {@code status_reason}
+     * @param causationId the consumed event that says so, or null (a step or a sweep)
      */
     @Transactional(propagation = Propagation.MANDATORY)
-    public void apply(Booking b, String reason) {
+    public void apply(Booking b, String reason, String causationId) {
         if (b.status() != BookingStatus.AWAITING_PAYMENT && b.status() != BookingStatus.PAYMENT_UNKNOWN) {
             throw new IllegalStateException("B7 does not start in " + b.status());
         }
@@ -66,11 +67,11 @@ public class FailPayment {
                 clock.instant().plus(CreateBooking.RESERVE_WINDOW));
         String id = b.bookingId().toString();
         if (b.seatFlaggedAt() != null) {
-            outbox.add(new EventDraft("PaymentResolved", id, SYSTEM, null,
+            outbox.add(new EventDraft("PaymentResolved", id, SYSTEM, causationId,
                     ReserveStep.JsonPayload.of("bookingId", id, "showId", b.showId(), "resolution", "FAILED")),
                     CreateBooking.TOPIC, id);
         }
-        outbox.add(new EventDraft("BookingFailed", id, SYSTEM, null,
+        outbox.add(new EventDraft("BookingFailed", id, SYSTEM, causationId,
                 ReserveStep.JsonPayload.of("bookingId", id, "showId", b.showId(),
                         "status", BookingMachine.target(code.transition()).name(), "reason", reason)),
                 CreateBooking.TOPIC, id);

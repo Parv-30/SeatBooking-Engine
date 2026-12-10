@@ -67,6 +67,28 @@ public final class CheckoutHarness implements AutoCloseable {
         return app.getBean(SagaSweep.class);
     }
 
+    public dev.seatflow.booking.saga.DeadlineSweep deadlines() {
+        return app.getBean(dev.seatflow.booking.saga.DeadlineSweep.class);
+    }
+
+    public dev.seatflow.booking.saga.MissingEventSweep missingEvents() {
+        return app.getBean(dev.seatflow.booking.saga.MissingEventSweep.class);
+    }
+
+    /** Moves the booking's reservation deadline to {@code interval} from now (database clock; negative = past). */
+    public void reservedUntilIn(UUID id, String interval) {
+        jdbc.update("UPDATE booking SET reserved_until = now() + ?::interval WHERE booking_id = ?", interval, id);
+    }
+
+    /** The payment was requested {@code interval} ago. */
+    public void requestedAgo(UUID id, String interval) {
+        jdbc.update("UPDATE booking SET payment_requested_at = now() - ?::interval WHERE booking_id = ?", interval, id);
+    }
+
+    public long count(UUID id, String type) {
+        return events(id).stream().filter(type::equals).count();
+    }
+
     /** POST /v1/bookings as the user; the seats of the hold are what the stub Seat will answer with. */
     public UUID create(String holdId, String... seatIds) throws Exception {
         seat.seatsForHold(holdId, seatIds);

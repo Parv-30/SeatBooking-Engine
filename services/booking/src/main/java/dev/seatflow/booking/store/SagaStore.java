@@ -22,7 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * The persisted step of each saga (RFC 0002 section 6.7): which remote step is due, its retry count, next retry
  * time and lease. Written in the same transaction as the booking transition that schedules the step. It never
- * touches the booking table. {@code done}, {@code retry} and {@code stuck} name the step and the lease owner they
+ * writes the booking table. {@code done}, {@code retry} and {@code stuck} name the step and the lease owner they
  * worked on, so a stale worker (one whose step was replaced or whose lease another worker took) changes nothing.
  */
 @Repository
@@ -107,6 +107,22 @@ public class SagaStore {
                 + "AND step = ANY (?) AND (lease_expires_at IS NULL OR lease_expires_at < clock_timestamp()) "
                 + RETURNING, CLAIMED, owner, lease.toMillis(), bookingId,
                 steps.stream().map(Step::name).toArray(String[]::new)).stream().findFirst();
+    }
+
+    /**
+     * RFC 0002 6.7, the confirm sweep: a booking whose settlement is older than {@code age} and still waits for Seat has
+     * its confirm step made due now, whatever back-off it was in. A step stopped for a person (no retry time) or one a
+     * worker holds is left alone.
+     *
+     * @return how many steps were pulled forward
+     */
+    public int redriveConfirms(Duration age, int limit) {
+        return jdbc.update("UPDATE saga_state SET next_retry_at = clock_timestamp(), version = version + 1 "
+                + "WHERE booking_id IN (SELECT s.booking_id FROM saga_state s JOIN booking b USING (booking_id) "
+                + "WHERE b.status = 'CONFIRMING_SEATS' AND b.payment_settled_at < now() - ? * interval '1 millisecond' "
+                + "AND s.step = 'CONFIRM_SEATS' AND s.status IN ('ACTIVE', 'STUCK') AND s.next_retry_at > now() "
+                + "AND (s.lease_expires_at IS NULL OR s.lease_expires_at < now()) "
+                + "ORDER BY s.next_retry_at LIMIT ? FOR UPDATE OF s SKIP LOCKED)", age.toMillis(), limit);
     }
 
     /** A step newly marked overdue. */

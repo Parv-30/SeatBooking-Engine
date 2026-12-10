@@ -79,7 +79,8 @@ public class BookingTransitions {
     public void apply(UUID bookingId, Trigger trigger, TriggerData data) {
         Booking b = bookings.lock(bookingId)
                 .orElseThrow(() -> new ImpossibleEventException(trigger + " for an unknown booking"));
-        // a sweep has no request or event: the events written here then carry the booking's own ids
+        // a sweep has no request or event: the events written here then carry the booking's own ids. A consumer's ids
+        // (the consumed event's, set by the listener) are kept, so one correlation id runs through every hop
         Correlation.with(b.correlationId(), b.traceId(), () -> {
             decideAndApply(b, trigger, data);
             return null;
@@ -106,7 +107,7 @@ public class BookingTransitions {
             }
             case IMPOSSIBLE -> throw new ImpossibleEventException(trigger + " in " + b.status());
             case MIRROR -> bookings.mirrorRefund(b.bookingId(), data.refundStatus());
-            case FLAG -> flag(b);
+            case FLAG -> flag(b, data);
             case CONFLICT, REPLAY -> throw new IllegalArgumentException(trigger + " is an API request, not a trigger");
         }
         if ("FAILED_ESCALATED".equals(data.refundStatus())) {
@@ -129,37 +130,44 @@ public class BookingTransitions {
 
     private void effect(Booking b, Trigger trigger, Code code, TriggerData data) {
         switch (code.transition()) {
+            case 2 -> move(b, trigger, code, new HashMap<>());
             case 4 -> seatsUnavailable(b, trigger, code, data);
             case 6 -> settled(b, trigger, code, data);
-            case 7 -> failPayment.apply(b, data.reason() == null ? "PAYMENT_FAILED" : data.reason());
-            case 8 -> unknown(b, trigger, code);
-            case 9 -> expired(b, trigger, code);
+            case 7 -> failPayment.apply(b, data.reason() == null ? "PAYMENT_FAILED" : data.reason(),
+                    data.causationId());
+            case 8 -> unknown(b, trigger, code, data);
+            case 9 -> expired(b, trigger, code, data);
             case 12 -> {
                 move(b, trigger, code, ending("SEATS_EXPIRED"));
                 release(b, "SEATS_EXPIRED");
-                compensating(b, "SEATS_EXPIRED", true);
+                compensating(b, "SEATS_EXPIRED", true, data);
             }
-            case 14 -> confirmed(b, trigger, code);
+            case 13 -> {
+                move(b, trigger, code, ending("UNKNOWN_DEADLINE"));
+                release(b, "UNKNOWN_DEADLINE");
+                compensating(b, "UNKNOWN_DEADLINE", true, data);
+            }
+            case 14 -> confirmed(b, trigger, code, data);
             case 15 -> {
                 move(b, trigger, code, ending("RESERVATION_LOST"));
                 sagas.finish(b.bookingId(), Step.CONFIRM_SEATS);
-                compensating(b, "RESERVATION_LOST", true);
+                compensating(b, "RESERVATION_LOST", true, data);
             }
             case 16 -> mismatched(b, trigger, code, data);
             case 19 -> {
                 Map<String, Object> columns = new HashMap<>();
                 columns.put("card_token", null);
                 move(b, trigger, code, columns);
-                event("BookingCancelled", b, payload(b));
+                event("BookingCancelled", b, payload(b), data);
             }
             case 20 -> move(b, trigger, code, new HashMap<>(Map.of("refund_status", "REQUESTED")));
             case 21 -> {
                 String reason = data.reason() == null ? "PAYMENT_FAILED" : data.reason();
                 move(b, trigger, code, ending(reason));
-                failedEvent(b, code, reason);
+                failedEvent(b, code, reason, data);
             }
             case 22 -> refunded(b, trigger, code, data);
-            // B2, B3, B5 and B17 belong to their request or step; B13 comes with the deadline sweep
+            // B3, B5 and B17 belong to their request or step
             default -> throw new IllegalStateException("no effect for B" + code.transition() + " here");
         }
     }
@@ -173,12 +181,12 @@ public class BookingTransitions {
         if (!bookings.ownershipVersions(b.bookingId()).isEmpty()) {
             release(b, "RESERVE_FAILED");
         }
-        failedEvent(b, code, reason);
+        failedEvent(b, code, reason, data);
     }
 
     /** B6: the money is posted and matches; confirm the seats. The flag keeps them while that is pending. */
     private void settled(Booking b, Trigger trigger, Code code, TriggerData data) {
-        Instant now = clock.instant();
+        Instant now = bookings.dbNow();
         boolean flagNow = b.seatFlaggedAt() == null && b.reservedUntil() != null
                 && !now.isBefore(b.reservedUntil().minus(flagLead));
         Map<String, Object> columns = settlementColumns(data, now);
@@ -189,40 +197,40 @@ public class BookingTransitions {
         sagas.schedule(b.bookingId(), Saga.CHECKOUT, Step.CONFIRM_SEATS, null,
                 b.reservedUntil() != null ? b.reservedUntil() : now.plus(CreateBooking.RESERVE_WINDOW));
         if (flagNow) {
-            event("PaymentUnknown", b, payload(b));
+            event("PaymentUnknown", b, payload(b), data);
         }
     }
 
     /** B8. */
-    private void unknown(Booking b, Trigger trigger, Code code) {
+    private void unknown(Booking b, Trigger trigger, Code code, TriggerData data) {
         Map<String, Object> columns = new HashMap<>();
         columns.put("seat_flagged_at", clock.instant());
         move(b, trigger, code, columns);
         if (b.seatFlaggedAt() == null) {
-            event("PaymentUnknown", b, payload(b));
+            event("PaymentUnknown", b, payload(b), data);
         }
     }
 
     /** The FLAG cell: a confirm still pending near the end of the reservation keeps its seats (once). */
-    private void flag(Booking b) {
+    private void flag(Booking b, TriggerData data) {
         if (bookings.flagSeats(b.bookingId(), clock.instant())) {
-            event("PaymentUnknown", b, payload(b));
+            event("PaymentUnknown", b, payload(b), data);
         }
     }
 
     /** B9: nobody asked to pay and the seats are gone, or about to be. */
-    private void expired(Booking b, Trigger trigger, Code code) {
+    private void expired(Booking b, Trigger trigger, Code code, TriggerData data) {
         String reason = trigger == Trigger.SEATS_EXPIRED ? "SEATS_EXPIRED" : "UNPAID_EXPIRY";
         move(b, trigger, code, ending(reason));
         release(b, "UNPAID_EXPIRY");
-        event("BookingExpired", b, payload(b).put("reason", reason));
+        event("BookingExpired", b, payload(b).put("reason", reason), data);
     }
 
     /**
      * B14: the seats are CONFIRMED in Seat. Booking status, tickets and both events commit together, so a booking is
      * never CONFIRMED without tickets. No {@code PaymentResolved}: {@code BookingConfirmed} clears the seat flag.
      */
-    private void confirmed(Booking b, Trigger trigger, Code code) {
+    private void confirmed(Booking b, Trigger trigger, Code code, TriggerData data) {
         move(b, trigger, code, new HashMap<>());
         List<UUID> issued;
         try {
@@ -236,12 +244,12 @@ public class BookingTransitions {
         if (b.paymentId() != null) {
             confirmed.put("paymentId", b.paymentId().toString());
         }
-        event("BookingConfirmed", b, confirmed);
+        event("BookingConfirmed", b, confirmed, data);
         // ticket ids only: a ticket token is computed on demand and is never part of an event
         ObjectNode ticketsIssued = payload(b);
         var ids = ticketsIssued.putArray("ticketIds");
         issued.forEach(id -> ids.add(id.toString()));
-        event("TicketsIssued", b, ticketsIssued);
+        event("TicketsIssued", b, ticketsIssued, data);
     }
 
     /** B16: money moved that cannot buy these seats; Payment returns all of it. */
@@ -255,7 +263,7 @@ public class BookingTransitions {
             release(b, "PAYMENT_MISMATCH");
         }
         // a booking that already ended gave up its flag when it ended
-        compensating(b, reason, inCheckout);
+        compensating(b, reason, inCheckout, data);
         alerts.raise("payment_mismatch", b.bookingId(), reason + " from " + b.status());
     }
 
@@ -266,7 +274,7 @@ public class BookingTransitions {
         }
         move(b, trigger, code, new HashMap<>(Map.of("refund_status", "SETTLED")));
         event("BookingRefunded", b, JSON.createObjectNode().put("bookingId", b.bookingId().toString())
-                .put("refundedPaise", data.refundedPaise()));
+                .put("refundedPaise", data.refundedPaise()), data);
     }
 
     private static Map<String, Object> settlementColumns(TriggerData data, Instant now) {
@@ -298,25 +306,26 @@ public class BookingTransitions {
                 clock.instant().plus(CreateBooking.RESERVE_WINDOW));
     }
 
-    private void compensating(Booking b, String reason, boolean resolveFlag) {
+    private void compensating(Booking b, String reason, boolean resolveFlag, TriggerData data) {
         if (resolveFlag && b.seatFlaggedAt() != null) {
-            event("PaymentResolved", b, payload(b).put("resolution", "ABANDONED"));
+            event("PaymentResolved", b, payload(b).put("resolution", "ABANDONED"), data);
         }
         event("BookingCompensating", b, payload(b).put("reason", reason).put("amountPaise", b.amountPaise())
-                .put("currency", b.currency()));
+                .put("currency", b.currency()), data);
     }
 
-    private void failedEvent(Booking b, Code code, String reason) {
+    private void failedEvent(Booking b, Code code, String reason, TriggerData data) {
         event("BookingFailed", b, payload(b).put("status", BookingMachine.target(code.transition()).name())
-                .put("reason", reason));
+                .put("reason", reason), data);
     }
 
     private static ObjectNode payload(Booking b) {
         return JSON.createObjectNode().put("bookingId", b.bookingId().toString()).put("showId", b.showId());
     }
 
-    private void event(String type, Booking b, ObjectNode payload) {
+    /** {@code causationId} is the consumed event's id; without one (a step or a sweep) it is the correlation id. */
+    private void event(String type, Booking b, ObjectNode payload, TriggerData data) {
         String id = b.bookingId().toString();
-        outbox.add(new EventDraft(type, id, SYSTEM, null, payload.toString()), CreateBooking.TOPIC, id);
+        outbox.add(new EventDraft(type, id, SYSTEM, data.causationId(), payload.toString()), CreateBooking.TOPIC, id);
     }
 }

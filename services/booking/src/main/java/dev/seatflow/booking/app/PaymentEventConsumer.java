@@ -45,7 +45,8 @@ public class PaymentEventConsumer {
         JsonNode payload = event.envelope().payload();
         UUID bookingId = EventPayloads.uuid(payload, "bookingId");
         Raised raised = map(event.envelope().type(), payload);
-        inbox.once(GROUP, event.eventId(), () -> transitions.apply(bookingId, raised.trigger(), raised.data()));
+        inbox.once(GROUP, event.eventId(),
+                () -> transitions.apply(bookingId, raised.trigger(), raised.data().causedBy(event.eventId())));
     }
 
     private static Raised map(String type, JsonNode payload) {

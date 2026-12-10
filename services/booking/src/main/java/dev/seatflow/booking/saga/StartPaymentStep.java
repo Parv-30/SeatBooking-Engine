@@ -96,7 +96,7 @@ public class StartPaymentStep implements SagaStepHandler {
                 } else if (!mine) {
                     s.setRollbackOnly(); // another worker holds this step
                 } else if (inCheckout(locked.status())) {
-                    failPayment.apply(locked, none.code());
+                    failPayment.apply(locked, none.code(), null);
                 } else {
                     bookings.clearCardToken(bookingId);
                 }
