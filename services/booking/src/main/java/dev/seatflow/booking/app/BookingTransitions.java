@@ -87,6 +87,17 @@ public class BookingTransitions {
         });
     }
 
+    /**
+     * Writes {@code BookingCompensating} again, with a new event id and {@code reissue}: the refund obligation sweep
+     * calls it when Payment shows no sign of the refund this booking is owed. Nothing else changes. The caller holds the
+     * booking row lock.
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void reissueCompensating(Booking b, String reason) {
+        event("BookingCompensating", b, compensatingPayload(b, reason == null ? "REISSUE" : reason).put("reissue", true),
+                TriggerData.NONE);
+    }
+
     private void decideAndApply(Booking b, Trigger raised, TriggerData data) {
         Trigger trigger = classify(b, raised, data);
         boolean settlement = trigger == Trigger.SETTLED_MATCH || trigger == Trigger.SETTLED_BAD;
@@ -310,8 +321,11 @@ public class BookingTransitions {
         if (resolveFlag && b.seatFlaggedAt() != null) {
             event("PaymentResolved", b, payload(b).put("resolution", "ABANDONED"), data);
         }
-        event("BookingCompensating", b, payload(b).put("reason", reason).put("amountPaise", b.amountPaise())
-                .put("currency", b.currency()), data);
+        event("BookingCompensating", b, compensatingPayload(b, reason), data);
+    }
+
+    private static ObjectNode compensatingPayload(Booking b, String reason) {
+        return payload(b).put("reason", reason).put("amountPaise", b.amountPaise()).put("currency", b.currency());
     }
 
     private void failedEvent(Booking b, Code code, String reason, TriggerData data) {

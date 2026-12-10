@@ -137,7 +137,7 @@ public class DeadlineSweep {
                 transitions.apply(due.bookingId(), Trigger.RESERVE_REJECTED,
                         TriggerData.failure(null, "RESERVE_DEADLINE"));
             }
-            case MISSING_EVENT -> throw new IllegalArgumentException("not a deadline");
+            case MISSING_EVENT, REFUND_OBLIGATION -> throw new IllegalArgumentException("not a deadline");
         }
     }
 }

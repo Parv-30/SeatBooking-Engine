@@ -55,6 +55,13 @@ public class SweepStore {
             case MISSING_EVENT -> new Query("b.status IN ('AWAITING_PAYMENT','PAYMENT_UNKNOWN') "
                     + "AND b.payment_requested_at < now() - ? * interval '1 millisecond'",
                     "b.payment_requested_at + ? * interval '1 millisecond'");
+            // ? = how long the booking row has been untouched. A cancelled booking owes nothing once its refund is
+            // settled, and never had anything to wait for if the decision refunds nothing
+            case REFUND_OBLIGATION -> new Query("(b.status IN ('COMPENSATING','REFUND_PENDING') "
+                    + "OR (b.status IN ('CANCELLATION_PENDING','CANCELLED') AND b.refund_status IS DISTINCT FROM 'SETTLED' "
+                    + "AND (b.cancellation->>'" + BookingStore.CANCELLATION_REFUND_KEY + "')::bigint > 0)) "
+                    + "AND b.updated_at < now() - ? * interval '1 millisecond'",
+                    "b.updated_at + ? * interval '1 millisecond'");
         };
     }
 
@@ -102,6 +109,17 @@ public class SweepStore {
     /** The sweep did what it had to: forget the claim. */
     public void done(UUID bookingId, Sweep sweep) {
         jdbc.update("DELETE FROM sweep_state WHERE booking_id = ? AND sweep = ?", bookingId, sweep.name());
+    }
+
+    /**
+     * Look again after as long as the booking has been untouched, kept between {@code min} and {@code max}: looks at an
+     * unchanged booking are then twice as far apart each time, up to {@code max}, and a change starts over.
+     */
+    public void laterByAge(UUID bookingId, Sweep sweep, int failures, Duration min, Duration max) {
+        jdbc.update("UPDATE sweep_state s SET failures = ?, next_at = clock_timestamp() + least(greatest("
+                + "clock_timestamp() - b.updated_at, ? * interval '1 millisecond'), ? * interval '1 millisecond') "
+                + "FROM booking b WHERE b.booking_id = s.booking_id AND s.booking_id = ? AND s.sweep = ?",
+                failures, min.toMillis(), max.toMillis(), bookingId, sweep.name());
     }
 
     /** Look again after {@code delay}; {@code failures} is the count to remember (0 after a good look). */

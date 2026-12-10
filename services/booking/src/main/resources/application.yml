@@ -33,9 +33,9 @@ spring:
   task:
     scheduling:
       pool:
-        # the saga, deadline and missing-event sweeps each get a thread: a slow Seat or Payment call in one of them
-        # must not delay the seat flag of another
-        size: 3
+        # the saga, deadline, missing-event and refund obligation sweeps each get a thread: a slow Seat or Payment call
+        # in one of them must not delay the seat flag of another
+        size: 4
 
 server:
   shutdown: graceful
@@ -90,6 +90,9 @@ booking:
   missing-event:
     after: 60s            # a payment requested this long ago with no outcome: ask Payment
     recheck: 10s
+  refund-obligation:
+    after: 60s            # a booking owed a refund and untouched this long: read Payment's record
+    max-backoff: 5m
   sweep:
     batch: 100
     budget: 4s            # per sweep and tick; what does not fit stays due, in order

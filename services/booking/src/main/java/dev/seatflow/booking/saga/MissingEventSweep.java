@@ -54,6 +54,7 @@ public class MissingEventSweep {
     private final BookingStore bookings;
     private final BookingTransitions transitions;
     private final PaymentClient payment;
+    private final RefundRecord refunds;
     private final TransactionTemplate tx;
     private final SagaAlerts alerts;
     private final MeterRegistry meters;
@@ -66,7 +67,8 @@ public class MissingEventSweep {
     private final Duration confirmAfter;
 
     public MissingEventSweep(SweepStore sweeps, SagaStore sagas, BookingStore bookings, BookingTransitions transitions,
-            PaymentClient payment, PlatformTransactionManager transactions, SagaAlerts alerts, MeterRegistry meters,
+            PaymentClient payment, RefundRecord refunds, PlatformTransactionManager transactions, SagaAlerts alerts,
+            MeterRegistry meters,
             @Value("${booking.saga.sweep.enabled:true}") boolean enabled, @Value("${booking.sweep.batch:100}") int batch,
             @Value("${booking.sweep.budget:4s}") Duration budget,
             @Value("${booking.missing-event.after:60s}") Duration after,
@@ -77,6 +79,7 @@ public class MissingEventSweep {
         this.bookings = bookings;
         this.transitions = transitions;
         this.payment = payment;
+        this.refunds = refunds;
         this.tx = new TransactionTemplate(transactions);
         this.alerts = alerts;
         this.meters = meters;
@@ -184,26 +187,7 @@ public class MissingEventSweep {
             }
         }
         if (p.refund() != null && bookings.lock(id).orElseThrow().status() == BookingStatus.COMPENSATING) {
-            refund(id, p);
-        }
-    }
-
-    /** What the refund's own events said while the booking was still waiting for its payment. */
-    private void refund(UUID id, PaymentState p) {
-        String status = p.refund().status();
-        switch (status) {
-            case "SETTLED" -> transitions.apply(id, Trigger.REFUND_SETTLED,
-                    TriggerData.refund(p.paymentId(), status, p.refund().amountPaise()));
-            // also a refund rejected at creation: the booking stays COMPENSATING until a person resolves it (RFC 5.1)
-            case "FAILED_ESCALATED" -> transitions.apply(id, Trigger.REFUND_OTHER,
-                    TriggerData.refund(p.paymentId(), status, null));
-            case "REQUESTED", "PENDING", "UNKNOWN" -> {
-                transitions.apply(id, Trigger.REFUND_CREATED, TriggerData.refund(p.paymentId(), "REQUESTED", null));
-                if (!"REQUESTED".equals(status)) {
-                    transitions.apply(id, Trigger.REFUND_OTHER, TriggerData.refund(p.paymentId(), status, null));
-                }
-            }
-            default -> alerts.raise("refund_status_unknown", id, "payment reports an unknown refund status");
+            refunds.apply(id, p);
         }
     }
 }

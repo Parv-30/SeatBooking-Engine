@@ -59,6 +59,7 @@ public final class StubSeat implements AutoCloseable {
     private final java.util.Set<UUID> confirmed = ConcurrentHashMap.newKeySet();
     private final java.util.Set<UUID> expired = ConcurrentHashMap.newKeySet();
     private volatile int dropConfirmReplies;
+    private volatile int dropReleaseReplies;
     private volatile Runnable beforeConfirmAnswer;
 
     /** Runs once, after the next confirm committed in Seat and before it is answered. */
@@ -116,6 +117,11 @@ public final class StubSeat implements AutoCloseable {
     /** The next reserve is committed in Seat (rows exist) but the reply is lost: the connection just closes. */
     public void commitButDropNextReserveReply() {
         dropReplies++;
+    }
+
+    /** The next release is done in Seat (rows gone) but the reply is lost: the connection just closes. */
+    public void commitButDropNextReleaseReply() {
+        dropReleaseReplies++;
     }
 
     /** The next confirm is committed in Seat but the reply is lost: the connection just closes. */
@@ -361,6 +367,11 @@ public final class StubSeat implements AutoCloseable {
             return;
         }
         released.keySet().forEach(rows::remove);
+        if (dropReleaseReplies > 0) {
+            dropReleaseReplies--;
+            exchange.close(); // released, no reply
+            return;
+        }
         echo.set("released", seatList(released));
         echo.set("alreadyReleased", seatList(already));
         serveWithEcho(exchange, released.isEmpty() ? "release-already" : "release-ok", bookingId, echo);
