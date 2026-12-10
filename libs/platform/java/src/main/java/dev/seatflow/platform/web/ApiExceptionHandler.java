@@ -6,12 +6,17 @@ import org.slf4j.LoggerFactory;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.core.annotation.Order;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.RecoverableDataAccessException;
+import org.springframework.dao.TransientDataAccessException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
+import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.transaction.TransactionSystemException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -53,6 +58,18 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         // The code is a constant; the message is the status text, never exception text.
         String message = status == null ? "request failed" : status.getReasonPhrase();
         return ResponseEntity.status(e.status()).body(new ErrorBody(e.code(), message));
+    }
+
+    /**
+     * The database is away or cannot take the work right now (no connection, lost connection, timeout, lock): 503,
+     * so the caller (also the payment provider with its webhook) knows to come back.
+     */
+    @ExceptionHandler({CannotCreateTransactionException.class, DataAccessResourceFailureException.class,
+            TransientDataAccessException.class, RecoverableDataAccessException.class, TransactionSystemException.class})
+    ResponseEntity<ErrorBody> databaseUnavailable(Exception e) {
+        Failures.log(LOG, e);
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .body(new ErrorBody("DB_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE.getReasonPhrase()));
     }
 
     @ExceptionHandler(Exception.class)
