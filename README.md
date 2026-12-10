@@ -40,7 +40,7 @@ saga, failure and recovery), `CLAUDE.md` (rules and invariants).
 | Seat Service and Waiting Room (Go) | done; the large k6 load run is still to do |
 | Ledger payment provider (merchant API, webhooks, refunds, failure tests) | done; provider failure suite passes (`docs/ledger/provider-failure-tests.md`) |
 | Payment service (create payment, Ledger client and worker, signed webhooks, matching and settlement, refunds, admin retries) | done and tested against a stub of the Ledger; the first run against the real Ledger in Compose is CI's smoke job |
-| Booking (state machine, checkout and cancel sagas) and Notification (tickets) | in progress: checkout confirms seats and issues tickets, tested against stubs of Seat and Payment; cancellation and Notification to do |
+| Booking (state machine, checkout and cancel sagas) and Notification (tickets) | in progress: checkout confirms seats and issues tickets, customer cancel refunds by slab, tested against stubs of Seat and Payment; Notification to do |
 | Audit, Catalog and TMDB seeding, customer site, admin console, Kubernetes and the final load test | planned |
 
 ## Tests and CI
@@ -75,7 +75,7 @@ make reset         # stop and delete all data
 Local endpoints: Postgres `localhost:5432` (db `seatflow`), Redis `localhost:6379`, Kafka `localhost:9092`,
 Keycloak `http://localhost:8080` (realm `seatflow`), Seat Service `http://127.0.0.1:8090`, Waiting Room
 `http://127.0.0.1:8091`, Booking `http://127.0.0.1:8092`, Payment `http://127.0.0.1:8093`, Notification
-`http://127.0.0.1:8094` (Payment serves `/internal/v1/payments`, `/internal/v1/refund-policies/active`, the signed `/v1/provider/webhooks` and `/admin/**`; Booking serves `POST|GET /v1/bookings` and `POST /v1/bookings/{id}/pay`, payment and seat events confirm the seats and issue tickets (`GET /v1/bookings/{id}/tickets`), deadline and missing-event sweeps cover lost events and timeouts, no cancel yet; Notification is still a skeleton with only `/actuator/health`). Dev users `customer1`, `customer2`, `admin1`, `support1`; passwords come from
+`http://127.0.0.1:8094` (Payment serves `/internal/v1/payments`, `/internal/v1/refund-policies/active`, the signed `/v1/provider/webhooks` and `/admin/**`; Booking serves `POST|GET /v1/bookings` and `POST /v1/bookings/{id}/pay`, payment and seat events confirm the seats and issue tickets (`GET /v1/bookings/{id}/tickets`), deadline, missing-event and refund obligation sweeps cover lost events and timeouts, the owner cancels with `GET /v1/bookings/{id}/cancellation-quote` and `POST /v1/bookings/{id}/cancel`; Notification is still a skeleton with only `/actuator/health`). Dev users `customer1`, `customer2`, `admin1`, `support1`; passwords come from
 `deploy/compose/.env` (copied from `.env.example` by `make env`, which also generates the admission key pair and the ticket signing key; never commit `.env`).
 Each Java service has its own Keycloak client (`seatflow-booking`, `seatflow-payment`, `seatflow-notification`; role
 `service`, client credentials only) with its secret in `.env` (`make env` adds missing ones); `seatflow-svc` is for smoke
