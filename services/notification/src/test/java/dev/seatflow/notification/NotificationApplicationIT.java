@@ -77,14 +77,16 @@ class NotificationApplicationIT {
     void migrationsApplyAsOwnerAndASecondStartChangesNothing() throws SQLException {
         start().close();
         List<String> history = history();
-        assertThat(history).hasSize(2);
+        assertThat(history).hasSize(3);
         assertThat(history.get(0)).startsWith("1|messaging|true|");
         assertThat(history.get(1)).startsWith("2|protect schema history|true|");
+        assertThat(history.get(2)).startsWith("3|notification|true|");
         assertThat(asAdmin("SELECT tablename || ':' || tableowner FROM pg_tables WHERE schemaname = '"
                 + SERVICE + "' ORDER BY tablename"))
                 .containsExactly(
                         "aggregate_seq:" + SERVICE + "_owner",
                         "flyway_schema_history:" + SERVICE + "_owner",
+                        "notification:" + SERVICE + "_owner",
                         "outbox:" + SERVICE + "_owner",
                         "processed_event:" + SERVICE + "_owner");
 
