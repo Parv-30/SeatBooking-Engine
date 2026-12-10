@@ -112,8 +112,13 @@ class ConfirmCrashIT {
         UUID id = h.paying("hold-dup-settled", "A1", "A2");
         ConsumerRecord<String, byte[]> event = Events.settled(id, h.paymentId(id), h.amount(id), false);
 
+        double stale = staleSettlements();
         h.deliver(event);
         h.deliver(event);
+        // the redelivery stopped at the inbox: it never reached the booking grid, which would also have absorbed it
+        assertThat(staleSettlements()).isEqualTo(stale);
+        assertThat(h.jdbc.queryForObject("SELECT count(*) FROM processed_event WHERE event_id = ?", Integer.class,
+                java.util.UUID.fromString(eventId(event)))).isEqualTo(1);
         h.deliver(Events.settled(id, h.paymentId(id), h.amount(id), false)); // the same fact under a new eventId
         h.sweepUntilQuiet(3);
         h.deliver(Events.settled(id, h.paymentId(id), h.amount(id), false)); // and after the confirm
@@ -121,6 +126,47 @@ class ConfirmCrashIT {
 
         assertThat(h.seat.confirmCalls(id)).hasSize(1);
         assertConfirmedOnce(id);
+    }
+
+    private static double staleSettlements() {
+        return h.app.getBean(io.micrometer.core.instrument.MeterRegistry.class).find("booking_stale_triggers_total")
+                .tag("trigger", "SETTLED_MATCH").counters().stream().mapToDouble(c -> c.count()).sum();
+    }
+
+    private static String eventId(ConsumerRecord<String, byte[]> record) {
+        try {
+            return JSON.readTree(record.value()).path("eventId").asText();
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    /** A consumed event's id is the causation id of what it causes. */
+    @Test
+    void whatAnEventCausesNamesItAsItsCause() throws Exception {
+        UUID id = h.confirming("hold-causation", "A1", "A2");
+        ConsumerRecord<String, byte[]> event = Events.seatsConfirmed(id, h.versions(id));
+
+        h.deliver(event);
+
+        assertThat(h.jdbc.queryForList("SELECT body->>'causationId' FROM outbox WHERE aggregate_id = ? "
+                + "AND body->>'type' IN ('BookingConfirmed', 'TicketsIssued')", String.class, id.toString()))
+                .containsExactly(eventId(event), eventId(event));
+        h.voidAllTickets();
+    }
+
+    /** A SeatsConfirmed that names every stored version but not every seat of the booking confirms nothing. */
+    @Test
+    void aConfirmationOfOnlyPartOfTheSeatsConfirmsNothing() throws Exception {
+        UUID id = h.confirming("hold-part", "A1", "A2");
+        h.jdbc.update("UPDATE booking_seat SET ownership_version = NULL WHERE booking_id = ? AND seat_id = 'A2'", id);
+        ConsumerRecord<String, byte[]> event = Events.seatsConfirmed(id, h.versions(id));
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> h.deliver(event))
+                .isInstanceOf(dev.seatflow.platform.inbox.ImpossibleEventException.class);
+
+        assertThat(h.status(id)).isEqualTo("CONFIRMING_SEATS");
+        assertThat(h.tickets(id)).isZero();
     }
 
     /** Carried item (e): ids in TicketsIssued, and no ticket token in any event or log line. */

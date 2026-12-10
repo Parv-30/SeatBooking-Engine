@@ -101,7 +101,12 @@ public final class PaymentStack {
                 "--spring.kafka.listener.auto-startup=false", "--seatflow.outbox.relay.enabled=false",
                 "--KEYCLOAK_ISSUER=" + ISSUER,
                 "--KEYCLOAK_JWKS_URL=http://127.0.0.1:" + JWKS.getAddress().getPort() + "/jwks"));
-        args.addAll(List.of(extra));
+        // a repeated argument would be joined into "a,b" by Spring: drop the default it replaces
+        for (String argument : extra) {
+            String name = argument.substring(0, argument.indexOf('=') + 1);
+            args.removeIf(existing -> existing.startsWith(name));
+            args.add(argument);
+        }
         return new SpringApplicationBuilder(PaymentApplication.class).run(args.toArray(new String[0]));
     }
 

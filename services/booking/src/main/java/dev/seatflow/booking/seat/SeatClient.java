@@ -123,7 +123,9 @@ public class SeatClient {
             return ConfirmResult.RETRY;
         }
         if (a.status == 200) {
-            return ConfirmResult.CONFIRMED;
+            // only an answer that names this booking counts; anything else is "no answer" and Seat is asked again
+            return a.body != null && bookingId.toString().equals(a.body.path("bookingId").asText(null))
+                    ? ConfirmResult.CONFIRMED : ConfirmResult.RETRY;
         }
         if (a.status == 401 || a.status == 408 || a.status == 425 || a.status == 429) {
             return ConfirmResult.RETRY;

@@ -59,6 +59,12 @@ public final class StubSeat implements AutoCloseable {
     private final java.util.Set<UUID> confirmed = ConcurrentHashMap.newKeySet();
     private final java.util.Set<UUID> expired = ConcurrentHashMap.newKeySet();
     private volatile int dropConfirmReplies;
+    private volatile Runnable beforeConfirmAnswer;
+
+    /** Runs once, after the next confirm committed in Seat and before it is answered. */
+    public void beforeNextConfirmAnswer(Runnable action) {
+        beforeConfirmAnswer = action;
+    }
     private final String expectedToken;
     private volatile Duration reservedUntilIn = Duration.ofMinutes(10);
     private volatile int unauthorized;
@@ -304,6 +310,11 @@ public final class StubSeat implements AutoCloseable {
             return;
         }
         boolean again = !confirmed.add(bookingId);
+        Runnable meanwhile = beforeConfirmAnswer;
+        beforeConfirmAnswer = null;
+        if (meanwhile != null) {
+            meanwhile.run();
+        }
         if (dropConfirmReplies > 0) {
             dropConfirmReplies--;
             exchange.close(); // committed, no reply

@@ -228,6 +228,11 @@ public class BookingStore {
                 + "WHERE booking_id = ? AND card_token IS NOT NULL", bookingId);
     }
 
+    /** The database's clock: the one deadlines are compared with. */
+    public Instant dbNow() {
+        return jdbc.queryForObject("SELECT now()", OffsetDateTime.class).toInstant();
+    }
+
     /** Reads and row-locks a booking for the rest of the transaction. */
     @Transactional(propagation = Propagation.MANDATORY)
     public Optional<Booking> lock(UUID bookingId) {

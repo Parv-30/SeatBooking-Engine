@@ -30,6 +30,12 @@ spring:
     bootstrap-servers: ${KAFKA_BROKERS}
   lifecycle:
     timeout-per-shutdown-phase: 20s
+  task:
+    scheduling:
+      pool:
+        # the saga, deadline and missing-event sweeps each get a thread: a slow Seat or Payment call in one of them
+        # must not delay the seat flag of another
+        size: 3
 
 server:
   shutdown: graceful
@@ -77,6 +83,15 @@ booking:
 
   pay-margin: 60s      # RFC 0002 section 3: pay_by = reservedUntil - 60 s
   flag-lead: 45s       # RFC 0002 section 3: this close to reservedUntil an unfinished booking keeps its seats
+  reserve-hard-cap: 15m   # Seat's RESERVE_HARD_CAP; unknown deadline = reservedUntil + this - unknown-margin
+  unknown-margin: 60s
+  unpaid-grace: 30s       # B9: this long after reservedUntil with nobody asking to pay
+  confirm-redrive-after: 10s
+  missing-event:
+    after: 60s            # a payment requested this long ago with no outcome: ask Payment
+    recheck: 10s
+  sweep:
+    batch: 100
   saga:
     lease: 30s
     inline-budget: 3s  # RFC 0002 6.2: one inline reserve attempt, then the client polls (0 = none)

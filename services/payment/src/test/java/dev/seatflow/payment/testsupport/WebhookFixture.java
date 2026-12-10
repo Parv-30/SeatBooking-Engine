@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -15,8 +16,11 @@ public final class WebhookFixture implements AutoCloseable {
     public final WorkerFixture w;
     public final MismatchVerifier verifier;
 
-    public WebhookFixture() throws IOException {
-        w = new WorkerFixture("--provider.webhook-secrets=" + Webhooks.SECRET + "," + Webhooks.SECOND);
+    public WebhookFixture(String... extra) throws IOException {
+        List<String> args = new ArrayList<>(List.of("--provider.webhook-secrets=" + Webhooks.SECRET + ","
+                + Webhooks.SECOND));
+        args.addAll(List.of(extra));
+        w = new WorkerFixture(args.toArray(new String[0]));
         verifier = w.app.getBean(MismatchVerifier.class);
     }
 

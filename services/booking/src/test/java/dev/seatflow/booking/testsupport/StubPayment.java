@@ -2,6 +2,7 @@ package dev.seatflow.booking.testsupport;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
@@ -53,6 +54,26 @@ public final class StubPayment implements AutoCloseable {
     private int port;
 
     private volatile Runnable beforeCreateAnswer;
+    private final Map<String, ObjectNode> reports = new ConcurrentHashMap<>();
+    private final List<String> reads = new CopyOnWriteArrayList<>();
+
+    /**
+     * What by-booking answers for this booking (shape of Payment's {@code PaymentDetail}), for a payment the stub
+     * already holds or a new one. The returned node is live: a test adds what its case needs.
+     */
+    public ObjectNode report(UUID bookingId, String status, long amountPaise) {
+        UUID paymentId = payments.computeIfAbsent(bookingId.toString(), id -> UUID.randomUUID());
+        ObjectNode report = JSON.createObjectNode().put("paymentId", paymentId.toString())
+                .put("bookingId", bookingId.toString()).put("status", status).put("amountPaise", amountPaise)
+                .put("currency", "INR").put("refundForced", false);
+        reports.put(bookingId.toString(), report);
+        return report;
+    }
+
+    /** How often by-booking was asked about this booking. */
+    public long reads(UUID bookingId) {
+        return reads.stream().filter(bookingId.toString()::equals).count();
+    }
 
     /** Runs once, after the next create arrived and before it is answered (what happens while a call is in flight). */
     public void beforeNextCreateAnswer(Runnable action) {
@@ -107,6 +128,12 @@ public final class StubPayment implements AutoCloseable {
         if (exchange.getRequestMethod().equals("GET")) {
             String bookingId = path.substring(path.lastIndexOf('/') + 1);
             UUID paymentId = payments.get(bookingId);
+            reads.add(bookingId);
+            ObjectNode report = reports.get(bookingId);
+            if (report != null) {
+                reply(exchange, 200, report.toString());
+                return;
+            }
             if (paymentId == null) {
                 reply(exchange, 404, "{\"code\":\"PAYMENT_NOT_FOUND\",\"message\":\"Not Found\"}");
                 return;

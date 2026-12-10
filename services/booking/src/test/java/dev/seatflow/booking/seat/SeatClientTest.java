@@ -207,7 +207,8 @@ class SeatClientTest {
 
     @Test
     void confirmClassification() {
-        answer(200, null);
+        status = 200;
+        body = "{\"bookingId\":\"" + BOOKING + "\",\"seats\":[],\"alreadyConfirmed\":false}";
         assertThat(client.confirm(BOOKING, VERSIONS)).isEqualTo(ConfirmResult.CONFIRMED);
         assertThat(requests).containsExactly("POST /internal/v1/reservations/" + BOOKING + "/confirm");
         assertThat(bodies.get(0)).isEqualTo("{\"ownershipVersions\":{\"A1\":101,\"A2\":102}}");
@@ -224,6 +225,13 @@ class SeatClientTest {
             String[] parts = e.getKey().split(" ");
             answer(Integer.parseInt(parts[0]), parts[1]);
             assertThat(client.confirm(BOOKING, VERSIONS)).as(e.getKey()).isEqualTo(e.getValue());
+        }
+        // a 200 that does not name this booking is no confirmation: ask again
+        for (String unusable : java.util.List.of("", "not json", "{}",
+                "{\"bookingId\":\"" + java.util.UUID.randomUUID() + "\"}")) {
+            status = 200;
+            body = unusable;
+            assertThat(client.confirm(BOOKING, VERSIONS)).as(unusable).isEqualTo(ConfirmResult.RETRY);
         }
     }
 

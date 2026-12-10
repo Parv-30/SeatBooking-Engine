@@ -10,6 +10,7 @@ import dev.seatflow.platform.inbox.InboxGuard;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.UUID;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.springframework.kafka.annotation.KafkaListener;
@@ -56,7 +57,7 @@ public class SeatEventConsumer {
             if (CONFIRMED.equals(type)) {
                 requireOwnSeats(bookingId, payload);
             }
-            transitions.apply(bookingId, trigger, TriggerData.NONE);
+            transitions.apply(bookingId, trigger, TriggerData.NONE.causedBy(event.eventId()));
         });
     }
 
@@ -70,7 +71,8 @@ public class SeatEventConsumer {
         for (JsonNode seat : payload.path("seats")) {
             confirmed.put(seat.path("seatId").asText(), seat.path("ownershipVersion").asLong());
         }
-        if (!confirmed.equals(held)) {
+        // every seat of the booking, each at the version Booking holds: never a confirm of part of it
+        if (!confirmed.equals(held) || !confirmed.keySet().equals(new TreeSet<>(bookings.seatIds(bookingId)))) {
             throw new ImpossibleEventException("SeatsConfirmed names other seats or versions than booking " + bookingId);
         }
     }
