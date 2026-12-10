@@ -121,6 +121,8 @@ class NotificationIT {
     @BeforeEach
     void emptyTheMailbox() throws Exception {
         smtp.up = true;
+        smtp.refuseRecipientsWith = 0;
+        smtp.refusals.set(0);
         CONTEXT_FAILURES.set(0);
         mailhog("DELETE", "/api/v1/messages");
     }
@@ -192,15 +194,69 @@ class NotificationIT {
                 .put("reason", "SEATS_EXPIRED").put("amountPaise", 25000).put("currency", "INR"));
         publish("booking.events", UUID.randomUUID(), "BookingCancelled", id, payload(id).put("showId", "show-1"));
         publish("booking.events", UUID.randomUUID(), "BookingRefunded", id, payload(id).put("refundedPaise", 25000));
-        publish("payment.events", UUID.randomUUID(), "RefundSettled", UUID.randomUUID(), payload(id)
-                .put("refundId", UUID.randomUUID().toString()).put("paymentId", UUID.randomUUID().toString())
-                .put("amountPaise", 25000).put("ledgerTransactionId", UUID.randomUUID().toString()));
+        publishRefundSettled(id);
         // not a mail
         publish("booking.events", UUID.randomUUID(), "TicketsIssued", id, payload(id));
 
         await("all kinds", () -> rows(id).equals(List.of("CANCELLED:SENT", "COMPENSATING:SENT", "CONFIRMED:SENT",
                 "EXPIRED:SENT", "FAILED:SENT", "REFUNDED:SENT", "REFUND_SETTLED:SENT")));
         assertThat(messages()).hasSize(6);
+    }
+
+    @Test
+    void aCompensationRefundIsAnnouncedOnce() throws Exception {
+        // REFUNDED, and COMPENSATING for a settlement Booking has not processed yet
+        for (String status : List.of("REFUNDED", "COMPENSATING")) {
+            mailhog("DELETE", "/api/v1/messages");
+            UUID id = booking(status, ADDRESS);
+            publishRefundSettled(id);
+            await("the closed settlement notice", () -> rows(id).equals(List.of("REFUND_SETTLED:SENT")));
+            assertThat(messages()).as(status).isEmpty();
+            publish("booking.events", UUID.randomUUID(), "BookingRefunded", id,
+                    payload(id).put("refundedPaise", 25000));
+            await("the refund mail", () -> rows(id).equals(List.of("REFUNDED:SENT", "REFUND_SETTLED:SENT")));
+            settle();
+            assertThat(messages()).as(status).hasSize(1);
+            assertThat(subject(messages().get(0))).isEqualTo("SeatFlow: your booking has been refunded");
+        }
+    }
+
+    @Test
+    void aCustomerCancelRefundIsAnnouncedWhenItSettles() throws Exception {
+        for (String status : List.of("CANCELLATION_PENDING", "CANCELLED")) {
+            mailhog("DELETE", "/api/v1/messages");
+            UUID id = booking(status, ADDRESS);
+            publishRefundSettled(id);
+            await("the refund mail", () -> rows(id).equals(List.of("REFUND_SETTLED:SENT")));
+            assertThat(messages()).as(status).hasSize(1);
+            assertThat(subject(messages().get(0))).isEqualTo("SeatFlow: your refund is complete");
+        }
+    }
+
+    @Test
+    void aRecipientRefusedForGoodIsGivenUpAndTheAddressStaysOutOfTheLog(CapturedOutput output) throws Exception {
+        smtp.refuseRecipientsWith = 550;
+        UUID id = booking("FAILED_PAYMENT", ADDRESS);
+        publish("booking.events", UUID.randomUUID(), "BookingFailed", id, payload(id));
+        await("undeliverable", () -> rows(id).equals(List.of("FAILED:UNDELIVERABLE")));
+        assertThat(retries(id)).isZero();
+        assertThat(smtp.refusals.get()).isEqualTo(1);
+        settle();
+        assertThat(smtp.refusals.get()).as("not tried again").isEqualTo(1);
+        assertThat(output.getAll()).contains("recipient_rejected").doesNotContain(ADDRESS);
+    }
+
+    @Test
+    void aTemporaryRecipientRefusalIsRetried(CapturedOutput output) throws Exception {
+        smtp.refuseRecipientsWith = 450;
+        UUID id = booking("FAILED_PAYMENT", ADDRESS);
+        publish("booking.events", UUID.randomUUID(), "BookingFailed", id, payload(id));
+        await("two failed attempts", () -> retries(id) >= 2);
+        assertThat(rows(id)).containsExactly("FAILED:PENDING");
+        smtp.refuseRecipientsWith = 0;
+        await("the mail", () -> rows(id).equals(List.of("FAILED:SENT")));
+        assertThat(messages()).hasSize(1);
+        assertThat(output.getAll()).doesNotContain(ADDRESS);
     }
 
     @Test
@@ -213,6 +269,16 @@ class NotificationIT {
     }
 
     // ---- fixtures ----
+
+    private static void publishRefundSettled(UUID bookingId) throws Exception {
+        publish("payment.events", UUID.randomUUID(), "RefundSettled", UUID.randomUUID(), payload(bookingId)
+                .put("refundId", UUID.randomUUID().toString()).put("paymentId", UUID.randomUUID().toString())
+                .put("amountPaise", 25000).put("ledgerTransactionId", UUID.randomUUID().toString()));
+    }
+
+    private static String subject(JsonNode mail) {
+        return mail.path("Content").path("Headers").path("Subject").get(0).asText();
+    }
 
     private static UUID confirmedBooking() {
         return booking("CONFIRMED", ADDRESS);
@@ -359,10 +425,16 @@ class NotificationIT {
         return container;
     }
 
-    /** A TCP forwarder to MailHog's SMTP port; while down it closes every connection before the greeting. */
+    /**
+     * A TCP forwarder to MailHog's SMTP port. While down it closes every connection before the greeting; with
+     * {@code refuseRecipientsWith} set it answers itself and refuses every recipient with that code, quoting the
+     * address as real servers do.
+     */
     private static final class Forwarder implements AutoCloseable {
 
         volatile boolean up = true;
+        volatile int refuseRecipientsWith;
+        final AtomicInteger refusals = new AtomicInteger();
         private final ServerSocket server;
 
         Forwarder(String host, int port) throws IOException {
@@ -375,6 +447,11 @@ class NotificationIT {
                             client.close();
                             continue;
                         }
+                        int code = refuseRecipientsWith;
+                        if (code != 0) {
+                            Thread.ofVirtual().start(() -> refuse(client, code));
+                            continue;
+                        }
                         Socket target = new Socket(host, port);
                         pipe(client, target);
                         pipe(target, client);
@@ -383,6 +460,34 @@ class NotificationIT {
                     }
                 }
             });
+        }
+
+        private void refuse(Socket client, int code) {
+            try (client) {
+                var in = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(client.getInputStream(), StandardCharsets.US_ASCII));
+                var out = client.getOutputStream();
+                say(out, "220 stub ready");
+                for (String line = in.readLine(); line != null; line = in.readLine()) {
+                    String command = line.toUpperCase(java.util.Locale.ROOT);
+                    if (command.startsWith("RCPT")) {
+                        refusals.incrementAndGet();
+                        say(out, code + " <" + ADDRESS + "> mailbox unavailable");
+                    } else if (command.startsWith("QUIT")) {
+                        say(out, "221 bye");
+                        return;
+                    } else {
+                        say(out, "250 ok");
+                    }
+                }
+            } catch (IOException e) {
+                // the client went away
+            }
+        }
+
+        private static void say(java.io.OutputStream out, String line) throws IOException {
+            out.write((line + "\r\n").getBytes(StandardCharsets.US_ASCII));
+            out.flush();
         }
 
         private static void pipe(Socket from, Socket to) {

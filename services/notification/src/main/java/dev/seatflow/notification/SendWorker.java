@@ -4,11 +4,14 @@ import dev.seatflow.platform.web.CorrelationFilter;
 import dev.seatflow.platform.work.Backoff;
 import dev.seatflow.platform.work.LeaseClaims;
 import io.micrometer.core.instrument.MeterRegistry;
+import jakarta.mail.MessagingException;
 import jakarta.mail.internet.MimeMessage;
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
+import org.eclipse.angus.mail.smtp.SMTPAddressFailedException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -17,15 +20,20 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.event.ContextClosedEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mail.MailSendException;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
  * Sends what is owed. Each row is leased (any number of replicas), its facts are read from Booking at send time, and a
- * failure of Booking or SMTP only backs the row off (500 ms doubling to 5 min) and alerts; nothing is given up. A
- * confirmation whose booking is no longer {@code CONFIRMED} is closed without a mail. A process that dies between
- * the SMTP accept and the {@code SENT} update sends that mail again: at least once, never lost.
+ * failure of Booking or SMTP backs the row off (500 ms doubling to 5 min) and alerts. The one thing given up is a mail
+ * whose recipient the server refuses for good (550, 551 or 553 to {@code RCPT TO}): it becomes {@code UNDELIVERABLE}.
+ * A process that dies between the SMTP accept and the {@code SENT} update sends that mail again: at least once.
+ *
+ * <p>Two mails are closed unsent when the booking's state shows they are not wanted: a confirmation of a booking no
+ * longer {@code CONFIRMED}, and {@code REFUND_SETTLED} of a booking the customer did not cancel (a compensation's
+ * refund is announced by {@code REFUNDED}).
  *
  * <p>Logs carry ids, kinds and exception types only: a mail exception's message can quote the address.
  */
@@ -35,6 +43,8 @@ public class SendWorker {
     private static final Logger LOG = LoggerFactory.getLogger(SendWorker.class);
     private static final String TABLE = "notification";
     private static final String DUE = "status = 'PENDING' AND next_retry_at <= clock_timestamp()";
+    /** RFC 5321 answers that mean this mailbox will not take mail. Others (a relay or sender problem) are retried. */
+    private static final Set<Integer> NO_SUCH_RECIPIENT = Set.of(550, 551, 553);
 
     private final NotificationStore notifications;
     private final BookingClient bookings;
@@ -106,8 +116,7 @@ public class SendWorker {
 
     private void send(NotificationStore.Pending row) {
         BookingContext booking = bookings.context(row.bookingId());
-        if (row.kind() == NotificationKind.CONFIRMED && !"CONFIRMED".equals(booking.status())) {
-            // cancelled before the ticket mail went out: the cancellation mail is the one that matters now
+        if (!wanted(row.kind(), booking.status())) {
             notifications.sent(row.id(), owner);
             LOG.atInfo().addKeyValue("bookingId", row.bookingId()).addKeyValue("kind", row.kind().name())
                     .log("mail no longer wanted, closed");
@@ -118,10 +127,41 @@ public class SendWorker {
         if (!claims.extend(TABLE, "id", row.id(), owner, lease)) {
             return; // another worker has the row now
         }
-        mail.send(message);
+        try {
+            mail.send(message);
+        } catch (MailSendException e) {
+            if (!recipientRefused(e)) {
+                throw e;
+            }
+            notifications.undeliverable(row.id(), owner);
+            alert(row, "recipient_rejected", e);
+            return;
+        }
         notifications.sent(row.id(), owner);
         meters.counter("notification_sent_total", "kind", row.kind().name()).increment();
         LOG.atInfo().addKeyValue("bookingId", row.bookingId()).addKeyValue("kind", row.kind().name()).log("mail sent");
+    }
+
+    private static boolean wanted(NotificationKind kind, String status) {
+        return switch (kind) {
+            // cancelled before the ticket mail went out: the cancellation mail is the one that matters now
+            case CONFIRMED -> "CONFIRMED".equals(status);
+            // "not cancelled" rather than "is REFUNDED": Booking may not have processed the settlement yet
+            case REFUND_SETTLED -> "CANCELLATION_PENDING".equals(status) || "CANCELLED".equals(status);
+            default -> true;
+        };
+    }
+
+    private static boolean recipientRefused(MailSendException failure) {
+        for (Exception message : failure.getMessageExceptions()) {
+            for (Exception next = message; next instanceof MessagingException chain; next = chain.getNextException()) {
+                if (next instanceof SMTPAddressFailedException refused
+                        && NO_SUCH_RECIPIENT.contains(refused.getReturnCode())) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private void alert(NotificationStore.Pending row, String type, RuntimeException e) {
