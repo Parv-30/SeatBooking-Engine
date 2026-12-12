@@ -22,7 +22,8 @@ env: ## create deploy/compose/.env if missing; add generated dev keys/secrets th
 >  grep -q '^TICKET_KEYS_JSON_B64=' $$f || go run tools/devkeys/main.go -ticket >> $$f; \
 >  grep -q '^SVC_CLIENT_SECRET=' $$f || echo 'SVC_CLIENT_SECRET=change-me-dev-only-svc-secret' >> $$f; \
 >  for s in booking payment notification; do v="$${s^^}_CLIENT_SECRET"; \
->    grep -q "^$$v=" $$f || echo "$$v=change-me-dev-only-$$s-client-secret" >> $$f; done
+>    grep -q "^$$v=" $$f || echo "$$v=change-me-dev-only-$$s-client-secret" >> $$f; done; \
+>  grep -q '^RECONCILE_DB_PASSWORD=' $$f || echo 'RECONCILE_DB_PASSWORD=change-me-dev-only-reconcile' >> $$f
 # Ledger secrets are random and written only to .env. Never echo a value.
 > @set -e; f=deploy/compose/.env; \
 >  has() { grep -q "^$$1=" $$f; }; \
@@ -99,6 +100,7 @@ lint: env ## gofmt, go vet, shell syntax and compose validation
 > $(COMPOSE) --profile core --profile ledger config | grep -E '^ +LEDGER_API_LEGACY_ENABLED: "false"$$' > /dev/null
 > ! $(COMPOSE) --profile core --profile ledger config | grep -E 'target: 8084$$' > /dev/null
 > $(COMPOSE) -f deploy/compose/docker-compose.loadtest.yml --profile core config -q
+> $(COMPOSE) -f deploy/compose/docker-compose.reconcile.yml --profile core --profile ledger config -q
 
 schema-compat: ## fail on backward-incompatible event schema changes (BASE=origin/main)
 > bash tools/schema-compat.sh $(or $(BASE),origin/main)
@@ -108,5 +110,9 @@ loadtest: ## k6 spike on the hot show (k6 runs outside Compose; needs the loadte
 > @f=loadtest/.generated/users.json; if [ ! -f $$f ] || [ -n "$$(find $$f -mmin +90 2>/dev/null)" ]; then echo "minting loadtest tokens (users.json missing or older than 90 minutes)"; (cd loadtest && go run ./tokens); fi
 > cd loadtest && k6 run $(or $(SCRIPT),hot-show.js)
 
-reconcile: ## post-run check: loadtest/invariants.sql + Redis-vs-Postgres comparison; exit 1 on any discrepancy (SHOW=id[,id] limits the Redis comparison)
-> cd tools/reconcile && go run . $(if $(SHOW),-show $(SHOW),)
+# The binary is built and then run, not "go run", which turns every failure into exit 1: the tool exits 1 on
+# a discrepancy and 2 when it could not run. It is built into .tmp/ (gitignored). MONEY=1 first publishes
+# ledger-service on loopback, unless PROVIDER_API_URL names another provider.
+reconcile: $(if $(MONEY),$(if $(PROVIDER_API_URL),,env)) ## post-run check: seats (SHOW=id[,id]) or, with MONEY=1, money and bookings (K1-K10); exit 1 discrepancy, 2 could not run
+> $(if $(MONEY),$(if $(PROVIDER_API_URL),,$(COMPOSE) -f deploy/compose/docker-compose.reconcile.yml --profile core --profile ledger up -d --no-deps --no-build --wait ledger-service))
+> @cd tools/reconcile && { go build -o ../../.tmp/reconcile.exe . || exit 2; } && ../../.tmp/reconcile.exe $(if $(MONEY),-money,$(if $(SHOW),-show $(SHOW),))

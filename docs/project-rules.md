@@ -149,7 +149,7 @@ pom.xml             Maven parent and reactor (Spring Boot 4.1.3, Java 21) for li
   /compose          docker-compose.yml with profiles; docker-compose.loadtest.yml (override: static JWKS, SEAT_DEV_SEED=1, higher hold concurrency; never part of core)
   /helm             charts for kind/k3d
 /loadtest           k6 scripts (hot-show.js, waiting-room.js), invariants.sql, tokens/ (Go module: JWT + admission token minter), README.md, results/ (real runs only)
-/tools              seed scripts, TMDB importer, reconcile/ (Go module: post-load-test invariants + Redis-vs-Postgres check)
+/tools              seed scripts, TMDB importer, reconcile/ (Go module: post-load-test invariants + Redis-vs-Postgres check; -money: K1-K10; its integration test runs its own Postgres container)
                     checks/ (infrastructure + per-service smoke checks), keycloak/ (dev user seeding), devkeys/ (admission key pair), ci/trivycoverage (CI: the offline Trivy listing covers Maven's dependencies), schema-compat.sh
 /docs               spec, plans, ADRs, rfcs/, ledger/ (Ledger verification records, `provider-failure-tests.md`), deferred-scope.md
 ```
@@ -179,8 +179,11 @@ make lint          # gofmt, go vet (all Go modules), shell syntax, compose valid
 make test-int      # Go integration tests (-tags integration) against the running stack (pauses the service containers meanwhile), then mvn -B verify (Java *IT use Testcontainers, so Docker is required)
 make schema-compat # event schema backward-compatibility vs BASE (default origin/main)
 make loadtest      # k6 (outside Compose) on the hot show: SCRIPT=hot-show.js|waiting-room.js, VUS=, RAMP_S=, HOLD_S=; needs the loadtest override up and a seeded show (loadtest/README.md); k6 must be installed
-make reconcile     # loadtest/invariants.sql + Redis-vs-Postgres comparison (Postgres wins, nothing repaired); exit 1 on any discrepancy; SHOW=id limits the Redis comparison
+make reconcile     # loadtest/invariants.sql + Redis-vs-Postgres comparison (Postgres wins, nothing repaired); exit 1 on any discrepancy, 2 if it could not run; SHOW=id limits the Redis comparison
+make reconcile MONEY=1  # money and booking invariants K1-K10 (RFC 0002 section 13); needs core + ledger up and traffic drained; same exit codes
 ```
+
+`reconcile MONEY=1` reads the `seat`, `booking` and `payment` schemas with the SELECT-only role `reconcile_ro` (`RECONCILE_DB_PASSWORD`, or `RECONCILE_DB_URL`) and the provider only through `/v1/reports/*` with `PROVIDER_API_KEY`. It first publishes `ledger-service` on `127.0.0.1:8097` (`docker-compose.reconcile.yml`; the next `make up-ledger` removes the port); with `PROVIDER_API_URL` set it touches no container. The role is created only when the Postgres volume is first initialised, so an existing stack needs `make reset`. A provider answer that is partial or in doubt (a run not `COMPLETED`, still 429 after retries, an unreadable page) is exit 2, never clean. `make` reports the tool's exit code only in its `Error N` message; scripts that need it run the built tool.
 
 `make up-ledger` (core plus the ledger profile) and `make smoke-ledger` (provider checks, `tools/checks/ledger.sh`; needs the ledger profile up) exist, and `make -C services/ledger failure-test` runs the provider failure suite (`services/ledger/failure`, its own Compose project `t17fail`, kills containers on purpose, about 16 min and 2 GB, never touches the `seatflow` project); `smoke` stays core only. A second stack beside the first uses `SEATFLOW_ENV_FILE`, `SEATFLOW_PROJECT` and `SEATFLOW_COMPOSE_OVERRIDE` (honoured by `tools/lib.sh`); the Compose file hard-codes the `seatflow/*:dev` image tags and the Redis 6379 / Kafka 9092 host ports, so an override must change them. `make env` must have run once for the ledger secrets (`down`, `reset`, `ps`, `logs`, `smoke` and `test-int` run it first). Targets `up-obs`, `seed` are added by later sub-projects; do not stub them earlier. The Ledger's standalone stack has its own targets: `make -C services/ledger env up smoke-test`, then `make -C services/ledger down` (also deletes its data volumes).
 

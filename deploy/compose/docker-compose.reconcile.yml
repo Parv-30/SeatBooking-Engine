@@ -1,0 +1,9 @@
+# Publishes the provider's API on loopback for `make reconcile MONEY=1`, which reads its report
+# endpoints with the merchant key. Never part of the core or ledger profile by itself:
+#   docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/docker-compose.reconcile.yml \
+#     --profile core --profile ledger up -d --no-deps ledger-service
+# The next `make up-ledger` removes the port again.
+services:
+  ledger-service:
+    ports:
+      - "127.0.0.1:${RECONCILE_LEDGER_HOST_PORT:-8097}:8080"

@@ -1,6 +1,8 @@
-// Command reconcile checks seat ownership after a load test (or any time).
+// Command reconcile checks seat ownership after a load test (or any time), and
+// with -money the money and booking invariants.
 //
 //	reconcile [-show S[,S...]] [-sql loadtest/invariants.sql]
+//	reconcile -money
 //
 // It runs loadtest/invariants.sql against Postgres (read-only transaction) and
 // compares every Redis `hold:{show}:*` key with seat_booking (Postgres wins:
@@ -8,6 +10,12 @@
 // found, 2 could not run. Settings come from SEAT_DB_URL, REDIS_ADDR and
 // REDIS_PASSWORD, falling back to deploy/compose/.env (gitignored) against the
 // local Compose stack. Secrets are never printed.
+//
+// -money checks K1 to K10 of RFC 0002 section 13 (money.go). It reads the seat,
+// booking and payment schemas with the SELECT-only role (RECONCILE_DB_URL, or
+// reconcile_ro with RECONCILE_DB_PASSWORD) and the provider only through its
+// report API (PROVIDER_API_URL, PROVIDER_API_KEY). Same exit status; an answer
+// that is partial or in doubt is 2, never 0.
 package main
 
 import (
@@ -34,12 +42,26 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	showFlag := fs.String("show", "", "comma-separated show ids to compare in Redis/seat_booking (default: all); invariants are always global")
 	sqlPath := fs.String("sql", "", "path to invariants.sql (default: loadtest/invariants.sql found upwards from the working directory)")
+	money := fs.Bool("money", false, "check the money and booking invariants K1-K10 instead of seat ownership")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	fail := func(format string, a ...any) int {
 		fmt.Fprintf(stderr, "reconcile: "+format+"\n", a...)
 		return 2
+	}
+	if fs.NArg() > 0 {
+		return fail("unexpected argument %q", fs.Arg(0))
+	}
+	if *money {
+		if *showFlag != "" || *sqlPath != "" {
+			return fail("-money takes neither -show nor -sql: it always reads everything")
+		}
+		cfg, err := moneySettings()
+		if err != nil {
+			return fail("%v", err)
+		}
+		return runMoney(cfg, stdout, stderr)
 	}
 
 	path := *sqlPath

@@ -35,6 +35,24 @@ ALTER DEFAULT PRIVILEGES FOR ROLE ${svc}_owner IN SCHEMA ${svc} GRANT USAGE, SEL
 SQL
 done
 
+# tools/reconcile reads the money schemas with one SELECT-only role (RFC 0002 section 13). The tables are
+# created later by each service's migrations, so the grant is a default privilege of their owner. Without
+# the password (a test that does not reconcile) there is no role.
+if [ -n "${RECONCILE_DB_PASSWORD:-}" ]; then
+  run_sql <<SQL
+CREATE ROLE reconcile_ro LOGIN CONNECTION LIMIT 5 PASSWORD '${RECONCILE_DB_PASSWORD}';
+ALTER ROLE reconcile_ro SET default_transaction_read_only = on;
+SQL
+  for svc in seat booking payment; do
+    run_sql <<SQL
+GRANT USAGE ON SCHEMA ${svc} TO reconcile_ro;
+ALTER DEFAULT PRIVILEGES FOR ROLE ${svc}_owner IN SCHEMA ${svc} GRANT SELECT ON TABLES TO reconcile_ro;
+SQL
+  done
+else
+  echo "RECONCILE_DB_PASSWORD is not set: role reconcile_ro is not created"
+fi
+
 kc_pw="${KEYCLOAK_DB_PASSWORD:?KEYCLOAK_DB_PASSWORD is not set}"
 run_sql -c "CREATE ROLE keycloak LOGIN PASSWORD '${kc_pw}'"
 run_sql -c "CREATE DATABASE keycloak OWNER keycloak"

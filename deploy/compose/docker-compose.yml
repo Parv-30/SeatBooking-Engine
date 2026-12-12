@@ -23,6 +23,8 @@ services:
       NOTIFICATION_OWNER_PASSWORD: ${NOTIFICATION_OWNER_PASSWORD}
       NOTIFICATION_APP_PASSWORD: ${NOTIFICATION_APP_PASSWORD}
       KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD}
+      # SELECT-only role of tools/reconcile. make env adds it; empty means the role is not created.
+      RECONCILE_DB_PASSWORD: ${RECONCILE_DB_PASSWORD:-}
     ports:
       - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
