@@ -177,10 +177,27 @@ func TestMoneyAgainstRealSchemas(t *testing.T) {
 	const booking, payment = "b0000000-0000-4000-8000-000000000001", "a0000000-0000-4000-8000-000000000001"
 	seedConfirmed(t, d, booking, "A1", payment)
 	postings = append(postings, `{"ledgerTransactionId":"7e000000-0000-4000-8000-000000000001","type":"CHARGE","reference":"`+
-		booking+`","amountMinor":45000,"currency":"INR"}`)
+		booking+`","amountMinor":45000,"currency":"INR","createdAt":"2026-01-01T00:00:00Z"}`)
 	if code, out := reconcile(); code != 0 {
 		t.Fatalf("consistent booking: exit %d\n%s", code, out)
 	}
+
+	// a posting newer than the database snapshot: not a discrepancy, but never "OK" either
+	postings = append(postings, `{"ledgerTransactionId":"7e000000-0000-4000-8000-000000000009","type":"CHARGE",`+
+		`"reference":"b0000000-0000-4000-8000-000000000009","amountMinor":1,"currency":"INR","createdAt":"2099-01-01T00:00:00Z"}`)
+	if code, out := reconcile(); code != 2 || strings.Contains(out, "RECONCILE OK") || strings.Contains(out, "RECONCILE FAILED") {
+		t.Fatalf("traffic not drained: exit %d\n%s", code, out)
+	}
+	postings = postings[:len(postings)-1]
+
+	// the rows the newer checks read: pay_by and reserve_deadline
+	d.exec(t, "payment_app", `INSERT INTO payment (payment_id, booking_id, user_id, amount_paise, pay_by, status,
+		correlation_id, trace_id) VALUES (gen_random_uuid(), 'b0000000-0000-4000-8000-000000000007', 'u1', 1,
+		now() - interval '2 hours', 'INITIATED', 'c', 't')`)
+	if code, out := reconcile(); code != 1 || !strings.Contains(out, "K8 b0000000-0000-4000-8000-000000000007") {
+		t.Fatalf("stuck payment: exit %d\n%s", code, out)
+	}
+	d.exec(t, "payment_app", `DELETE FROM payment WHERE status = 'INITIATED'`)
 
 	// one bad row per query the loader makes
 	d.exec(t, "seat_app", `INSERT INTO seat_booking VALUES ('s1', 'Z9', 'nobody', 2, 'CONFIRMED', 'infinity')`)                    // K2

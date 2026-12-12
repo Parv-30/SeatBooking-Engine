@@ -112,7 +112,11 @@ loadtest: ## k6 spike on the hot show (k6 runs outside Compose; needs the loadte
 
 # The binary is built and then run, not "go run", which turns every failure into exit 1: the tool exits 1 on
 # a discrepancy and 2 when it could not run. It is built into .tmp/ (gitignored). MONEY=1 first publishes
-# ledger-service on loopback, unless PROVIDER_API_URL names another provider.
-reconcile: $(if $(MONEY),$(if $(PROVIDER_API_URL),,env)) ## post-run check: seats (SHOW=id[,id]) or, with MONEY=1, money and bookings (K1-K10); exit 1 discrepancy, 2 could not run
-> $(if $(MONEY),$(if $(PROVIDER_API_URL),,$(COMPOSE) -f deploy/compose/docker-compose.reconcile.yml --profile core --profile ledger up -d --no-deps --no-build --wait ledger-service))
-> @cd tools/reconcile && { go build -o ../../.tmp/reconcile.exe . || exit 2; } && ../../.tmp/reconcile.exe $(if $(MONEY),-money,$(if $(SHOW),-show $(SHOW),))
+# ledger-service on loopback, unless PROVIDER_API_URL (environment or env file) names another provider.
+# SEATFLOW_PROJECT, SEATFLOW_ENV_FILE and SEATFLOW_COMPOSE_OVERRIDE select a second stack, as in tools/lib.sh.
+STACK_COMPOSE = $(COMPOSE) $(if $(SEATFLOW_COMPOSE_OVERRIDE),-f "$(SEATFLOW_COMPOSE_OVERRIDE)") $(if $(SEATFLOW_PROJECT),-p "$(SEATFLOW_PROJECT)") $(if $(SEATFLOW_ENV_FILE),--env-file "$(SEATFLOW_ENV_FILE)")
+PUBLISH_LEDGER = grep -qs '^PROVIDER_API_URL=' "$(or $(SEATFLOW_ENV_FILE),deploy/compose/.env)" || $(STACK_COMPOSE) -f deploy/compose/docker-compose.reconcile.yml --profile core --profile ledger up -d --no-deps --no-build --wait ledger-service
+
+reconcile: $(if $(MONEY),$(if $(PROVIDER_API_URL)$(SEATFLOW_ENV_FILE),,env)) ## post-run check: seats (SHOW=id[,id]) or, with MONEY=1, money and bookings (K1-K10); exit 1 discrepancy, 2 could not run
+> $(if $(MONEY),$(if $(PROVIDER_API_URL),,$(PUBLISH_LEDGER)))
+> @go build -C tools/reconcile -o ../../.tmp/reconcile.exe . || exit 2; ./.tmp/reconcile.exe $(if $(MONEY),-money,$(if $(SHOW),-show $(SHOW),))

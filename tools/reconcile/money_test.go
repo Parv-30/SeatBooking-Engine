@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -27,11 +28,13 @@ const (
 )
 
 func charge(booking string, paise int64) LedgerTxn {
-	return LedgerTxn{ID: "c-" + booking, Type: TxnCharge, Reference: booking, AmountMinor: paise, Currency: "INR"}
+	return LedgerTxn{ID: "c-" + booking, Type: TxnCharge, Reference: booking, AmountMinor: paise, Currency: "INR",
+		CreatedAt: t0.Add(-2 * time.Hour)}
 }
 
 func ledgerRefund(booking string, paise int64) LedgerTxn {
-	return LedgerTxn{ID: "r-" + booking, Type: TxnRefund, Reference: "refund:" + booking, AmountMinor: paise, Currency: "INR"}
+	return LedgerTxn{ID: "r-" + booking, Type: TxnRefund, Reference: "refund:" + booking, AmountMinor: paise, Currency: "INR",
+		CreatedAt: t0.Add(-time.Hour)}
 }
 
 func zeroIntegrity() Integrity {
@@ -76,6 +79,28 @@ func pending(s *Snapshot, status string) *Booking {
 	return &s.Bookings[len(s.Bookings)-1]
 }
 
+// paid gives bNew a SETTLED payment; the caller adds the ledger posting.
+func paid(s *Snapshot, paise int64) *Payment {
+	s.Payments = append(s.Payments, Payment{ID: "p9", BookingID: bNew, Status: "SETTLED", AmountPaise: paise})
+	return &s.Payments[len(s.Payments)-1]
+}
+
+// dead is bNew in a state that must not keep money, charged 45000.
+func dead(s *Snapshot, status string) {
+	pending(s, status).PaymentSettled = true
+	paid(s, 45000)
+	s.Ledger = append(s.Ledger, charge(bNew, 45000))
+}
+
+// refunded adds a settled refund of paise for bNew, consistently on both sides.
+func refunded(s *Snapshot, paise int64) {
+	s.Payments[len(s.Payments)-1].RefundedPaise = paise
+	s.Refunds = append(s.Refunds, Refund{ID: "rf9", PaymentID: "p9", BookingID: bNew, Status: "SETTLED", AmountPaise: paise, CreatedAt: t0})
+	if paise > 0 {
+		s.Ledger = append(s.Ledger, ledgerRefund(bNew, paise))
+	}
+}
+
 func checksOf(fs []Finding) []string {
 	out := []string{}
 	for _, f := range fs {
@@ -101,9 +126,9 @@ func TestCheckMoney(t *testing.T) {
 
 		{"K1 seat row not confirmed", func(s *Snapshot) { s.Seats[0].Status = "PENDING_PAYMENT"; s.Seats[0].ReservedUntil = ptr(t0) }, []string{"K1"}},
 		{"K1 seat row missing", func(s *Snapshot) { s.Seats = nil }, []string{"K1"}},
-		{"K1 payment not settled", func(s *Snapshot) { s.Payments[0].Status = "CAPTURED" }, []string{"K1"}},
-		{"K1 no charge", func(s *Snapshot) { s.Ledger = s.Ledger[1:] }, []string{"K1"}},
-		{"K1 charge of another amount", func(s *Snapshot) { s.Ledger[0].AmountMinor = 100 }, []string{"K1"}},
+		{"K1 payment not settled", func(s *Snapshot) { s.Payments[0].Status = "CAPTURED" }, []string{"K1", "K4"}},
+		{"K1 no charge", func(s *Snapshot) { s.Ledger = s.Ledger[1:] }, []string{"K1", "K4"}},
+		{"K1 charge of another amount", func(s *Snapshot) { s.Ledger[0].AmountMinor = 100 }, []string{"K1", "K4"}},
 
 		{"K2 seat of a booking that does not exist", func(s *Snapshot) { confirmedSeat(s, bNew) }, []string{"K2"}},
 		{"K2 seat of an unpaid booking", func(s *Snapshot) { pending(s, "AWAITING_PAYMENT"); confirmedSeat(s, bNew) }, []string{"K2"}},
@@ -122,9 +147,10 @@ func TestCheckMoney(t *testing.T) {
 			confirmedSeat(s, bNew)
 		}, []string{"K2"}},
 
-		{"K3 charge of an unknown booking", func(s *Snapshot) { s.Ledger = append(s.Ledger, charge(bNew, 100)) }, []string{"K3"}},
+		{"K3 charge of an unknown booking", func(s *Snapshot) { s.Ledger = append(s.Ledger, charge(bNew, 100)) }, []string{"K3", "K4"}},
 		{"K3 charge of an expired booking without refund", func(s *Snapshot) {
 			pending(s, "EXPIRED")
+			paid(s, 45000)
 			s.Ledger = append(s.Ledger, charge(bNew, 45000))
 		}, []string{"K3"}},
 
@@ -134,7 +160,7 @@ func TestCheckMoney(t *testing.T) {
 		{"K4 settled totals differ", func(s *Snapshot) { s.Payments[2].RefundedPaise = 44000 }, []string{"K4"}},
 		{"K4 ledger refund of an unknown payment", func(s *Snapshot) { s.Ledger = append(s.Ledger, ledgerRefund(bNew, 1)) }, []string{"K4"}},
 
-		{"K5 two charges", func(s *Snapshot) { s.Ledger = append(s.Ledger, charge(bOK, 45000)) }, []string{"K5"}},
+		{"K5 two charges", func(s *Snapshot) { s.Ledger = append(s.Ledger, charge(bOK, 45000)) }, []string{"K4", "K5"}},
 		{"K5 two refunds", func(s *Snapshot) {
 			// the two postings add up to what Payment recorded, so only the count is wrong
 			s.Ledger[2].AmountMinor = 30000
@@ -146,7 +172,7 @@ func TestCheckMoney(t *testing.T) {
 		}, []string{"K6"}},
 		{"K6 refunded in part only", func(s *Snapshot) {
 			s.Refunds[1].AmountPaise, s.Payments[2].RefundedPaise, s.Ledger[4].AmountMinor = 40000, 40000, 40000
-		}, []string{"K6"}},
+		}, []string{"K3", "K6"}},
 		{"K6 cancel with a refund due and no row", func(s *Snapshot) {
 			pending(s, "CANCELLED").RefundDuePaise = ptr[int64](100)
 		}, []string{"K6"}},
@@ -174,6 +200,7 @@ func TestCheckMoney(t *testing.T) {
 			// ticket conflict or stopped confirm: no seat row is CONFIRMED, the sweeper already removed them
 			b := pending(s, "CONFIRMING_SEATS")
 			b.ReservedUntil, b.PaymentSettled = ptr(t0.Add(-hardCap-time.Second)), true
+			paid(s, 45000)
 			s.Ledger = append(s.Ledger, charge(bNew, 45000))
 		}, []string{"K8"}},
 		{"K8 pending row past the hard cap", func(s *Snapshot) {
@@ -182,7 +209,8 @@ func TestCheckMoney(t *testing.T) {
 		}, []string{"K8"}},
 		{"K8 refund unsettled for over an hour", func(s *Snapshot) {
 			pending(s, "CANCELLED").RefundDuePaise = ptr[int64](100)
-			s.Payments = append(s.Payments, Payment{ID: "p9", BookingID: bNew, Status: "SETTLED", AmountPaise: 45000, ReservedPaise: 100})
+			paid(s, 45000).ReservedPaise = 100
+			s.Ledger = append(s.Ledger, charge(bNew, 45000))
 			s.Refunds = append(s.Refunds, Refund{ID: "rf9", PaymentID: "p9", BookingID: bNew, Status: "UNKNOWN",
 				AmountPaise: 100, CreatedAt: t0.Add(-2 * time.Hour)})
 		}, []string{"K8"}},
@@ -210,6 +238,90 @@ func TestCheckMoney(t *testing.T) {
 			s.Ledger = append(s.Ledger, charge(bNew, 100), ledgerRefund(bNew, 100))
 		}, []string{"K10"}},
 		{"K10 escalated payment", func(s *Snapshot) { s.Payments[0].Escalated = true }, []string{"K10"}},
+
+		// money given back while the seat stays sold
+		{"C1 confirmed booking fully refunded on both sides", func(s *Snapshot) {
+			s.Payments[0].RefundedPaise = 45000
+			s.Refunds = append(s.Refunds, Refund{ID: "rf1", PaymentID: "p1", BookingID: bOK, Status: "SETTLED", AmountPaise: 45000, CreatedAt: t0})
+			s.Ledger = append(s.Ledger, ledgerRefund(bOK, 45000))
+		}, []string{"K1"}},
+		{"C1 confirmed booking with a requested refund row", func(s *Snapshot) {
+			s.Refunds = append(s.Refunds, Refund{ID: "rf1", PaymentID: "p1", BookingID: bOK, Status: "REQUESTED", AmountPaise: 45000, CreatedAt: t0})
+		}, []string{"K1"}},
+		{"C1 confirmed booking with a ledger refund only", func(s *Snapshot) {
+			s.Ledger = append(s.Ledger, ledgerRefund(bOK, 100))
+		}, []string{"K1", "K4"}},
+		{"C1 confirmed booking with reserved refund money only", func(s *Snapshot) { s.Payments[0].ReservedPaise = 100 }, []string{"K1"}},
+		{"C1 confirming booking with a refund", func(s *Snapshot) {
+			dead(s, "CONFIRMING_SEATS")
+			refunded(s, 45000)
+		}, []string{"K1"}},
+
+		// a refund must cover the charge
+		{"I1 expired booking refunded in full is fine", func(s *Snapshot) { dead(s, "EXPIRED"); refunded(s, 45000) }, nil},
+		{"I1 expired booking refunded 1 paise", func(s *Snapshot) { dead(s, "EXPIRED"); refunded(s, 1) }, []string{"K3"}},
+		{"I1 failed payment with a zero refund row", func(s *Snapshot) { dead(s, "FAILED_PAYMENT"); refunded(s, 0) }, []string{"K3"}},
+		{"I1 unavailable seats refunded in part", func(s *Snapshot) { dead(s, "FAILED_SEATS_UNAVAILABLE"); refunded(s, 44999) }, []string{"K3"}},
+		{"I1 charge of no booking refunded in part", func(s *Snapshot) {
+			paid(s, 45000)
+			s.Ledger = append(s.Ledger, charge(bNew, 45000))
+			refunded(s, 1)
+		}, []string{"K3"}},
+		{"I1 compensating with the refund in flight is fine", func(s *Snapshot) {
+			dead(s, "COMPENSATING")
+			paid := &s.Payments[len(s.Payments)-1]
+			paid.ReservedPaise = 45000
+			s.Refunds = append(s.Refunds, Refund{ID: "rf9", PaymentID: "p9", BookingID: bNew, Status: "PENDING", AmountPaise: 45000, CreatedAt: t0})
+		}, nil},
+
+		// Payment says the money moved, the ledger does not
+		{"I2 settled payment of an expired booking without a charge", func(s *Snapshot) { pending(s, "EXPIRED"); paid(s, 45000) }, []string{"K4"}},
+		{"I2 settled payment of a failed booking with another amount", func(s *Snapshot) {
+			dead(s, "FAILED_PAYMENT")
+			refunded(s, 45000)
+			s.Payments[len(s.Payments)-1].AmountPaise = 46000
+		}, []string{"K4"}},
+		{"I2 settled payment of a confirming booking without a charge", func(s *Snapshot) { pending(s, "CONFIRMING_SEATS"); paid(s, 45000) }, []string{"K4"}},
+		{"I2 zero percent cancel without a charge", func(s *Snapshot) { s.Ledger = s.Ledger[:len(s.Ledger)-1] }, []string{"K4"}},
+		{"I2 mismatched posting missing from the ledger", func(s *Snapshot) {
+			pending(s, "EXPIRED")
+			p := paid(s, 45000)
+			p.Status, p.PostedPaise = "CAPTURED", ptr[int64](100)
+		}, []string{"K4"}},
+		{"I2 charge of a payment neither settled nor posted", func(s *Snapshot) {
+			dead(s, "EXPIRED")
+			refunded(s, 45000)
+			s.Payments[len(s.Payments)-1].Status = "FAILED"
+		}, []string{"K4"}},
+
+		// rows that stopped moving without a saga to show it
+		{"M1 booking left unfinished", func(s *Snapshot) {
+			pending(s, "AWAITING_PAYMENT").ReservedUntil = ptr(t0.Add(-hardCap - time.Second))
+		}, []string{"K8"}},
+		{"M1 booking that never reserved", func(s *Snapshot) {
+			b := pending(s, "PENDING")
+			b.ReservedUntil, b.ReserveDeadline = nil, ptr(t0.Add(-hardCap-time.Second))
+		}, []string{"K8"}},
+		{"M1 booking within its deadline is fine", func(s *Snapshot) { pending(s, "PAYMENT_UNKNOWN") }, nil},
+		{"M1 payment left unfinished", func(s *Snapshot) {
+			pending(s, "EXPIRED")
+			p := paid(s, 45000)
+			p.Status, p.PayBy = "UNKNOWN", ptr(t0.Add(-time.Hour-time.Second))
+		}, []string{"K8"}},
+
+		// Seat's cap is configuration
+		{"M6 a larger hard cap is honoured", func(s *Snapshot) {
+			s.HardCap = time.Hour
+			pending(s, "CONFIRMING_SEATS").ReservedUntil = ptr(t0.Add(-30 * time.Minute))
+			confirmedSeat(s, bNew)
+		}, nil},
+
+		// a posting made after the database snapshot cannot be compared with it
+		{"M2 posting newer than the snapshot", func(s *Snapshot) {
+			late := charge(bNew, 45000)
+			late.CreatedAt = t0.Add(time.Second)
+			s.Ledger = append(s.Ledger, late)
+		}, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -231,7 +343,7 @@ func TestFindingsPrintNoUnsafeText(t *testing.T) {
 	s := clean()
 	s.Quarantine = []Quarantined{{ID: 7, Reason: "bad reason\nRECONCILE OK: someone@example.com"}}
 	var out bytes.Buffer
-	printMoney(&out, s, checkMoney(s))
+	printMoney(&out, s, checkMoney(s), 0)
 	if strings.Contains(out.String(), "\nRECONCILE OK") || strings.Contains(out.String(), "@") {
 		t.Fatalf("free text must be reduced to code characters:\n%s", out.String())
 	}
@@ -259,7 +371,7 @@ func fixtureBody(t *testing.T, name string) string {
 
 const (
 	testKey  = "sk_test_k1_do-not-print"
-	lastPage = `{"items":[{"ledgerTransactionId":"7e000000-0000-4000-8000-000000000002","type":"REFUND","reference":"refund:b0000000-0000-4000-8000-000000000001","amountMinor":100,"currency":"INR"}]}`
+	lastPage = `{"items":[{"ledgerTransactionId":"7e000000-0000-4000-8000-000000000002","type":"REFUND","reference":"refund:b0000000-0000-4000-8000-000000000001","amountMinor":100,"currency":"INR","createdAt":"2026-12-07T10:00:01Z"}]}`
 	healthy  = `{"status":"COMPLETED","entriesImbalanceCount":0,"accountBalanceMismatchCount":0,"currencyMismatchCount":0,"deadWebhookCount":0,"overdueObjectCount":0}`
 )
 
@@ -312,6 +424,7 @@ func TestProviderDoubtsAreErrors(t *testing.T) {
 		"truncated":            {200, `{"items":[`},
 		"no items":             {200, `{}`},
 		"unknown posting type": {200, `{"items":[{"ledgerTransactionId":"1","type":"ADJUSTMENT","reference":"x","amountMinor":1,"currency":"INR"}]}`},
+		"posting without time": {200, `{"items":[{"ledgerTransactionId":"1","type":"CHARGE","reference":"x","amountMinor":1,"currency":"INR"}]}`},
 		"incomplete posting":   {200, `{"items":[{"ledgerTransactionId":"1","type":"CHARGE","reference":"x","currency":"INR"}]}`},
 		"cursor stands still":  {200, `{"items":[{"ledgerTransactionId":"1","type":"CHARGE","reference":"x","amountMinor":1,"currency":"INR"}],"next":"abc"}`},
 		"failed run":           {200, `{"status":"FAILED","deadWebhookCount":0,"overdueObjectCount":0}`},
@@ -391,7 +504,14 @@ func TestMoneyFlagAndSettings(t *testing.T) {
 	for _, name := range []string{"RECONCILE_DB_URL", "RECONCILE_DB_PASSWORD", "PROVIDER_API_KEY", "PROVIDER_API_URL"} {
 		t.Setenv(name, "")
 	}
-	t.Setenv("SEATFLOW_ENV_FILE", "does-not-exist")
+	empty := filepath.Join(t.TempDir(), "empty.env")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SEATFLOW_ENV_FILE", empty)
+	for _, name := range []string{"RESERVE_HARD_CAP", "RECONCILE_LEDGER_HOST_PORT", "POSTGRES_HOST_PORT"} {
+		t.Setenv(name, "")
+	}
 	if code := run([]string{"-money"}, &out, &errOut); code != 2 {
 		t.Fatalf("no settings: exit %d, want 2 (%s)", code, errOut.String())
 	}
@@ -404,7 +524,27 @@ func TestMoneyFlagAndSettings(t *testing.T) {
 	t.Setenv("RECONCILE_DB_PASSWORD", "pw")
 	t.Setenv("PROVIDER_API_KEY", testKey)
 	cfg, err := moneySettings()
-	if err != nil || !strings.HasPrefix(cfg.dbURL, "postgres://reconcile_ro:pw@") || cfg.providerURL != defaultProviderURL || cfg.lag != reportLag {
+	if err != nil || !strings.HasPrefix(cfg.dbURL, "postgres://reconcile_ro:pw@") || cfg.providerURL != "http://127.0.0.1:8097" || cfg.lag != reportLag {
 		t.Fatalf("cfg=%+v err=%v", cfg.providerURL, err)
+	}
+
+	// a second stack: everything comes from its own env file
+	second := filepath.Join(t.TempDir(), "second.env")
+	if err := os.WriteFile(second, []byte("RECONCILE_LEDGER_HOST_PORT=8197\nRESERVE_HARD_CAP=1h\nPOSTGRES_HOST_PORT=5999\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SEATFLOW_ENV_FILE", second)
+	cfg, err = moneySettings()
+	if err != nil || cfg.providerURL != "http://127.0.0.1:8197" || cfg.hardCap != time.Hour || !strings.Contains(cfg.dbURL, ":5999/") {
+		t.Fatalf("second stack: url=%q cap=%v err=%v", cfg.providerURL, cfg.hardCap, err)
+	}
+	t.Setenv("RESERVE_HARD_CAP", "soon")
+	if _, err := moneySettings(); err == nil {
+		t.Fatal("an unreadable RESERVE_HARD_CAP must not be replaced by the default")
+	}
+	t.Setenv("RESERVE_HARD_CAP", "")
+	t.Setenv("SEATFLOW_ENV_FILE", filepath.Join(t.TempDir(), "missing.env"))
+	if _, err := moneySettings(); err == nil {
+		t.Fatal("a named env file that cannot be read must be an error")
 	}
 }

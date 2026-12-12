@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // loadDotEnv reads SEATFLOW_ENV_FILE (a second stack) if set, else
@@ -53,18 +54,25 @@ func readEnvFile(path string, out map[string]string) bool {
 	return true
 }
 
-// defaultProviderURL is ledger-service as deploy/compose/docker-compose.reconcile.yml publishes it.
-const defaultProviderURL = "http://127.0.0.1:8097"
-
 // moneySettings resolves `reconcile -money`'s settings: the environment first, then the .env file.
 func moneySettings() (moneyConfig, error) {
+	if path := os.Getenv("SEATFLOW_ENV_FILE"); path != "" && !readEnvFile(path, map[string]string{}) {
+		return moneyConfig{}, errors.New("cannot read SEATFLOW_ENV_FILE")
+	}
 	env := loadDotEnv()
 	setting := func(name string) string { return first(os.Getenv(name), env[name]) }
 	cfg := moneyConfig{
 		dbURL:       setting("RECONCILE_DB_URL"),
-		providerURL: first(setting("PROVIDER_API_URL"), defaultProviderURL),
+		providerURL: first(setting("PROVIDER_API_URL"), "http://127.0.0.1:"+first(setting("RECONCILE_LEDGER_HOST_PORT"), "8097")),
 		providerKey: setting("PROVIDER_API_KEY"),
 		lag:         reportLag,
+	}
+	if v := setting("RESERVE_HARD_CAP"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			return cfg, errors.New("RESERVE_HARD_CAP is not a positive duration")
+		}
+		cfg.hardCap = d
 	}
 	password := setting("RECONCILE_DB_PASSWORD")
 	if cfg.dbURL == "" {

@@ -20,11 +20,12 @@ import (
 // LedgerTxn is one posting of GET /v1/reports/transactions. Reference is the
 // booking id of a CHARGE and "refund:{bookingId}" of a REFUND.
 type LedgerTxn struct {
-	ID          string `json:"ledgerTransactionId"`
-	Type        string `json:"type"`
-	Reference   string `json:"reference"`
-	AmountMinor int64  `json:"amountMinor"`
-	Currency    string `json:"currency"`
+	ID          string    `json:"ledgerTransactionId"`
+	Type        string    `json:"type"`
+	Reference   string    `json:"reference"`
+	AmountMinor int64     `json:"amountMinor"`
+	Currency    string    `json:"currency"`
+	CreatedAt   time.Time `json:"createdAt"`
 }
 
 // Integrity is GET /v1/reports/integrity. The counts are pointers because the
@@ -125,7 +126,7 @@ func (c *providerClient) Transactions(ctx context.Context) ([]LedgerTxn, error) 
 			return nil, fmt.Errorf("provider %s: answer without items", path)
 		}
 		for _, t := range *p.Items {
-			if t.ID == "" || t.Reference == "" || t.Currency == "" || t.AmountMinor <= 0 ||
+			if t.ID == "" || t.Reference == "" || t.Currency == "" || t.AmountMinor <= 0 || t.CreatedAt.IsZero() ||
 				(t.Type != TxnCharge && t.Type != TxnRefund) {
 				return nil, fmt.Errorf("provider %s: posting %q is incomplete or of an unknown type", path, safe(t.ID))
 			}

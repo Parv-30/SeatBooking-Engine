@@ -19,8 +19,11 @@ import (
 // nothing is ever repaired. Run it after traffic has drained.
 
 const (
-	// hardCap is Seat's RESERVE_HARD_CAP: the latest a payment-unknown reservation lives past reserved_until.
+	// hardCap is the default of Seat's RESERVE_HARD_CAP, the latest a payment-unknown reservation lives past
+	// reserved_until. The setting of the same name overrides it, as it does in Seat.
 	hardCap = 15 * time.Minute
+	// paymentStuck is how long past pay_by an unfinished payment may still be resolving.
+	paymentStuck = time.Hour
 	// sagaGrace is how long past its deadline an active saga step may still be running (RFC 0002 6.7).
 	sagaGrace = 5 * time.Minute
 	// refundSlow is Payment's own alert age of an unsettled refund (RFC 0002 5.3).
@@ -55,6 +58,7 @@ type Booking struct {
 	AmountPaise                  int64
 	Seats                        []string
 	ReservedUntil                *time.Time
+	ReserveDeadline              *time.Time
 	PaymentSettled               bool   // payment_settled_at is set
 	RefundDuePaise               *int64 // cancellation.refundPaise
 	UpdatedAt                    time.Time
@@ -75,6 +79,7 @@ type Payment struct {
 	ReservedPaise         int64
 	Escalated             bool // escalated_at is set
 	EscalationReason      string
+	PayBy                 *time.Time
 }
 
 // Refund is a payment.refund row.
@@ -112,6 +117,7 @@ type Snapshot struct {
 	Quarantine []Quarantined
 	Ledger     []LedgerTxn
 	Integrity  Integrity
+	HardCap    time.Duration // Seat's RESERVE_HARD_CAP; 0 means the default
 }
 
 type index struct {
@@ -167,8 +173,29 @@ func total(ts []LedgerTxn) (n int64) {
 	return n
 }
 
+func (s Snapshot) hardCap() time.Duration {
+	if s.HardCap > 0 {
+		return s.HardCap
+	}
+	return hardCap
+}
+
+// comparable drops the postings made after the database snapshot: SeatFlow's side of them was not read, so
+// they would show as discrepancies of traffic in flight. A run that dropped any is never reported clean.
+func comparable(s Snapshot) (Snapshot, int) {
+	all := s.Ledger
+	s.Ledger = nil
+	for _, t := range all {
+		if !t.CreatedAt.After(s.Now) {
+			s.Ledger = append(s.Ledger, t)
+		}
+	}
+	return s, len(all) - len(s.Ledger)
+}
+
 // checkMoney evaluates K1 to K10. The result is sorted by check, then key.
 func checkMoney(s Snapshot) []Finding {
+	s, _ = comparable(s)
 	ix := indexOf(s)
 	var out []Finding
 	add := func(check, key, format string, a ...any) {
@@ -203,9 +230,27 @@ func checkMoney(s Snapshot) []Finding {
 
 type adder func(check, key, format string, a ...any)
 
-// K1: a CONFIRMED booking has confirmed seat rows, a SETTLED payment and a ledger CHARGE of its amount.
+// K1: a CONFIRMED booking has confirmed seat rows, a SETTLED payment and a ledger CHARGE of its amount, and
+// neither it nor a CONFIRMING_SEATS one has any money given back: the seat stays sold.
 func k1(s Snapshot, ix index, add adder) {
 	for _, b := range s.Bookings {
+		if b.Status != "CONFIRMED" && b.Status != "CONFIRMING_SEATS" {
+			continue
+		}
+		p, paid := ix.payments[b.ID]
+		var back []string
+		if len(ix.refunds[b.ID]) > 0 {
+			back = append(back, "a refund row")
+		}
+		if len(ix.ledgerRefunds[b.ID]) > 0 {
+			back = append(back, "a ledger REFUND")
+		}
+		if paid && (p.RefundedPaise > 0 || p.ReservedPaise > 0) {
+			back = append(back, "refund money counted on the payment")
+		}
+		if len(back) > 0 {
+			add("K1", b.ID, "%s but has %s", b.Status, strings.Join(back, ", "))
+		}
 		if b.Status != "CONFIRMED" {
 			continue
 		}
@@ -224,7 +269,7 @@ func k1(s Snapshot, ix index, add adder) {
 				wrong = append(wrong, "seat "+safe(seat)+" is "+safe(r.Status))
 			}
 		}
-		if p, ok := ix.payments[b.ID]; !ok {
+		if !paid {
 			wrong = append(wrong, "no payment")
 		} else if p.Status != "SETTLED" {
 			wrong = append(wrong, "payment is "+safe(p.Status))
@@ -255,7 +300,7 @@ func k2(s Snapshot, ix index, add adder) {
 		switch b.Status {
 		case "CONFIRMED":
 		case "CONFIRMING_SEATS":
-			if b.ReservedUntil == nil || !s.Now.Before(b.ReservedUntil.Add(hardCap)) {
+			if b.ReservedUntil == nil || !s.Now.Before(b.ReservedUntil.Add(s.hardCap())) {
 				add("K2", key, "seat is CONFIRMED but booking %s is still CONFIRMING_SEATS past its deadline", b.ID)
 			}
 		case "CANCELLATION_PENDING", "COMPENSATING":
@@ -268,30 +313,40 @@ func k2(s Snapshot, ix index, add adder) {
 	}
 }
 
-// K3: every ledger CHARGE belongs to a booking that keeps the money for a reason or has a refund tracked.
+// K3: every ledger CHARGE belongs to a booking that keeps the money for a reason, or has refunds that cover it.
+// Any other state, COMPENSATING and REFUND_PENDING included, needs refund rows for the whole charge; a row in any
+// state counts (an unfinished or escalated refund is tracked, and K8 and K10 report those that stop).
 func k3(s Snapshot, ix index, add adder) {
 	for _, t := range s.Ledger {
 		if t.Type != TxnCharge {
 			continue
 		}
 		id := ledgerBooking(t)
-		if len(ix.refunds[id]) > 0 {
-			continue
-		}
 		b, ok := ix.bookings[id]
-		if !ok {
-			add("K3", safe(id), "ledger CHARGE %s of %d has no booking and no refund", safe(t.ID), t.AmountMinor)
+		switch {
+		case !ok:
+		case b.Status == "CONFIRMED", b.Status == "CONFIRMING_SEATS": // K1 refuses any refund here
+			continue
+		case b.Status == "CANCELLATION_PENDING", b.Status == "CANCELLED": // K6 checks what the cancel owes
 			continue
 		}
-		switch b.Status {
-		case "CONFIRMED", "CONFIRMING_SEATS", "CANCELLATION_PENDING", "CANCELLED":
-		default:
-			add("K3", b.ID, "ledger CHARGE of %d but booking is %s with no refund", t.AmountMinor, safe(b.Status))
+		var covered int64
+		for _, r := range ix.refunds[id] {
+			covered += r.AmountPaise
 		}
+		if covered >= total(ix.charges[id]) {
+			continue
+		}
+		state := "has no booking"
+		if ok {
+			state = "is of a " + safe(b.Status) + " booking"
+		}
+		add("K3", safe(id), "ledger CHARGE %s of %d %s and refunds cover only %d", safe(t.ID), t.AmountMinor, state, covered)
 	}
 }
 
-// K4: refunds never exceed what was posted, in Payment and in the ledger, and the settled totals agree.
+// K4: what Payment says was posted is what the ledger charged, in every booking state; refunds never exceed
+// it, in Payment and in the ledger, and the settled totals agree.
 func k4(s Snapshot, ix index, add adder) {
 	for _, p := range s.Payments {
 		posted := p.AmountPaise
@@ -310,6 +365,12 @@ func k4(s Snapshot, ix index, add adder) {
 		}
 		inLedger, charged := total(ix.ledgerRefunds[p.BookingID]), total(ix.charges[p.BookingID])
 		var wrong []string
+		switch {
+		case (p.Status == "SETTLED" || p.PostedPaise != nil) && charged != posted:
+			wrong = append(wrong, fmt.Sprintf("Payment has %d posted but the ledger charged %d", posted, charged))
+		case p.Status != "SETTLED" && p.PostedPaise == nil && charged > 0:
+			wrong = append(wrong, fmt.Sprintf("the ledger charged %d but the payment is %s", charged, safe(p.Status)))
+		}
 		if p.RefundedPaise+p.ReservedPaise > posted || tracked > posted {
 			wrong = append(wrong, fmt.Sprintf("Payment refunds (refunded %d, reserved %d, rows %d) exceed the posted %d",
 				p.RefundedPaise, p.ReservedPaise, tracked, posted))
@@ -325,9 +386,14 @@ func k4(s Snapshot, ix index, add adder) {
 			add("K4", p.BookingID, "%s", strings.Join(wrong, "; "))
 		}
 	}
-	for id, ts := range ix.ledgerRefunds {
-		if _, ok := ix.payments[id]; !ok {
-			add("K4", safe(id), "ledger REFUND of %d has no payment", total(ts))
+	for _, kind := range []struct {
+		name     string
+		postings map[string][]LedgerTxn
+	}{{TxnCharge, ix.charges}, {TxnRefund, ix.ledgerRefunds}} {
+		for id, ts := range kind.postings {
+			if _, ok := ix.payments[id]; !ok {
+				add("K4", safe(id), "ledger %s of %d has no payment", kind.name, total(ts))
+			}
 		}
 	}
 }
@@ -423,8 +489,29 @@ func k8(s Snapshot, ix index, add adder) {
 		}
 	}
 	for _, b := range s.Bookings {
-		if b.Status == "CONFIRMING_SEATS" && (b.ReservedUntil == nil || s.Now.After(b.ReservedUntil.Add(hardCap))) {
-			late[b.ID] = append(late[b.ID], "paid but still CONFIRMING_SEATS past the hard cap")
+		switch b.Status {
+		case "CONFIRMING_SEATS":
+			if b.ReservedUntil == nil || s.Now.After(b.ReservedUntil.Add(s.hardCap())) {
+				late[b.ID] = append(late[b.ID], "paid but still CONFIRMING_SEATS past the hard cap")
+			}
+		case "PENDING", "RESERVING_SEATS", "AWAITING_PAYMENT", "PAYMENT_UNKNOWN":
+			// with or without a saga row to show it
+			until := b.ReservedUntil
+			if until == nil {
+				until = b.ReserveDeadline
+			}
+			if until != nil && s.Now.After(until.Add(s.hardCap())) {
+				late[b.ID] = append(late[b.ID], "still "+b.Status+" past the hard cap")
+			}
+		}
+	}
+	for _, p := range s.Payments {
+		switch p.Status {
+		case "INITIATED", "CAPTURE_PENDING", "UNKNOWN", "CAPTURED":
+			// a mismatched payment stays CAPTURED for good; K10 lists it
+			if p.EscalationReason != "MISMATCH" && p.PayBy != nil && s.Now.After(p.PayBy.Add(paymentStuck)) {
+				late[p.BookingID] = append(late[p.BookingID], "payment is still "+p.Status+" long after pay_by")
+			}
 		}
 	}
 	for _, r := range s.Refunds {
@@ -439,7 +526,7 @@ func k8(s Snapshot, ix index, add adder) {
 		add("K8", safe(id), "%s", strings.Join(why, "; "))
 	}
 	for _, r := range s.Seats {
-		if r.Status == "PENDING_PAYMENT" && (r.ReservedUntil == nil || s.Now.After(r.ReservedUntil.Add(hardCap))) {
+		if r.Status == "PENDING_PAYMENT" && (r.ReservedUntil == nil || s.Now.After(r.ReservedUntil.Add(s.hardCap()))) {
 			add("K8", safe(r.ShowID)+"/"+safe(r.SeatID), "PENDING_PAYMENT row of booking %s is past the hard cap", safe(r.BookingID))
 		}
 	}
@@ -528,10 +615,10 @@ func LoadSnapshot(ctx context.Context, pool *pgxpool.Pool) (Snapshot, error) {
 	if s.Bookings, err = query(ctx, tx, "booking.booking", `SELECT booking_id::text, status, show_id, currency, amount_paise,
 		       reserved_until, payment_settled_at IS NOT NULL,
 		       CASE WHEN jsonb_typeof(cancellation->'refundPaise') = 'number' THEN (cancellation->>'refundPaise')::bigint END,
-		       updated_at
+		       updated_at, reserve_deadline
 		  FROM booking.booking`, func(r pgx.Rows, b *Booking) error {
 		return r.Scan(&b.ID, &b.Status, &b.ShowID, &b.Currency, &b.AmountPaise, &b.ReservedUntil, &b.PaymentSettled,
-			&b.RefundDuePaise, &b.UpdatedAt)
+			&b.RefundDuePaise, &b.UpdatedAt, &b.ReserveDeadline)
 	}); err != nil {
 		return s, err
 	}
@@ -556,10 +643,10 @@ func LoadSnapshot(ctx context.Context, pool *pgxpool.Pool) (Snapshot, error) {
 		return s, err
 	}
 	if s.Payments, err = query(ctx, tx, "payment.payment", `SELECT payment_id::text, booking_id::text, status, amount_paise,
-		       posted_paise, refunded_paise, refund_reserved_paise, escalated_at IS NOT NULL, coalesce(escalation_reason, '')
-		  FROM payment.payment`, func(r pgx.Rows, p *Payment) error {
+		       posted_paise, refunded_paise, refund_reserved_paise, escalated_at IS NOT NULL, coalesce(escalation_reason, ''),
+		       pay_by FROM payment.payment`, func(r pgx.Rows, p *Payment) error {
 		return r.Scan(&p.ID, &p.BookingID, &p.Status, &p.AmountPaise, &p.PostedPaise, &p.RefundedPaise, &p.ReservedPaise,
-			&p.Escalated, &p.EscalationReason)
+			&p.Escalated, &p.EscalationReason, &p.PayBy)
 	}); err != nil {
 		return s, err
 	}
@@ -627,7 +714,8 @@ func collect(ctx context.Context, pool *pgxpool.Pool, provider *providerClient, 
 	return s, nil
 }
 
-func printMoney(w io.Writer, s Snapshot, findings []Finding) {
+// printMoney prints the report; newer is the number of postings left out as newer than the snapshot.
+func printMoney(w io.Writer, s Snapshot, findings []Finding, newer int) {
 	fmt.Fprintln(w, "reconcile: money and booking invariants (RFC 0002 section 13)")
 	fmt.Fprintf(w, "  read: %d bookings, %d seat rows, %d payments, %d refunds, %d tickets, %d ledger postings\n",
 		len(s.Bookings), len(s.Seats), len(s.Payments), len(s.Refunds), len(s.Tickets), len(s.Ledger))
@@ -651,9 +739,15 @@ func printMoney(w io.Writer, s Snapshot, findings []Finding) {
 			fmt.Fprintf(w, "  ... %d more of %s\n", n[f.Check]-maxDetails, f.Check)
 		}
 	}
-	if len(findings) > 0 {
+	if newer > 0 {
+		fmt.Fprintf(w, "  note: %d ledger posting(s) newer than the database snapshot were not checked\n", newer)
+	}
+	switch {
+	case len(findings) > 0:
 		fmt.Fprintf(w, "RECONCILE FAILED: %d discrepancies\n", len(findings))
-	} else {
+	case newer > 0:
+		fmt.Fprintln(w, "RECONCILE INCOMPLETE: traffic has not drained, run again")
+	default:
 		fmt.Fprintln(w, "RECONCILE OK: 0 discrepancies")
 	}
 }
@@ -661,6 +755,7 @@ func printMoney(w io.Writer, s Snapshot, findings []Finding) {
 type moneyConfig struct {
 	dbURL, providerURL, providerKey string
 	secrets                         []string // scrubbed from error messages
+	hardCap                         time.Duration
 	lag, busyWait                   time.Duration
 }
 
@@ -691,10 +786,15 @@ func runMoney(cfg moneyConfig, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
+	s.HardCap = cfg.hardCap
+	_, newer := comparable(s)
 	findings := checkMoney(s)
-	printMoney(stdout, s, findings)
-	if len(findings) > 0 {
+	printMoney(stdout, s, findings, newer)
+	switch {
+	case len(findings) > 0:
 		return 1
+	case newer > 0:
+		return 2
 	}
 	return 0
 }

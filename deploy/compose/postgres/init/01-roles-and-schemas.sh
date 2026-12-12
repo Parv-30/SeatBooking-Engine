@@ -37,7 +37,8 @@ done
 
 # tools/reconcile reads the money schemas with one SELECT-only role (RFC 0002 section 13). The tables are
 # created later by each service's migrations, so the grant is a default privilege of their owner. Without
-# the password (a test that does not reconcile) there is no role.
+# the password (a test that does not reconcile) there is no role. The grant covers whole tables, contact data
+# and card_token included: the tables do not exist yet, so columns cannot be granted here.
 if [ -n "${RECONCILE_DB_PASSWORD:-}" ]; then
   run_sql <<SQL
 CREATE ROLE reconcile_ro LOGIN CONNECTION LIMIT 5 PASSWORD '${RECONCILE_DB_PASSWORD}';
