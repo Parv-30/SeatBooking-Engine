@@ -65,3 +65,9 @@ logging:
     json:
       add:
         service: catalog
+
+catalog:
+  tmdb:
+    base-url: https://api.themoviedb.org
+    # "API Read Access Token". Empty: the bundled made-up movies are used.
+    token: ${TMDB_API_KEY:}
