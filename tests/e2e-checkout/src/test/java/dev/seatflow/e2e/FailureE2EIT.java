@@ -86,7 +86,7 @@ class FailureE2EIT {
     void confirmLost() {
         String customer = customer("e2e-confirm-lost");
         String bookingId = reserved(customer, "e2e-confirm-lost", "A1");
-        STACK.sql("DELETE FROM seat.seat_booking WHERE booking_id = ?", bookingId); // lost, with no event
+        lose(customer, "e2e-confirm-lost", bookingId, "A1");
 
         STACK.pay(customer, bookingId, Stack.CARD_OK);
         STACK.await(customer, bookingId, "REFUNDED", Duration.ofSeconds(120));
@@ -220,6 +220,19 @@ class FailureE2EIT {
         Stack.waitFor(Duration.ofSeconds(90), "the refund to settle", () -> "SETTLED".equals(
                 STACK.booking(customer, bookingId).body().path("refund").path("status").asText()));
         assertThat(STACK.providerPayment(bookingId).path("amountRefundedMinor").asLong()).isEqualTo(22_500);
+    }
+
+    /**
+     * The reservation vanishes on both sides, with no event: Seat never deletes a row and keeps its Redis keys, so
+     * removing the row alone would leave a state that cannot occur (and that reconcile rightly reports).
+     */
+    private static void lose(String customer, String show, String bookingId, String seat) {
+        String holdId = STACK.column("SELECT hold_id FROM booking.booking WHERE booking_id = ?::uuid", bookingId)
+                .getFirst();
+        STACK.sql("DELETE FROM seat.seat_booking WHERE booking_id = ?", bookingId);
+        String keys = "{" + show + "}:";
+        STACK.compose("exec", "-T", "-e", "REDISCLI_AUTH=" + STACK.env("REDIS_PASSWORD"), "redis", "redis-cli", "DEL",
+                "hold:" + keys + seat, "uhold:" + keys + Stack.subject(customer), "holdrec:" + keys + holdId);
     }
 
     private static String bookingId(Stack.Hold hold) {
