@@ -19,13 +19,15 @@ type Deps struct {
 	Auth     *authn.Verifier
 	Handlers *Handlers
 	Checks   map[string]Check
+	// RevokeCallers are the client ids (azp) allowed to revoke a lease; empty admits nobody.
+	RevokeCallers []string
 }
 
 // New returns the service handler wrapped in the correlation/recover/log middleware.
 func New(d Deps) http.Handler {
 	mux := http.NewServeMux()
 	customer := d.Auth.Middleware("customer")
-	service := d.Auth.Middleware("service")
+	service := d.Auth.ClientMiddleware("service", d.RevokeCallers)
 	h := d.Handlers
 	mux.Handle("POST /v1/shows/{showId}/queue", customer(http.HandlerFunc(h.Join)))
 	mux.Handle("GET /v1/shows/{showId}/queue/me", customer(http.HandlerFunc(h.Me)))

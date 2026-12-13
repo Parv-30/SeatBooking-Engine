@@ -113,6 +113,14 @@ kc_svc_token() {
     --data-urlencode "client_secret=$SVC_CLIENT_SECRET" | jget access_token
 }
 
+# kc_booking_token: client-credentials token of seatflow-booking, the client Seat's reservation API and the
+# Waiting Room's lease revocation admit
+kc_booking_token() {
+  curl -fsS -X POST "$KC_BASE/realms/seatflow/protocol/openid-connect/token" \
+    -d grant_type=client_credentials -d client_id=seatflow-booking \
+    --data-urlencode "client_secret=$BOOKING_CLIENT_SECRET" | jget access_token
+}
+
 # http <METHOD> <URL> [token] [json-body] [extra curl args...]
 # Sets HTTP_CODE ("000" when unreachable) and HTTP_BODY.
 HTTP_CODE=""

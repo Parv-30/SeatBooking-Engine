@@ -223,6 +223,7 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	layouts := layout.New(pool)
 	handler := api.New(api.Deps{
 		Log: log, Auth: verifier, Hold: hold.NewHandlers(svc, nil), Reserve: reserve.NewHandlers(reserveSvc),
+		ReservationCallers: cfg.ReservationCallers,
 		Feed: &feed.Handlers{
 			Snap:           &feed.Snapshotter{Shows: layouts, Keys: gate, RDB: rdb, Pool: pool},
 			Hub:            hub,

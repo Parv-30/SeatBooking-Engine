@@ -20,6 +20,7 @@ fi
 c1="$(kc_user_token customer1)"
 c2="$(kc_user_token customer2)"
 svc="$(kc_svc_token)"
+booking_svc="$(kc_booking_token)"
 c1_id="$(jwt_claim "$c1" sub)"
 
 http POST "$SEAT_URL/v1/shows/$SHOW/holds" "" "$(hold_body A1)" -H "Idempotency-Key: $(uuid)"
@@ -49,21 +50,23 @@ reserve_body="$(printf '{"bookingId":"%s","showId":"%s","holdId":"%s","userId":"
 
 http POST "$SEAT_URL/internal/v1/reservations" "$c1" "$reserve_body"
 assert_eq "customer token cannot reserve (403)" "403" "$HTTP_CODE"
-
 http POST "$SEAT_URL/internal/v1/reservations" "$svc" "$reserve_body"
+assert_eq "another service client cannot reserve (403)" "403" "$HTTP_CODE"
+
+http POST "$SEAT_URL/internal/v1/reservations" "$booking_svc" "$reserve_body"
 assert_eq "service reserve is 200" "200" "$HTTP_CODE"
 ov="$(printf '%s' "$HTTP_BODY" | jget seats.0.ownershipVersion)"
 versions="$(printf '{"ownershipVersions":{"A1":%s}}' "${ov:-0}")"
 
-http POST "$SEAT_URL/internal/v1/reservations/$booking/confirm" "$svc" "$versions"
+http POST "$SEAT_URL/internal/v1/reservations/$booking/confirm" "$booking_svc" "$versions"
 assert_eq "confirm is 200" "200" "$HTTP_CODE"
-http POST "$SEAT_URL/internal/v1/reservations/$booking/confirm" "$svc" "$versions"
+http POST "$SEAT_URL/internal/v1/reservations/$booking/confirm" "$booking_svc" "$versions"
 assert_eq "replayed confirm is 200 (idempotent)" "200" "$HTTP_CODE"
 assert_eq "replay reports alreadyConfirmed" "true" "$(printf '%s' "$HTTP_BODY" | jget alreadyConfirmed)"
 
-http DELETE "$SEAT_URL/internal/v1/reservations/$booking" "$svc" "$versions"
+http DELETE "$SEAT_URL/internal/v1/reservations/$booking" "$booking_svc" "$versions"
 assert_eq "release without a reason is refused (400)" "400" "$HTTP_CODE"
-http DELETE "$SEAT_URL/internal/v1/reservations/$booking" "$svc" \
+http DELETE "$SEAT_URL/internal/v1/reservations/$booking" "$booking_svc" \
   "$(printf '{"ownershipVersions":{"A1":%s},"reason":"PAYMENT_FAILED"}' "${ov:-0}")"
 assert_eq "release of a CONFIRMED seat with a non-cancel reason is refused (409)" "409" "$HTTP_CODE"
 

@@ -127,7 +127,9 @@ func generate(c config) (result, error) {
 			"iat": c.Now.Unix(), "exp": c.Now.Add(c.TTL).Unix(),
 			"realm_access": map[string]any{"roles": []string{role}}}
 	}
-	svc, err := signJWT(kid, key, claims("svc-loadtest", "service"))
+	svcClaims := claims("svc-loadtest", "service")
+	svcClaims["azp"] = "seatflow-booking" // Seat admits only this client on the reservation API
+	svc, err := signJWT(kid, key, svcClaims)
 	if err != nil {
 		return result{}, err
 	}

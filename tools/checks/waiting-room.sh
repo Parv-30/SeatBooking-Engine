@@ -19,6 +19,7 @@ fi
 
 c1="$(kc_user_token customer1)"
 svc="$(kc_svc_token)"
+booking_svc="$(kc_booking_token)"
 c1_id="$(jwt_claim "$c1" sub)"
 
 http POST "$WAITING_ROOM_URL/v1/shows/$SHOW/queue" ""
@@ -59,6 +60,8 @@ http DELETE "$SEAT_URL/v1/shows/$SHOW/holds/$hold_id" "$c1"
 http DELETE "$WAITING_ROOM_URL/internal/v1/shows/$SHOW/leases/$c1_id" "$c1"
 assert_eq "customer token cannot revoke a lease (403)" "403" "$HTTP_CODE"
 http DELETE "$WAITING_ROOM_URL/internal/v1/shows/$SHOW/leases/$c1_id" "$svc"
+assert_eq "another service client cannot revoke a lease (403)" "403" "$HTTP_CODE"
+http DELETE "$WAITING_ROOM_URL/internal/v1/shows/$SHOW/leases/$c1_id" "$booking_svc"
 assert_eq "service revokes the lease (200)" "200" "$HTTP_CODE"
 
 http POST "$SEAT_URL/v1/shows/$SHOW/holds" "$c1" "$(hold_body A3)" -H "Idempotency-Key: $(uuid)" -H "X-Admission-Token: $token"

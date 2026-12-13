@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"seatflow/libs/platform/authn"
 )
 
 // Config is the full runtime configuration of the Waiting Room.
@@ -23,6 +25,10 @@ type Config struct {
 	KeycloakIssuer   string
 	KeycloakJWKSURL  string
 	KeycloakAudience string
+
+	// RevokeCallers: WAITING_ROOM_REVOKE_CALLERS, comma-separated client ids (azp) allowed to
+	// revoke a lease (default seatflow-booking).
+	RevokeCallers []string
 
 	AdmissionPrivateKey ed25519.PrivateKey // from ADMISSION_PRIVATE_KEY_B64; never logged
 
@@ -109,6 +115,11 @@ func LoadFrom(get func(string) string) (Config, error) {
 			c.AdmissionPrivateKey = ed25519.PrivateKey(raw)
 		}
 	}
+	callers, err := authn.ParseClients(get("WAITING_ROOM_REVOKE_CALLERS"), "seatflow-booking")
+	if err != nil {
+		errs = append(errs, fmt.Errorf("WAITING_ROOM_REVOKE_CALLERS: %w", err))
+	}
+	c.RevokeCallers = callers
 	if c.AdmissionTTL < time.Second {
 		errs = append(errs, errors.New("ADMISSION_TTL must be at least 1s"))
 	}

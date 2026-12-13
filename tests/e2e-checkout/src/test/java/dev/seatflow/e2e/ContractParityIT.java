@@ -142,7 +142,7 @@ class ContractParityIT {
         }
 
         Stack.Response reserve(Object body) {
-            return STACK.http("POST", STACK.seatUrl() + "/internal/v1/reservations", STACK.serviceToken(), body);
+            return STACK.http("POST", STACK.seatUrl() + "/internal/v1/reservations", STACK.bookingClientToken(), body);
         }
 
         /** Reserves and returns the {@code ownershipVersions} object. */
@@ -164,12 +164,12 @@ class ContractParityIT {
 
         Stack.Response confirm(Map<String, Long> versions) {
             return STACK.http("POST", STACK.seatUrl() + "/internal/v1/reservations/" + bookingId + "/confirm",
-                    STACK.serviceToken(), Map.of("ownershipVersions", versions));
+                    STACK.bookingClientToken(), Map.of("ownershipVersions", versions));
         }
 
         Stack.Response release(Map<String, Long> versions, String reason) {
             return STACK.http("DELETE", STACK.seatUrl() + "/internal/v1/reservations/" + bookingId,
-                    STACK.serviceToken(), Map.of("ownershipVersions", versions, "reason", reason));
+                    STACK.bookingClientToken(), Map.of("ownershipVersions", versions, "reason", reason));
         }
     }
 

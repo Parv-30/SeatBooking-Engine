@@ -24,7 +24,10 @@ type Deps struct {
 	Hold    *hold.Handlers
 	Reserve *reserve.Handlers // optional: nil leaves the internal API unmounted
 	Feed    *feed.Handlers    // optional: nil leaves the live seat map unmounted
-	Checks  map[string]Check  // readiness checks, e.g. postgres, redis, generation
+	// ReservationCallers are the client ids (azp) allowed on the internal
+	// reservation API; empty admits nobody.
+	ReservationCallers []string
+	Checks             map[string]Check // readiness checks, e.g. postgres, redis, generation
 }
 
 // New returns the service handler: /healthz, /readyz and the customer hold API
@@ -45,8 +48,8 @@ func New(d Deps) http.Handler {
 	}
 
 	if d.Reserve != nil {
-		// Service-to-service API (Booking): role service, re-checked in the handler.
-		service := d.Auth.Middleware("service")
+		// Service-to-service API (Booking): role service (re-checked in the handler) and an allow-listed client.
+		service := d.Auth.ClientMiddleware("service", d.ReservationCallers)
 		mux.Handle("POST /internal/v1/reservations", service(http.HandlerFunc(d.Reserve.Reserve)))
 		mux.Handle("POST /internal/v1/reservations/{bookingId}/confirm", service(http.HandlerFunc(d.Reserve.Confirm)))
 		mux.Handle("DELETE /internal/v1/reservations/{bookingId}", service(http.HandlerFunc(d.Reserve.Release)))

@@ -118,3 +118,19 @@ func TestLoadFrom(t *testing.T) {
 		})
 	}
 }
+
+func TestReservationCallers(t *testing.T) {
+	for val, want := range map[string]string{"": "seatflow-booking", "seatflow-booking, other": "seatflow-booking|other"} {
+		m := base()
+		m["SEAT_RESERVATION_CALLERS"] = val
+		c, err := LoadFrom(env(m))
+		if err != nil || strings.Join(c.ReservationCallers, "|") != want {
+			t.Fatalf("%q: %v %v", val, c.ReservationCallers, err)
+		}
+	}
+	m := base()
+	m["SEAT_RESERVATION_CALLERS"] = ","
+	if _, err := LoadFrom(env(m)); err == nil || !strings.Contains(err.Error(), "SEAT_RESERVATION_CALLERS") {
+		t.Fatalf("a list naming no client: %v", err)
+	}
+}

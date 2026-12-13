@@ -42,7 +42,7 @@ func TestGenerateTokensAcceptedByServiceVerifiers(t *testing.T) {
 		t.Fatalf("customer token: %+v %v", u, err)
 	}
 	s, err := v.Verify(ctx, out.Doc.Service)
-	if err != nil || !s.HasRole("service") || s.HasRole("customer") {
+	if err != nil || !s.HasRole("service") || s.HasRole("customer") || s.Client != "seatflow-booking" {
 		t.Fatalf("service token: %+v %v", s, err)
 	}
 	c, err := admission.Verify(pub, out.Doc.Users[6].Admission, now)

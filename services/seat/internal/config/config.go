@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"seatflow/libs/platform/authn"
 )
 
 // Config is the full runtime configuration of the Seat Service.
@@ -25,6 +27,10 @@ type Config struct {
 	AdmissionPublicKeyB64 string
 
 	ListenAddr string
+
+	// ReservationCallers: SEAT_RESERVATION_CALLERS, comma-separated client ids (azp) allowed on
+	// /internal/v1/reservations (default seatflow-booking).
+	ReservationCallers []string
 
 	HoldTTL        time.Duration
 	ReserveBase    time.Duration
@@ -163,6 +169,11 @@ func LoadFrom(get func(string) string) (Config, error) {
 			c.FeedAllowedOrigins = append(c.FeedAllowedOrigins, o)
 		}
 	}
+	callers, err := authn.ParseClients(get("SEAT_RESERVATION_CALLERS"), "seatflow-booking")
+	if err != nil {
+		errs = append(errs, fmt.Errorf("SEAT_RESERVATION_CALLERS: %w", err))
+	}
+	c.ReservationCallers = callers
 	if c.ReserveHardCap < c.ReserveBase {
 		errs = append(errs, errors.New("RESERVE_HARD_CAP must be >= RESERVE_BASE"))
 	}

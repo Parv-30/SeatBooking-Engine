@@ -81,7 +81,7 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	wg.Add(1)
 	go func() { defer wg.Done(); sched.Run(sctx) }()
 
-	handler := api.New(api.Deps{Log: log, Auth: verifier,
+	handler := api.New(api.Deps{Log: log, Auth: verifier, RevokeCallers: cfg.RevokeCallers,
 		Handlers: &api.Handlers{Store: q, Key: cfg.AdmissionPrivateKey, AdmitPerSec: cfg.AdmitPerSec, Log: log},
 		Checks: map[string]api.Check{
 			"redis": func(c context.Context) error { return rdb.Ping(c).Err() },

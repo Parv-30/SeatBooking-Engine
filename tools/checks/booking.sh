@@ -10,7 +10,7 @@ check_java_service booking "$BOOKING_URL" payment
 # The show id is the one of Booking's pricing fixture (services/booking/src/main/resources/pricing-fixture.json).
 SHOW=show-demo-1
 SEATS='["A1","A2"]'
-svc="$(kc_svc_token)"
+svc="$(kc_booking_token)"
 c1="$(kc_user_token customer1)"
 
 # release_show_rows: frees every reservation of the show in Seat through its service API (a leftover of an earlier run

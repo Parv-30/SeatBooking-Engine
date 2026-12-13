@@ -15,6 +15,7 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -51,8 +52,9 @@ type Config struct {
 
 // User is the authenticated caller.
 type User struct {
-	ID    string // JWT sub
-	Roles []string
+	ID     string // JWT sub
+	Client string // JWT azp: the client the token was issued to
+	Roles  []string
 }
 
 // HasRole reports whether the user holds the role.
@@ -172,6 +174,41 @@ func (v *Verifier) Middleware(roles ...string) func(http.Handler) http.Handler {
 	}
 }
 
+// ClientMiddleware requires the role AND a token issued to one of the listed
+// clients (azp), for internal service-to-service routes. It fails closed: an
+// empty list admits nobody.
+func (v *Verifier) ClientMiddleware(role string, clients []string) func(http.Handler) http.Handler {
+	authenticate := v.Middleware(role)
+	return func(next http.Handler) http.Handler {
+		return authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			u, _ := UserFrom(r.Context())
+			if u.Client == "" || !slices.Contains(clients, u.Client) {
+				httpx.WriteError(w, http.StatusForbidden, "FORBIDDEN", "caller not allowed", nil)
+				return
+			}
+			next.ServeHTTP(w, r)
+		}))
+	}
+}
+
+// ParseClients reads a comma-separated allow list of client ids. A blank value
+// means def; a value with no client id in it is an error.
+func ParseClients(value, def string) ([]string, error) {
+	if strings.TrimSpace(value) == "" {
+		value = def
+	}
+	var out []string
+	for _, c := range strings.Split(value, ",") {
+		if c = strings.TrimSpace(c); c != "" {
+			out = append(out, c)
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("authn: the client allow list names no client")
+	}
+	return out, nil
+}
+
 // Verify validates a raw JWT and returns the user.
 func (v *Verifier) Verify(ctx context.Context, raw string) (User, error) {
 	tok, err := jwt.Parse(raw, func(t *jwt.Token) (any, error) {
@@ -198,6 +235,7 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (User, error) {
 		return User{}, errors.New("missing sub")
 	}
 	u := User{ID: sub}
+	u.Client, _ = mc["azp"].(string)
 	if ra, ok := mc["realm_access"].(map[string]any); ok {
 		if rs, ok := ra["roles"].([]any); ok {
 			for _, r := range rs {

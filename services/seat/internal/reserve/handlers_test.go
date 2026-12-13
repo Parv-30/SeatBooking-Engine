@@ -54,7 +54,7 @@ func newJWTEnv(t *testing.T) *jwtEnv {
 
 func (e *jwtEnv) token(t *testing.T, role string) string {
 	t.Helper()
-	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{"iss": issuer, "aud": []string{audience}, "sub": "svc-booking",
+	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{"iss": issuer, "aud": []string{audience}, "sub": "svc-booking", "azp": "seatflow-booking",
 		"exp": time.Now().Add(time.Hour).Unix(), "realm_access": map[string]any{"roles": []string{role}}})
 	tok.Header["kid"] = "k1"
 	s, err := tok.SignedString(e.key)
@@ -82,7 +82,8 @@ func post(h http.Handler, bearer string, body any) *httptest.ResponseRecorder {
 }
 
 func (f *fx) router(env *jwtEnv, svc *reserve.Service) http.Handler {
-	return api.New(api.Deps{Log: quiet(), Auth: env.v, Hold: hold.NewHandlers(nil, nil), Reserve: reserve.NewHandlers(svc)})
+	return api.New(api.Deps{Log: quiet(), Auth: env.v, Hold: hold.NewHandlers(nil, nil), Reserve: reserve.NewHandlers(svc),
+		ReservationCallers: []string{"seatflow-booking"}})
 }
 
 func body(f *fx, h held, booking string) map[string]any {

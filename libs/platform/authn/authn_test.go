@@ -357,3 +357,49 @@ func TestBearerCaseInsensitiveAndChallenge(t *testing.T) {
 		t.Fatalf("code=%d hdr=%q", rec.Code, rec.Header().Get("WWW-Authenticate"))
 	}
 }
+
+func TestClientMiddleware(t *testing.T) {
+	v, key, _ := setup(t)
+	tok := func(azp any) string {
+		return sign(t, key, "k1", claims(func(c jwt.MapClaims) {
+			c["realm_access"] = map[string]any{"roles": []string{"service"}}
+			if azp != nil {
+				c["azp"] = azp
+			}
+		}))
+	}
+	for _, tc := range []struct {
+		name    string
+		allowed []string
+		azp     any
+		want    int
+	}{
+		{"listed", []string{"a", "b"}, "b", 200},
+		{"not listed", []string{"a"}, "b", 403},
+		{"no azp", []string{"a"}, nil, 403},
+		{"azp not a string", []string{"a"}, []string{"a"}, 403},
+		{"empty list admits nobody", nil, "a", 403},
+		{"empty entry does not admit a token without azp", []string{""}, nil, 403},
+	} {
+		h := v.ClientMiddleware("service", tc.allowed)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set("Authorization", "Bearer "+tok(tc.azp))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Errorf("%s: %d, want %d", tc.name, w.Code, tc.want)
+		}
+	}
+}
+
+func TestParseClients(t *testing.T) {
+	for in, want := range map[string]string{"": "def", "  ": "def", "a": "a", " a , b ,": "a|b"} {
+		got, err := ParseClients(in, "def")
+		if err != nil || strings.Join(got, "|") != want {
+			t.Errorf("%q: %v %v, want %s", in, got, err, want)
+		}
+	}
+	if _, err := ParseClients(" , ", "def"); err == nil {
+		t.Error("a list naming no client must be an error")
+	}
+}

@@ -221,10 +221,6 @@ final class Stack {
                 "password", env("DEV_USER_PASSWORD")));
     }
 
-    String serviceToken() {
-        return clientToken("seatflow-svc", env("SVC_CLIENT_SECRET"));
-    }
-
     String bookingClientToken() {
         return clientToken("seatflow-booking", env("BOOKING_CLIENT_SECRET"));
     }
