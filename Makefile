@@ -17,7 +17,7 @@ E2E_CLEAR := POSTGRES_HOST POSTGRES_HOST_PORT POSTGRES_DB POSTGRES_USER POSTGRES
   SEAT_DB_URL SEAT_APP_PASSWORD RECONCILE_DB_URL RECONCILE_DB_PASSWORD PROVIDER_API_URL PROVIDER_API_KEY \
   RESERVE_HARD_CAP
 RACE ?= -race
-GO_MODULES := libs/events libs/platform services/seat services/waiting-room loadtest tools/reconcile tools/devkeys
+GO_MODULES := libs/events libs/platform services/seat services/waiting-room services/audit loadtest tools/reconcile tools/devkeys
 APP_SERVICES := seat waiting-room booking payment notification
 
 .PHONY: test-e2e e2e-run e2e-env e2e-guard help env up up-ledger down reset ps logs smoke smoke-ledger seed-dev-users test test-go test-int test-java lint schema-compat loadtest reconcile
