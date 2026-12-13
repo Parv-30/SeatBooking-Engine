@@ -98,8 +98,12 @@ jobs:
             services/booking/pom.xml
             services/payment/pom.xml
             services/notification/pom.xml
+            tests/e2e-checkout/pom.xml
       - name: unit and Testcontainers integration tests
         run: mvn -B verify
+      # the end-to-end cases need the whole stack (make test-e2e); compiling them here keeps them from going stale
+      - name: compile the end-to-end module
+        run: mvn -B -Pe2e -pl tests/e2e-checkout -am test-compile
       - name: upload test reports
         if: failure()
         uses: actions/upload-artifact@v4
