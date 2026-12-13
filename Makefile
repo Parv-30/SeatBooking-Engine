@@ -16,11 +16,22 @@ E2E_CLEAR := POSTGRES_HOST POSTGRES_HOST_PORT POSTGRES_DB POSTGRES_USER POSTGRES
   PAYMENT_HOST_PORT NOTIFICATION_HOST_PORT AUDIT_HOST_PORT CATALOG_HOST_PORT GATEWAY_HOST_PORT GATEWAY_ALLOWED_ORIGINS FEED_ALLOWED_ORIGINS TMDB_API_KEY CATALOG_SEED_REPUBLISH MAILHOG_HOST_PORT GRAFANA_HOST_PORT PROMETHEUS_HOST_PORT SIM_PUBLIC_HOST_PORT RECONCILE_LEDGER_HOST_PORT \
   SEAT_DB_URL SEAT_APP_PASSWORD RECONCILE_DB_URL RECONCILE_DB_PASSWORD PROVIDER_API_URL PROVIDER_API_KEY \
   RESERVE_HARD_CAP
+# The web targets keep the npm cache, Playwright browsers and temp files in the repo (gitignored) on a
+# developer machine. In CI (CI is set) the tools' own locations are used.
+DEV_CACHE := $(CURDIR)/.tmp/dev-cache
+WEB_TARGETS := web-dev web-check
+ifeq ($(CI),)
+$(WEB_TARGETS): export npm_config_cache := $(DEV_CACHE)/npm
+$(WEB_TARGETS): export PLAYWRIGHT_BROWSERS_PATH := $(DEV_CACHE)/ms-playwright
+$(WEB_TARGETS): export TEMP := $(DEV_CACHE)/tmp
+$(WEB_TARGETS): export TMP := $(DEV_CACHE)/tmp
+$(WEB_TARGETS): export TMPDIR := $(DEV_CACHE)/tmp
+endif
 RACE ?= -race
 GO_MODULES := libs/events libs/platform services/seat services/waiting-room services/audit loadtest tools/reconcile tools/devkeys
 APP_SERVICES := seat waiting-room booking payment notification audit catalog gateway
 
-.PHONY: test-e2e e2e-run e2e-env e2e-guard help env up up-ledger up-obs smoke-obs down reset ps logs smoke smoke-ledger audit-demo seed-dev-users seed test test-go test-int test-java lint test-alerts schema-compat loadtest reconcile
+.PHONY: web-env web-dev web-check test-e2ee2e-run e2e-env e2e-guard help env up up-ledger up-obs smoke-obs down reset ps logs smoke smoke-ledger audit-demo seed-dev-users seed test test-go test-int test-java lint test-alerts schema-compat loadtest reconcile
 
 help: ## list targets
 > @grep -E '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-18s %s\n", $$1, $$2}'
@@ -102,6 +113,19 @@ smoke-obs: env ## observability checks against the running stack (make up-obs fi
 
 smoke-ledger: env ## payment provider checks against the running core + ledger stack (make up-ledger first)
 > bash tools/checks/ledger.sh
+
+web-env: env ## write web/site/.env.local: the card simulator's publishable test key, nothing else
+> @k="$$(sed -n 's/^LEDGER_PUBLISHABLE_KEY=//p' "$(ENV_PATH)" | head -n 1 | tr -d '\r')"; \
+>  [ -n "$$k" ] || { echo "LEDGER_PUBLISHABLE_KEY is missing" >&2; exit 1; }; \
+>  printf 'VITE_LEDGER_PUBLISHABLE_KEY=%s\n' "$$k" > web/site/.env.local
+
+web-dev: ## run the customer site on http://localhost:5173
+> mkdir -p "$(DEV_CACHE)/tmp"
+> cd web/site && npm ci && npm run dev
+
+web-check: ## web lint, typecheck, unit tests and build
+> mkdir -p "$(DEV_CACHE)/tmp"
+> cd web/site && npm ci && npm run lint && npm run typecheck && npm test && npm run build
 
 # The pinned Prometheus image of the obs profile also carries promtool.
 PROMTOOL_IMAGE = $(shell sed -n 's/^ *image: \(prom\/prometheus:.*\)$$/\1/p' deploy/compose/docker-compose.yml)

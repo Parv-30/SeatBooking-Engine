@@ -116,6 +116,28 @@ jobs:
             **/target/failsafe-reports/
           if-no-files-found: ignore
 
+  # The customer website. It needs no backend: unit tests and the build only.
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web/site
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/site/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
   # SeatFlow's fork of the Ledger is a separate Maven build. Its tests read tests/contracts/provider.
   ledger:
     needs: gates
