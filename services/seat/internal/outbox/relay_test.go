@@ -302,3 +302,25 @@ func TestTwoRelaysNeverDeliverSameRowConcurrently(t *testing.T) {
 		t.Fatalf("delivered %d records for %d distinct events, want %d once each", len(recs), len(counts), total)
 	}
 }
+
+func TestRelaySendsTheStoredTraceparentAsAHeader(t *testing.T) {
+	pool := dbtest.Pool(t)
+	topic := newTopic(t, 1)
+	const tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	addEvents(t, pool, "show-trace", topic, 2)
+	if _, err := pool.Exec(context.Background(), `UPDATE outbox SET traceparent = $1 WHERE aggregate_seq = 1`, tp); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := NewRelay(pool, producer(t), RelayConfig{}, quiet()).RunOnce(context.Background()); err != nil || n != 2 {
+		t.Fatalf("RunOnce = %d, %v", n, err)
+	}
+	recs := readAll(t, topic, 2, 20*time.Second)
+	if len(recs) != 2 || header(recs[0], "traceparent") != tp {
+		t.Fatalf("records %d, first header %v", len(recs), recs)
+	}
+	for _, h := range recs[1].Headers {
+		if h.Key == "traceparent" {
+			t.Fatalf("a row without a traceparent got header %q", h.Value)
+		}
+	}
+}

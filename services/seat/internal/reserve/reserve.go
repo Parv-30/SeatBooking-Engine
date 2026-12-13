@@ -54,6 +54,7 @@ import (
 	"seatflow/libs/platform/envx"
 	"seatflow/libs/platform/logx"
 	"seatflow/services/seat/internal/feed"
+	"seatflow/services/seat/internal/metrics"
 	"seatflow/services/seat/internal/outbox"
 	"seatflow/services/seat/internal/redisgate"
 )
@@ -642,6 +643,12 @@ func (s *Service) afterInsertError(ctx context.Context, req Request, seats []str
 	}
 	if err := rows.Err(); err != nil {
 		return Result{}, false, dbErr(ctx, "read conflicting seats", err)
+	}
+	if len(conflicts) > 0 {
+		// Another booking's row stopped this reservation. The holds should never let it get this far.
+		metrics.DoubleBookingPrevented.Inc()
+		logx.FromContext(ctx).Error("double booking prevented", "alert", "double_booking_prevented",
+			"bookingId", req.BookingID, "showId", req.ShowID)
 	}
 	if mine == len(seats) {
 		// A concurrent duplicate of this very booking committed first.

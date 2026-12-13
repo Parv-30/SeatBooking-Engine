@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
+	"go.opentelemetry.io/otel/trace"
 
+	"seatflow/libs/platform/tracing"
 	"seatflow/services/audit/internal/store"
 )
 
@@ -80,8 +82,11 @@ type consumer struct {
 
 func (c *consumer) process(ctx context.Context, r *kgo.Record) {
 	log := c.cfg.Log.With("topic", r.Topic, "partition", r.Partition, "offset", r.Offset, "eventId", header(r, "eventId"))
+	// One span per record, retries included, under the producer's span when the header names one.
+	sctx, span := tracing.Start(tracing.Extract(ctx, header(r, "traceparent")), "audit.append", trace.SpanKindConsumer)
+	defer span.End()
 	for attempt := 1; ; attempt++ {
-		rctx, cancel := context.WithTimeout(ctx, opTimeout)
+		rctx, cancel := context.WithTimeout(sctx, opTimeout)
 		_, err := c.cfg.Receive(rctx, r.Topic, r.Value, r.Headers)
 		cancel()
 		if err == nil {

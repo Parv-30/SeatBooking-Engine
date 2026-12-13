@@ -29,6 +29,7 @@ import (
 	"seatflow/libs/platform/authn"
 	"seatflow/libs/platform/healthcheck"
 	"seatflow/libs/platform/logx"
+	"seatflow/libs/platform/tracing"
 	"seatflow/services/audit/internal/api"
 	"seatflow/services/audit/internal/chain"
 	"seatflow/services/audit/internal/config"
@@ -172,6 +173,16 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 
+	tracingShutdown, err := tracing.Init(ctx, "audit")
+	if err != nil {
+		return err
+	}
+	defer func() { // runs after the consumer stopped: flushes its spans
+		fctx, fcancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer fcancel()
+		_ = tracingShutdown(fctx)
+	}()
+
 	key, err := cfg.SigningKey()
 	if err != nil {
 		return err
@@ -231,7 +242,7 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	go func() { defer wg.Done(); checkpointLoop(ctx, log, pool, cfg, key) }()
 
 	admin := api.NewRouter(st, verifier.Middleware(), log) // no role here: the router records refusals
-	srv := &http.Server{Addr: cfg.ListenAddr, Handler: handler(pool, m.registry, admin),
+	srv := &http.Server{Addr: cfg.ListenAddr, Handler: tracing.Handler(handler(pool, m.registry, admin)),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	errc := make(chan error, 1)
 	go func() {

@@ -20,6 +20,7 @@ import (
 	"seatflow/libs/platform/authn"
 	"seatflow/libs/platform/healthcheck"
 	"seatflow/libs/platform/logx"
+	"seatflow/libs/platform/tracing"
 	"seatflow/services/waiting-room/internal/admit"
 	"seatflow/services/waiting-room/internal/api"
 	"seatflow/services/waiting-room/internal/config"
@@ -59,6 +60,16 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 
+	tracingShutdown, err := tracing.Init(ctx, "waiting-room")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		fctx, fcancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer fcancel()
+		_ = tracingShutdown(fctx)
+	}()
+
 	// ContextTimeoutEnabled: per-call context deadlines apply to the round trip.
 	// One retry only; PoolTimeout bounds the wait for a pooled connection.
 	rdb := redis.NewClient(redisOptions(cfg))
@@ -86,7 +97,7 @@ func serve(log *slog.Logger, cfg config.Config) error {
 		Checks: map[string]api.Check{
 			"redis": func(c context.Context) error { return rdb.Ping(c).Err() },
 		}})
-	srv := &http.Server{Addr: cfg.ListenAddr, Handler: handler,
+	srv := &http.Server{Addr: cfg.ListenAddr, Handler: tracing.Handler(handler),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	errc := make(chan error, 1)
 	go func() {

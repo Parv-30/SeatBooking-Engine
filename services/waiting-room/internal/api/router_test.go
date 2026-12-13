@@ -4,6 +4,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"seatflow/libs/platform/authn/authntest"
@@ -44,5 +45,18 @@ func TestRevokeRouteAllowsOnlyListedCallers(t *testing.T) {
 	router.ServeHTTP(w, r)
 	if w.Code != 200 || fs.gotUser != "user-1" {
 		t.Fatalf("booking service token: %d, revoked %q", w.Code, fs.gotUser)
+	}
+}
+
+func TestMetricsAreExposed(t *testing.T) {
+	v, _ := authntest.New(t)
+	h, _, _ := setup(t)
+	w := httptest.NewRecorder()
+	New(Deps{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Auth: v, Handlers: h}).
+		ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	for _, name := range []string{"waiting_room_joins_total", "waiting_room_admitted_total"} {
+		if w.Code != 200 || !strings.Contains(w.Body.String(), name) {
+			t.Fatalf("%d, no %s", w.Code, name)
+		}
 	}
 }

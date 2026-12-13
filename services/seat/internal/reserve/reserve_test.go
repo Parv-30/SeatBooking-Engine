@@ -18,9 +18,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"seatflow/libs/events"
 	"seatflow/libs/platform/logx"
 	"seatflow/services/seat/internal/feed"
+	"seatflow/services/seat/internal/metrics"
 	"seatflow/services/seat/internal/outbox"
 	"seatflow/services/seat/internal/redisgate"
 	"seatflow/services/seat/internal/reserve"
@@ -145,6 +148,7 @@ func TestReserveIdempotentRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	prevented := testutil.ToFloat64(metrics.DoubleBookingPrevented)
 	second, err := f.svc.Reserve(context.Background(), f.req(h, bk))
 	if err != nil {
 		t.Fatalf("retry: %v", err)
@@ -159,6 +163,10 @@ func TestReserveIdempotentRetry(t *testing.T) {
 	}
 	if f.rowsOf(bk) != 2 || f.q1(`SELECT count(*) FROM outbox`) != 1 || f.q1(`SELECT count(*) FROM seat_hold_history WHERE booking_id=$1`, bk) != 2 {
 		t.Fatal("retry wrote extra rows")
+	}
+
+	if testutil.ToFloat64(metrics.DoubleBookingPrevented) != prevented {
+		t.Fatal("a retry counted as a double booking")
 	}
 
 	// Even with the hold gone from Redis the retry succeeds and re-marks the seats.
@@ -1085,4 +1093,20 @@ func TestFailedRestoreLeavesTheReservingTTLAsBackstop(t *testing.T) {
 	_, err := svc.Reserve(context.Background(), f.req(h, newBooking()))
 	f.wantCode(err, http.StatusServiceUnavailable, "DB_UNAVAILABLE")
 	f.assertStillReserving(h)
+}
+
+func TestDoubleBookingPreventedIsCounted(t *testing.T) {
+	f := newFX(t, 4)
+	if _, err := f.pool.Exec(context.Background(),
+		`INSERT INTO seat_booking (show_id, seat_id, booking_id, ownership_version, status, reserved_until)
+		 VALUES ($1,'A1','other-bk',nextval('ownership_seq'),'PENDING_PAYMENT', now() + interval '10 minutes')`, f.show); err != nil {
+		t.Fatal(err)
+	}
+	before := testutil.ToFloat64(metrics.DoubleBookingPrevented)
+	h := f.mustHold("u1", "A1")
+	_, err := f.svc.Reserve(context.Background(), f.req(h, newBooking()))
+	f.wantCode(err, http.StatusConflict, "SEAT_CONFLICT")
+	if testutil.ToFloat64(metrics.DoubleBookingPrevented) != before+1 {
+		t.Fatal("not counted")
+	}
 }

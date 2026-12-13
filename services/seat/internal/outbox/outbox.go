@@ -39,7 +39,17 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"seatflow/libs/events"
+	"seatflow/libs/platform/tracing"
 )
+
+// traceparentFor is the value stored in outbox.traceparent: tp when it belongs to the envelope's trace,
+// else NULL, so that a relayed header never contradicts the envelope's traceId.
+func traceparentFor(tp, traceID string) *string {
+	if traceID == "" || len(tp) != 55 || tp[3:35] != traceID {
+		return nil
+	}
+	return &tp
+}
 
 // Writer inserts events into the outbox table. It is stateless.
 type Writer struct{}
@@ -83,8 +93,8 @@ func (w *Writer) Add(ctx context.Context, tx pgx.Tx, e events.Envelope, topic, k
 		return err
 	}
 	if _, err := tx.Exec(ctx,
-		`INSERT INTO outbox (event_id, topic, key, aggregate_id, aggregate_seq, body) VALUES ($1,$2,$3,$4,$5,$6)`,
-		e.EventID, topic, key, e.AggregateID, seq, body); err != nil {
+		`INSERT INTO outbox (event_id, topic, key, aggregate_id, aggregate_seq, body, traceparent) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+		e.EventID, topic, key, e.AggregateID, seq, body, traceparentFor(tracing.Traceparent(ctx), e.TraceID)); err != nil {
 		return fmt.Errorf("outbox: insert: %w", err)
 	}
 	return nil
@@ -94,6 +104,8 @@ func (w *Writer) Add(ctx context.Context, tx pgx.Tx, e events.Envelope, topic, k
 type BatchItem struct {
 	Env        events.Envelope
 	Topic, Key string
+	// Traceparent of the request that caused the event; the batch writer's own context has none.
+	Traceparent string
 }
 
 // AddBatch is Add for many events in one transaction; see the package comment.
@@ -148,6 +160,7 @@ func (w *Writer) AddBatch(ctx context.Context, tx pgx.Tx, items []BatchItem) err
 	}
 	ids, topics, evKeys, aggs := make([]string, len(items)), make([]string, len(items)), make([]string, len(items)), make([]string, len(items))
 	seqs, bodies := make([]int64, len(items)), make([]string, len(items))
+	parents := make([]*string, len(items))
 	for i := range items {
 		e := items[i].Env
 		k := aggKey{e.Producer, e.AggregateID}
@@ -158,11 +171,12 @@ func (w *Writer) AddBatch(ctx context.Context, tx pgx.Tx, items []BatchItem) err
 			return err // after the locks, but pure CPU on data validated above: not expected
 		}
 		ids[i], topics[i], evKeys[i], aggs[i], seqs[i], bodies[i] = e.EventID, items[i].Topic, items[i].Key, e.AggregateID, e.AggregateSeq, string(body)
+		parents[i] = traceparentFor(items[i].Traceparent, e.TraceID)
 	}
 	if _, err := tx.Exec(ctx,
-		`INSERT INTO outbox (event_id, topic, key, aggregate_id, aggregate_seq, body)
-		 SELECT i::uuid, t, k, a, s, b::jsonb FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::bigint[], $6::text[]) AS u(i, t, k, a, s, b)`,
-		ids, topics, evKeys, aggs, seqs, bodies); err != nil {
+		`INSERT INTO outbox (event_id, topic, key, aggregate_id, aggregate_seq, body, traceparent)
+		 SELECT i::uuid, t, k, a, s, b::jsonb, p FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::bigint[], $6::text[], $7::text[]) AS u(i, t, k, a, s, b, p)`,
+		ids, topics, evKeys, aggs, seqs, bodies, parents); err != nil {
 		return fmt.Errorf("outbox: insert batch: %w", err)
 	}
 	return nil

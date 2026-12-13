@@ -19,6 +19,7 @@ import (
 	"seatflow/libs/platform/authn"
 	"seatflow/libs/platform/httpx"
 	"seatflow/libs/platform/logx"
+	"seatflow/services/waiting-room/internal/metrics"
 	"seatflow/services/waiting-room/internal/queue"
 )
 
@@ -153,6 +154,7 @@ func (h *Handlers) Join(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
+	metrics.Joins.Inc()
 	h.view(w, r, show, u.ID, st)
 }
 

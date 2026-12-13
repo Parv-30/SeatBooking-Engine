@@ -10,6 +10,7 @@ import (
 	"seatflow/libs/platform/authn"
 	"seatflow/libs/platform/httpx"
 	"seatflow/libs/platform/logx"
+	"seatflow/services/seat/internal/metrics"
 )
 
 const maxBodyBytes = 8 << 10
@@ -38,8 +39,28 @@ type reserveResponse struct {
 	ReservedUntil string `json:"reservedUntil"`
 }
 
+// statusRecorder keeps the status a handler wrote, for the outcome counter.
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	s.status = code
+	s.ResponseWriter.WriteHeader(code)
+}
+
+// Unwrap lets http.MaxBytesReader and ResponseController reach the server's writer.
+func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
 // Reserve handles the reservation call.
 func (h *Handlers) Reserve(w http.ResponseWriter, r *http.Request) {
+	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+	h.reserve(rec, r)
+	metrics.ObserveReserve(rec.status)
+}
+
+func (h *Handlers) reserve(w http.ResponseWriter, r *http.Request) {
 	if u, ok := authn.UserFrom(r.Context()); !ok || !u.HasRole("service") {
 		httpx.WriteError(w, http.StatusForbidden, "FORBIDDEN", "service role required", nil)
 		return

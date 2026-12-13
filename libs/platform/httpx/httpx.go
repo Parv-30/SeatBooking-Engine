@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"seatflow/libs/platform/logx"
 )
 
@@ -94,17 +96,15 @@ func Middleware(log *slog.Logger) func(http.Handler) http.Handler {
 			if !validID(corr) {
 				corr = newUUID()
 			}
-			trace, ok := parseTraceparent(r.Header.Get("traceparent"))
-			if !ok {
-				trace = randHex(16)
-			}
+			traceID := requestTraceID(r)
 			w.Header().Set(correlationHeader, corr)
 
-			ctx := logx.Bind(logx.With(r.Context(), trace, corr), log)
+			ctx := logx.Bind(logx.With(r.Context(), traceID, corr), log)
 			r2 := r.WithContext(ctx) // mux sets Pattern on this request
 			sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 
 			defer func() {
+				r.Pattern = r2.Pattern // tracing.Handler names its span after the matched route
 				if rec := recover(); rec != nil {
 					if rec == http.ErrAbortHandler {
 						panic(rec)
@@ -126,6 +126,17 @@ func Middleware(log *slog.Logger) func(http.Handler) http.Handler {
 			next.ServeHTTP(sw, r2)
 		})
 	}
+}
+
+// requestTraceID is the trace id of the active span, else of the traceparent header, else a new one.
+func requestTraceID(r *http.Request) string {
+	if sc := trace.SpanContextFromContext(r.Context()); sc.HasTraceID() {
+		return sc.TraceID().String()
+	}
+	if id, ok := parseTraceparent(r.Header.Get("traceparent")); ok {
+		return id
+	}
+	return randHex(16)
 }
 
 // pathTemplate returns the matched mux pattern without its method, so raw IDs

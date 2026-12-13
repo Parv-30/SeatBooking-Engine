@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"go.opentelemetry.io/otel/trace"
 
 	"seatflow/services/audit/internal/consume"
 	"seatflow/services/audit/internal/store"
@@ -166,4 +167,33 @@ func TestPoisonGoesToDLQAndTransientErrorsDoNot(t *testing.T) {
 	if dead.Load() != 1 {
 		t.Fatalf("OnDeadLetter called %d times", dead.Load())
 	}
+}
+
+// The span the producer named in the record header is the parent of the append.
+func TestAppendContinuesTheTraceOfTheRecord(t *testing.T) {
+	id := uuid.NewString()[:8]
+	topic, group := "audit-test-topic-"+id, "audit-test-"+id
+	createTopic(t, topic)
+	seen := make(chan string, 2)
+	receive := func(ctx context.Context, _ string, _ []byte, _ []kgo.RecordHeader) (store.Result, error) {
+		sc := trace.SpanContextFromContext(ctx)
+		if !sc.IsValid() {
+			seen <- ""
+		} else {
+			seen <- sc.TraceID().String()
+		}
+		return store.Result{}, nil
+	}
+	start(t, consume.Config{Brokers: brokers(), Group: group, Topics: []string{topic}, Receive: receive})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cl := client(t)
+	for _, headers := range [][]kgo.RecordHeader{
+		{{Key: "traceparent", Value: []byte("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")}}, nil,
+	} {
+		if err := cl.ProduceSync(ctx, &kgo.Record{Topic: topic, Value: []byte("e"), Headers: headers}).FirstErr(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect(t, seen, "4bf92f3577b34da6a3ce929d0e0e4736", "")
 }

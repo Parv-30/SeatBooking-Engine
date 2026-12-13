@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"seatflow/services/waiting-room/internal/metrics"
 	"seatflow/services/waiting-room/internal/queue"
 )
 
@@ -242,5 +245,15 @@ func TestTickLogsCarryTraceAndCorrelationIDs(t *testing.T) {
 	}
 	if m["traceId"] == "" || m["traceId"] == nil || m["correlationId"] == "" || m["correlationId"] == nil {
 		t.Fatalf("missing ids: %v", m)
+	}
+}
+
+func TestAdmissionsAreCounted(t *testing.T) {
+	before := testutil.ToFloat64(metrics.Admitted)
+	f := &fakeStore{shows: []string{"s"}, leader: true, queued: 100000}
+	s, c := newSched(f, 100)
+	ticks(s, c, 5)
+	if got := testutil.ToFloat64(metrics.Admitted) - before; got != float64(f.admitted) || got == 0 {
+		t.Fatalf("counted %v of %d", got, f.admitted)
 	}
 }

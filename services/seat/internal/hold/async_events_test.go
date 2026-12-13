@@ -2,10 +2,15 @@ package hold
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"seatflow/services/seat/internal/metrics"
 )
 
 func seatHeld(i int) SeatHeld {
@@ -126,5 +131,18 @@ func TestHoldEventsEnqueuedAfterDrainAreCountedDropped(t *testing.T) {
 	}
 	if a.Dropped() != 3 || len(a.q) != 0 {
 		t.Fatalf("dropped %d queued %d, want 3 and 0", a.Dropped(), len(a.q))
+	}
+}
+
+func TestLostHoldEventsAreCounted(t *testing.T) {
+	before := testutil.ToFloat64(metrics.HoldEventsLost)
+	a := newAsyncEvents(AsyncEventsConfig{Capacity: 1}, func(context.Context, []queued) error { return errors.New("down") })
+	_ = a.SeatHeld(context.Background(), seatHeld(0))
+	_ = a.SeatHeld(context.Background(), seatHeld(1)) // queue full: dropped
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	a.Run(ctx) // the drain's batch write fails
+	if got := testutil.ToFloat64(metrics.HoldEventsLost) - before; got != 2 {
+		t.Fatalf("lost %v, want 2", got)
 	}
 }

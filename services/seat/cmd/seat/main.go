@@ -24,6 +24,7 @@ import (
 	"seatflow/libs/platform/authn"
 	"seatflow/libs/platform/healthcheck"
 	"seatflow/libs/platform/logx"
+	"seatflow/libs/platform/tracing"
 	"seatflow/services/seat/internal/api"
 	"seatflow/services/seat/internal/config"
 	"seatflow/services/seat/internal/db"
@@ -32,6 +33,7 @@ import (
 	"seatflow/services/seat/internal/hold"
 	"seatflow/services/seat/internal/inbox"
 	"seatflow/services/seat/internal/layout"
+	"seatflow/services/seat/internal/metrics"
 	"seatflow/services/seat/internal/outbox"
 	"seatflow/services/seat/internal/redisgate"
 	"seatflow/services/seat/internal/reserve"
@@ -77,6 +79,17 @@ func serve(log *slog.Logger, cfg config.Config) error {
 		fatalOnce.Do(func() { fatalErr = err; stop() })
 	}
 
+	tracingShutdown, err := tracing.Init(ctx, "seat")
+	if err != nil {
+		return err
+	}
+	// Registered first, so it runs last: the spans of the workers are flushed after they stopped.
+	defer func() {
+		fctx, fcancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer fcancel()
+		_ = tracingShutdown(fctx)
+	}()
+
 	if cfg.RunMigrations {
 		if cfg.MigrateDBURL == "" {
 			return errors.New("SEAT_RUN_MIGRATIONS=1 requires SEAT_MIGRATE_DB_URL")
@@ -108,6 +121,8 @@ func serve(log *slog.Logger, cfg config.Config) error {
 		return err
 	}
 	defer holdPool.Close()
+	metrics.WatchPool("main", pool)
+	metrics.WatchPool("hold", holdPool)
 	// ContextTimeoutEnabled makes every per-call context deadline (OpTimeout etc.)
 	// apply to the Redis round trip instead of being capped by the client-wide
 	// read/write timeouts. One retry only: callers decide about retrying, and the
@@ -243,7 +258,7 @@ func serve(log *slog.Logger, cfg config.Config) error {
 		},
 	})
 
-	srv := &http.Server{Addr: cfg.ListenAddr, Handler: handler,
+	srv := &http.Server{Addr: cfg.ListenAddr, Handler: tracing.Handler(handler),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	errc := make(chan error, 1)
 	go func() {

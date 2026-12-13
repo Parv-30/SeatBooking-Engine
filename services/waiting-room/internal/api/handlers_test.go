@@ -13,8 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"seatflow/libs/platform/admission"
 	"seatflow/libs/platform/authn"
+	"seatflow/services/waiting-room/internal/metrics"
 	"seatflow/services/waiting-room/internal/queue"
 )
 
@@ -206,5 +209,19 @@ func TestValidUserID(t *testing.T) {
 		if ValidUserID(id) != want {
 			t.Errorf("%q", id)
 		}
+	}
+}
+
+func TestJoinsAreCounted(t *testing.T) {
+	h, fs, _ := setup(t)
+	fs.status = queue.Status{State: queue.StateQueued, Position: 1}
+	before := testutil.ToFloat64(metrics.Joins)
+	u := &authn.User{ID: "user-1", Roles: []string{"customer"}}
+	if w := call(h.Join, "POST", "/", show, "", u, ""); w.Code != 200 {
+		t.Fatalf("join %d %s", w.Code, w.Body)
+	}
+	call(h.Join, "POST", "/", "not-a-uuid", "", u, "") // refused: not a join
+	if got := testutil.ToFloat64(metrics.Joins) - before; got != 1 {
+		t.Fatalf("joins %v", got)
 	}
 }

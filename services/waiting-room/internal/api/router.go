@@ -8,6 +8,7 @@ import (
 
 	"seatflow/libs/platform/authn"
 	"seatflow/libs/platform/httpx"
+	"seatflow/services/waiting-room/internal/metrics"
 )
 
 // Check is a readiness probe; a non-nil error means not ready.
@@ -33,6 +34,7 @@ func New(d Deps) http.Handler {
 	mux.Handle("GET /v1/shows/{showId}/queue/me", customer(http.HandlerFunc(h.Me)))
 	mux.Handle("DELETE /v1/shows/{showId}/queue/me", customer(http.HandlerFunc(h.Leave)))
 	mux.Handle("DELETE /internal/v1/shows/{showId}/leases/{userId}", service(http.HandlerFunc(h.Revoke)))
+	mux.Handle("GET /metrics", metrics.Handler()) // unauthenticated: counts only, the port is loopback
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
