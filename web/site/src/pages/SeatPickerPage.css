@@ -94,17 +94,14 @@
 .rail .button { width: 100%; }
 .rail > span { display: block !important; }
 
-.countdown { display: grid; grid-template-columns: 76px 1fr; column-gap: 16px; align-items: center; }
-.ring {
-  grid-row: span 2; width: 76px; height: 76px; border-radius: 50%;
-  background: conic-gradient(var(--on-accent) calc(var(--left) * 1turn), rgb(21 19 17 / 0.14) 0);
-  mask: radial-gradient(circle, transparent 25px, #000 26px);
-}
-.countdown .roll { font: 800 44px/1.1 var(--font-display); font-stretch: 80%; align-self: end; }
-.countdown-label { font-weight: 650; align-self: start; }
-
-
 .picker-wait .wait-stage { height: 266px; margin: 0 16px; border-radius: 56px 16px 140px 16px; }
-.picker-wait .wait-screen { height: 56px; margin: 0 60px 40px; border-radius: 50% 50% 0 0 / 100% 100% 0 0; }
-.picker-wait .wait-seats { height: 320px; margin: 0 80px; border-radius: 32px; }
 .picker-wait .wait-rail { height: 420px; border-radius: var(--r-panel); }
+
+.rail .button.small { padding: 9px 20px; }
+.rail .next { display: flex; flex-direction: column; gap: 6px; text-align: center; font-size: 14px; color: var(--muted); }
+.rail .next p { margin: 0; }
+.rail[data-held] .button[disabled] { background: rgb(21 19 17 / 0.1); color: var(--muted); }
+.rail .pair { display: flex; gap: 8px; }
+.rail .pair .button { padding-inline: 8px; white-space: nowrap; }
+.floor .wait-screen { height: 56px; margin: 0 60px 40px; border-radius: 50% 50% 0 0 / 100% 100% 0 0; }
+.floor .wait-seats { height: 320px; margin: 0 80px; border-radius: 32px; }

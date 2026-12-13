@@ -4,12 +4,17 @@ import type { Movie, Show } from "../api/types";
 
 export interface Sourced<T> { value: T; sample: boolean }
 
-/** The sample catalogue stands in only when nothing answers; a refusal or an error is shown as one. */
-export async function orSample<T>(live: () => Promise<T>, sample: () => T): Promise<Sourced<T>> {
+/**
+ * The sample catalogue stands in only under the dev server and only when nothing answers; a refusal or an error is shown
+ * as one, and a production build never shows made-up films.
+ */
+export async function orSample<T>(
+  live: () => Promise<T>, sample: () => T | Promise<T>, allowed: boolean = import.meta.env.DEV,
+): Promise<Sourced<T>> {
   try {
     return { value: await live(), sample: false };
   } catch (error) {
-    if (error instanceof ApiError && error.code === "UNREACHABLE") return { value: sample(), sample: true };
+    if (allowed && error instanceof ApiError && error.code === "UNREACHABLE") return { value: await sample(), sample: true };
     throw error;
   }
 }

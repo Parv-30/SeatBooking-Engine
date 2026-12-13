@@ -1,85 +1,73 @@
-/* What is on the seat map: your picks, your hold and, in the prototype, other people's. */
-import type { SeatState, ShowDetail } from "../api/types";
+/* What you have picked on the seat map and what the box office has made of it. */
+import type { SeatState } from "../api/types";
+import { type StoredHold, takenText } from "../lib/holding";
 
 export interface Room {
-  states: ReadonlyMap<string, SeatState>;
   selected: readonly string[];
-  changed: readonly string[];
-  heldUntil: number | null;
+  /** Seats asked for whose answer is not in: they may already be yours. */
+  pending: readonly string[];
+  busy: boolean;
+  hold: StoredHold | null;
   note: { id: number; text: string } | null;
 }
 
 export type RoomAction =
   | { type: "toggle"; seatId: string }
-  | { type: "others"; dice: number[] }
-  | { type: "hold"; until: number }
-  | { type: "release" }
-  | { type: "expired" }
+  | { type: "taken"; seatIds: readonly string[] }
+  | { type: "asking"; seatIds: readonly string[] }
+  | { type: "held"; hold: StoredHold }
+  | { type: "failed"; text: string; settled: boolean }
+  | { type: "working" }
+  | { type: "extended"; hold: StoredHold }
+  | { type: "gone"; text?: string }
+  | { type: "say"; text: string }
   | { type: "hush"; id: number };
+
+export const emptyRoom = (hold: StoredHold | null): Room =>
+  ({ selected: hold?.seatIds ?? [], pending: [], busy: false, hold, note: null });
 
 const say = (room: Room, text: string) => ({ id: (room.note?.id ?? 0) + 1, text });
 
-/** A house that looks lived in, the same every time for one show. */
-export function initialRoom(detail: ShowDetail): Room {
-  let seed = [...detail.show.showId].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0, 2166136261);
-  const roll = () => {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
-  const states = new Map<string, SeatState>(detail.seats.map((s) => [s.seatId, "AVAILABLE"]));
-  detail.seats.forEach((seat, i) => {
-    const chance = roll();
-    if (chance < 0.085) {
-      // people come in pairs
-      states.set(seat.seatId, "CONFIRMED");
-      const beside = detail.seats[i + 1];
-      if (beside?.row === seat.row) states.set(beside.seatId, "CONFIRMED");
-    } else if (chance > 0.965) states.set(seat.seatId, "HELD");
-  });
-  return { states, selected: [], changed: [], heldUntil: null, note: null };
-}
-
-function others(room: Room, dice: number[]): Room {
-  const mine = new Set(room.heldUntil === null ? [] : room.selected);
-  const states = new Map(room.states);
-  const pick = (pool: string[], count: number, from: number) =>
-    Array.from({ length: Math.min(count, pool.length) }, (_, i) => pool.splice(Math.floor(dice[from + i] * pool.length), 1)[0]);
-
-  const free = [...states].filter(([id, s]) => s === "AVAILABLE" && !mine.has(id)).map(([id]) => id);
-  const taken = pick(free, 1 + Math.floor(dice[0] * 3), 1);
-  taken.forEach((id) => states.set(id, "HELD"));
-  // some of them give up again, so the room never fills
-  const holding = [...room.states].filter(([, s]) => s === "HELD").map(([id]) => id);
-  const freed = holding.length > states.size * 0.1 ? pick(holding, 3, 4) : [];
-  freed.forEach((id) => states.set(id, "AVAILABLE"));
-
-  const lost = room.selected.filter((id) => taken.includes(id));
-  return {
-    ...room,
-    states,
-    changed: [...taken, ...freed],
-    selected: room.selected.filter((id) => !taken.includes(id)),
-    note: lost.length ? say(room, `Someone took ${lost.join(" and ")} first. Pick another seat.`) : room.note,
-  };
+/** Chosen seats that are no longer free. */
+export function lostSeats(room: Room, states: ReadonlyMap<string, SeatState>): string[] {
+  if (room.hold || room.busy) return [];
+  return room.selected.filter((id) => (states.get(id) ?? "AVAILABLE") !== "AVAILABLE" && !room.pending.includes(id));
 }
 
 export function roomReducer(room: Room, action: RoomAction): Room {
   switch (action.type) {
     case "toggle":
-      if (room.heldUntil !== null) return { ...room, note: say(room, "Release your seats to change them.") };
+      if (room.busy) return room;
+      if (room.hold) return { ...room, note: say(room, "Release your seats to change them.") };
       if (room.selected.includes(action.seatId)) {
         return { ...room, selected: room.selected.filter((id) => id !== action.seatId) };
       }
       if (room.selected.length >= 6) return { ...room, note: say(room, "You can hold 6 seats.") };
       return { ...room, selected: [...room.selected, action.seatId] };
-    case "others":
-      return others(room, action.dice);
-    case "hold":
-      return { ...room, heldUntil: action.until, note: null };
-    case "release":
-      return { ...room, heldUntil: null };
-    case "expired":
-      return { ...room, heldUntil: null, selected: [], note: say(room, "Your hold ran out. Choose your seats again.") };
+    case "taken":
+      return {
+        ...room,
+        selected: room.selected.filter((id) => !action.seatIds.includes(id)),
+        pending: room.pending.filter((id) => !action.seatIds.includes(id)),
+        note: say(room, takenText(action.seatIds)),
+      };
+    case "asking":
+      return { ...room, busy: true, pending: action.seatIds, note: null };
+    case "held":
+      return { ...room, busy: false, pending: [], hold: action.hold, selected: action.hold.seatIds, note: null };
+    case "failed":
+      return {
+        ...room, busy: false, pending: action.settled ? [] : room.pending,
+        note: action.text ? say(room, action.text) : room.note,
+      };
+    case "working":
+      return { ...room, busy: true, note: null };
+    case "extended":
+      return { ...room, busy: false, hold: action.hold };
+    case "gone":
+      return { ...room, busy: false, pending: [], hold: null, selected: [], note: action.text ? say(room, action.text) : null };
+    case "say":
+      return { ...room, busy: false, note: say(room, action.text) };
     case "hush":
       return room.note?.id === action.id ? { ...room, note: null } : room;
   }

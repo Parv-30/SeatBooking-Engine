@@ -1,7 +1,7 @@
 /* The sign-in rules that need no browser, so they can be tested against a fake manager. */
 export interface SessionUser {
   access_token: string; expired?: boolean; state?: unknown;
-  profile: { given_name?: string; name?: string; preferred_username?: string; email?: string };
+  profile: { sub?: string; given_name?: string; name?: string; preferred_username?: string; email?: string };
 }
 export interface Manager {
   getUser(): Promise<SessionUser | null>;

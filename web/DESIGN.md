@@ -121,7 +121,13 @@ Rules: animate `transform`, `opacity`, `border-radius`, `clip-path`, colour and 
 
 ## When the box office is silent
 
-If nothing answers at the gateway's address, the pages show the sample catalogue and the navigation carries a "Sample listings" tag that asks again. A gateway that answers with an error is shown as an error with "Try again", never as samples.
+Under the dev server only: if nothing answers at the gateway's address, the pages show the sample catalogue and the navigation carries a "Sample listings" tag that asks again. A sample show's seat map can be looked at and picked from but not held, and it has no queue. A production build never shows made-up films: it says what did not load and offers "Try again". A gateway that answers with an error is shown as an error in both.
+
+## Seats and the line
+
+- The seat map waits for Seat's snapshot: the header and rail are up at once, the floor breathes until the map arrives. While the live feed is down, one line under the legend says the map may be a few seconds behind.
+- Refusals are sentences in the order rail, never a dialog.
+- A show in high demand is entered through the waiting room.
 
 ## Attribution and images
 

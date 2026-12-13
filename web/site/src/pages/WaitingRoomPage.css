@@ -1,0 +1,38 @@
+.queue { position: relative; isolation: isolate; min-height: 100dvh; max-width: 1440px; margin: 0 auto; padding: 0 32px; overflow: clip; }
+
+/* the film's colours, waiting with you */
+.queue-shapes { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+.queue-shapes i { position: absolute; display: block; animation: queue-in 1100ms var(--ease-spring) backwards; }
+.queue-shapes i:nth-child(2) { width: 170px; height: 170px; right: 5%; top: 160px; background: var(--poster-b); border-radius: 50%; animation-delay: 150ms; }
+.queue-shapes i:nth-child(3) { width: 120px; height: 120px; left: 6%; top: 520px; background: var(--poster-b); border-radius: 100% 100% 0 0; animation-delay: 300ms; }
+@keyframes queue-in { from { opacity: 0; transform: scale(0.4) rotate(-30deg); } }
+
+.ticket-line { display: flex; gap: 22px; align-items: center; padding: 10px 0; border-bottom: 2px dashed color-mix(in srgb, var(--muted) 35%, transparent); }
+.ticket-line img { flex: none; width: 76px; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 16px 5px; }
+.ticket-line h1 { margin: 0 0 4px; font-size: 44px; font-weight: 800; font-stretch: 80%; }
+.ticket-line p { margin: 0; color: var(--muted); }
+.ticket-line .back { margin-bottom: 4px; }
+
+.line { display: flex; flex-direction: column; align-items: center; text-align: center; padding-top: 12px; }
+.line .loading { min-height: 420px; }
+
+.place { position: relative; isolation: isolate; display: flex; flex-direction: column; align-items: center; justify-content: center; width: 620px; height: 304px; color: var(--on-accent); }
+.place::before {
+  content: ""; position: absolute; inset: 0; z-index: -1; background: var(--poster-a); border-radius: 160px 40px 160px 40px;
+  animation: queue-in 1100ms var(--ease-spring) backwards;
+}
+.place-lead { font: 800 28px/1 var(--font-display); font-stretch: 85%; }
+.place-number { display: flex; align-items: flex-start; margin: -18px 0; font: 800 220px/0.92 var(--font-display); font-stretch: 75%; }
+.place-number sup { margin: 22px 0 0 6px; font-size: 56px; line-height: 1; }
+
+/* the front of the line is on the left; you are at the end of it */
+.dots { display: flex; justify-content: center; align-items: center; gap: 7px; height: 58px; margin: 12px 0 0; padding: 0; list-style: none; }
+.dots li { width: 16px; height: 16px; border-radius: 50%; background: var(--ink); }
+.dots li:nth-child(3n) { border-radius: 6px 2px; }
+.dots .you { position: relative; width: 34px; height: 34px; margin-left: 8px; background: var(--tomato); border: 3px solid var(--ink); border-radius: 14px 4px; }
+.dots .you span { position: absolute; top: 100%; left: 50%; translate: -50% 0; font: 650 13px var(--font-body); }
+
+.wait { margin: 12px 0 0; font: 800 44px/1.1 var(--font-display); font-stretch: 85%; }
+.keep { margin: 2px 0 0; min-height: 1.55em; color: var(--muted); }
+.line .leave { margin-top: 12px; }
+.line .notice { min-height: 320px; }

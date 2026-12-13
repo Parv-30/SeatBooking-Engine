@@ -7,7 +7,7 @@ export interface RequestOptions {
   method?: "GET" | "POST" | "DELETE"; body?: unknown; token?: string | null; idempotencyKey?: string;
   headers?: Record<string, string>;
 }
-const BASE = import.meta.env.VITE_API_URL ?? "http://localhost:8088";
+export const API = import.meta.env.VITE_API_URL ?? "http://localhost:8088";
 
 /** One call to the gateway. Every failure is an ApiError; status 0 means nothing answered. */
 export async function request<T>(path: string, o: RequestOptions = {}): Promise<T> {
@@ -18,7 +18,7 @@ export async function request<T>(path: string, o: RequestOptions = {}): Promise<
   let res: Response;
   let text: string;
   try {
-    res = await fetch(BASE + path, {
+    res = await fetch(API + path, {
       method: o.method ?? "GET", headers,
       body: o.body === undefined ? undefined : JSON.stringify(o.body),
       signal: AbortSignal.timeout(15_000),

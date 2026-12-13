@@ -58,3 +58,8 @@ test("pills come from the results and keep the chosen one", () => {
   expect(facetsOf([movie("hi", ["Drama", "Comedy"]), movie("en", ["Drama"])], "Horror", null))
     .toEqual({ genres: ["Comedy", "Drama", "Horror"], languages: ["en", "hi"] });
 });
+
+test("a production build never shows samples", async () => {
+  await expect(orSample(async () => { throw new ApiError(0, "UNREACHABLE", {}); }, () => 2, false))
+    .rejects.toMatchObject({ code: "UNREACHABLE" });
+});

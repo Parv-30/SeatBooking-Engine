@@ -13,7 +13,7 @@ export const manager = new UserManager({
 });
 
 interface Auth {
-  user: { name: string; email: string } | null;
+  user: { id: string; name: string; email: string } | null;
   ready: boolean;
   /** Set when Keycloak could not be reached. */
   problem: string | null;
@@ -71,7 +71,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const profile = session.user?.profile;
   const value: Auth = {
-    user: profile ? { name: userName(profile), email: profile.email ?? "" } : null,
+    user: profile ? { id: profile.sub ?? profile.email ?? "", name: userName(profile), email: profile.email ?? "" } : null,
     ready: session.ready,
     problem,
     ...actions,
