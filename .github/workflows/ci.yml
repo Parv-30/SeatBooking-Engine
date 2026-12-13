@@ -221,6 +221,59 @@ jobs:
         if: always()
         run: make reset
 
+  # End-to-end and contract tests on the whole stack (make test-e2e, project sf-e2e). Only on main:
+  # it builds all seven images and needs about 8 GB. The timeout is an estimate, not measured on a runner.
+  test-e2e:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          check-latest: true
+          cache-dependency-path: |
+            libs/platform/go.sum
+            tools/reconcile/go.sum
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: |
+            pom.xml
+            libs/**/pom.xml
+            services/booking/pom.xml
+            services/payment/pom.xml
+            services/notification/pom.xml
+            tests/e2e-checkout/pom.xml
+      - name: end-to-end tests, reconciliations and contract replay
+        run: make test-e2e
+      - name: upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-test-reports
+          path: |
+            tests/e2e-checkout/target/failsafe-reports/
+          if-no-files-found: ignore
+      # Both steps do nothing unless the env file was written, i.e. there is a stack to look at and remove.
+      - name: dump logs on failure
+        if: failure()
+        run: |
+          [ -f .tmp/e2e.env ] || exit 0
+          docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/docker-compose.e2e.yml \
+            -p sf-e2e --env-file .tmp/e2e.env --profile core --profile ledger logs --no-color --tail=200
+      - name: stop the stack
+        if: always()
+        run: |
+          [ -f .tmp/e2e.env ] || exit 0
+          docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/docker-compose.e2e.yml \
+            -p sf-e2e --env-file .tmp/e2e.env --profile core --profile ledger down -v --remove-orphans
+
   # Maven POMs are scanned offline: without a local repository Trivy fetches every POM from Maven
   # Central and gets rate limited (429). Offline it silently drops what the repository lacks, so the
   # repository is filled by Maven first and the package list is checked against Maven's own.
