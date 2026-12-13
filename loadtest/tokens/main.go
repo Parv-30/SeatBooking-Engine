@@ -1,19 +1,22 @@
 // Command tokens mints the load-test identities.
 //
-//	cd loadtest && go run ./tokens [-users 10000] [-show UUID] [-out .generated]
+//	cd loadtest && go run ./tokens [-users 10000] [-show UUID] [-out .generated] [-merge-jwks URL|none]
 //
 // It writes, under loadtest/.generated/ (gitignored):
 //
-//	jwks.json   public half of a throwaway RSA key (random kid per run); served over HTTP by the nginx
-//	            `jwks` service of docker-compose.loadtest.yml
+//	jwks.json   public half of a throwaway RSA key (random kid per run) plus, when Keycloak is up, the
+//	            realm's keys (-merge-jwks), so that real service tokens still verify; served over HTTP
+//	            by the nginx `jwks` service of docker-compose.loadtest.yml
 //	users.json  {show, service, users:[{id, token, admission}]}
 //
 // Customer tokens: RS256, sub=user-N, realm_access.roles=[customer], the Keycloak
 // realm issuer and audience seatflow-api, 2 h expiry. One `service` token
 // (role service) is for the internal Reserve/Confirm calls. Each user also gets
 // an admission token for the hot show, signed with the admission PRIVATE key read
-// at run time from ADMISSION_PRIVATE_KEY_B64 or deploy/compose/.env; the key is
-// never printed or written anywhere. All outputs are throwaway dev material.
+// at run time from ADMISSION_PRIVATE_KEY_B64 or the env file (SEATFLOW_ENV_FILE,
+// else deploy/compose/.env); the key is never printed or written anywhere.
+// Customer tokens carry name and email, which Booking stores as the ticket's
+// contact. All outputs are throwaway dev material.
 package main
 
 import (
@@ -29,7 +32,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"math/big"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -51,6 +56,8 @@ type config struct {
 	// matches the new tokens by kid and services re-fetch it.
 	Key *rsa.PrivateKey
 	Kid string
+	// MergeKeys are other public keys (JWK objects) published beside the minted one.
+	MergeKeys []json.RawMessage
 }
 
 // User is one load-test identity.
@@ -117,10 +124,14 @@ func generate(c config) (result, error) {
 		}
 		kid = "loadtest-" + hex.EncodeToString(r[:])
 	}
-	jwks, _ := json.Marshal(map[string]any{"keys": []map[string]string{{
+	own, _ := json.Marshal(map[string]string{
 		"kty": "RSA", "use": "sig", "alg": "RS256", "kid": kid,
 		"n": b64(key.N.Bytes()), "e": b64(big.NewInt(int64(key.E)).Bytes()),
-	}}})
+	})
+	jwks, err := json.Marshal(map[string]any{"keys": append([]json.RawMessage{own}, c.MergeKeys...)})
+	if err != nil {
+		return result{}, err
+	}
 
 	claims := func(sub, role string) map[string]any {
 		return map[string]any{"iss": c.Issuer, "aud": c.Audience, "sub": sub,
@@ -143,7 +154,10 @@ func generate(c config) (result, error) {
 			defer wg.Done()
 			for i := range next {
 				id := fmt.Sprintf("user-%d", i+1)
-				tok, err := signJWT(kid, key, claims(id, "customer"))
+				customer := claims(id, "customer")
+				customer["name"] = "Load Test " + id
+				customer["email"] = id + "@loadtest.invalid"
+				tok, err := signJWT(kid, key, customer)
 				if err != nil {
 					errs[i] = err
 					continue
@@ -169,16 +183,46 @@ func generate(c config) (result, error) {
 	return result{JWKS: jwks, Doc: Doc{Show: c.Show, Service: svc, Users: users}}, nil
 }
 
-// dotEnv reads KEY=value pairs from the nearest deploy/compose/.env above the
-// working directory (values are never printed).
-func dotEnv() map[string]string {
+// fetchKeys reads the keys of a JWKS document.
+func fetchKeys(url string) ([]json.RawMessage, error) {
+	res, err := (&http.Client{Timeout: 5 * time.Second}).Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%s answered %d", url, res.StatusCode)
+	}
+	var doc struct {
+		Keys []json.RawMessage `json:"keys"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&doc); err != nil {
+		return nil, err
+	}
+	if len(doc.Keys) == 0 {
+		return nil, fmt.Errorf("%s has no keys", url)
+	}
+	return doc.Keys, nil
+}
+
+// dotEnv reads KEY=value pairs from the env file: envFile (a path, relative ones
+// from the repository root) or, when empty, deploy/compose/.env, both found by
+// walking up from the working directory. Values are never printed.
+func dotEnv(envFile string) map[string]string {
 	out := map[string]string{}
 	dir, err := os.Getwd()
 	if err != nil {
 		return out
 	}
+	if envFile == "" {
+		envFile = filepath.Join("deploy", "compose", ".env")
+	}
 	for {
-		if f, err := os.Open(filepath.Join(dir, "deploy", "compose", ".env")); err == nil {
+		path := envFile
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(dir, path)
+		}
+		if f, err := os.Open(path); err == nil {
 			defer f.Close()
 			sc := bufio.NewScanner(f)
 			sc.Buffer(make([]byte, 1<<16), 1<<20)
@@ -214,7 +258,7 @@ func main() {
 }
 
 func run(args []string) error {
-	env := dotEnv()
+	env := dotEnv(os.Getenv("SEATFLOW_ENV_FILE"))
 	fs := flag.NewFlagSet("tokens", flag.ContinueOnError)
 	users := fs.Int("users", 10000, "number of customer users")
 	show := fs.String("show", first(os.Getenv("LOADTEST_SHOW"), "6c0a7f10-0000-4000-8000-000000000500"), "hot show id (a lower-case UUID; the Waiting Room requires that)")
@@ -222,6 +266,7 @@ func run(args []string) error {
 	issuer := fs.String("issuer", os.Getenv("KEYCLOAK_ISSUER"), "token issuer (default: the Keycloak realm issuer of the Compose stack)")
 	audience := fs.String("audience", first(os.Getenv("KEYCLOAK_AUDIENCE"), "seatflow-api"), "token audience")
 	ttl := fs.Duration("ttl", 2*time.Hour, "token lifetime")
+	merge := fs.String("merge-jwks", "", "JWKS whose keys are published beside the minted one (default: the issuer's Keycloak certs; none: only the minted key)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -232,7 +277,15 @@ func run(args []string) error {
 	if err != nil || len(raw) != ed25519.PrivateKeySize {
 		return errors.New("ADMISSION_PRIVATE_KEY_B64 missing or invalid (run make env, or set it in the environment)")
 	}
-	res, err := generate(config{Issuer: *issuer, Audience: *audience, Show: *show, Users: *users, TTL: *ttl, AdmissionKey: ed25519.PrivateKey(raw)})
+	var extra []json.RawMessage
+	if *merge != "none" {
+		url := first(*merge, *issuer+"/protocol/openid-connect/certs")
+		if extra, err = fetchKeys(url); err != nil {
+			fmt.Fprintf(os.Stderr, "tokens: warning: not merging %s (%v); a stack on this jwks.json rejects Keycloak tokens\n", url, err)
+		}
+	}
+	res, err := generate(config{Issuer: *issuer, Audience: *audience, Show: *show, Users: *users, TTL: *ttl,
+		AdmissionKey: ed25519.PrivateKey(raw), MergeKeys: extra})
 	if err != nil {
 		return err
 	}

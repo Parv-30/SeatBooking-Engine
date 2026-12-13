@@ -5,8 +5,13 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -108,6 +113,101 @@ func TestGenerateRejectsBadConfig(t *testing.T) {
 	} {
 		if _, err := generate(c); err == nil {
 			t.Errorf("config %+v must be rejected", c)
+		}
+	}
+}
+
+// Booking takes the ticket's contact from the name and email claims of the customer token.
+func TestCustomerTokensCarryNameAndEmail(t *testing.T) {
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	out, err := generate(config{Issuer: "i", Audience: "a", Show: "s", Users: 2, TTL: time.Hour, AdmissionKey: priv})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := func(token string) map[string]any {
+		t.Helper()
+		raw, err := base64.RawURLEncoding.DecodeString(strings.Split(token, ".")[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var claims map[string]any
+		if err := json.Unmarshal(raw, &claims); err != nil {
+			t.Fatal(err)
+		}
+		return claims
+	}
+	c := payload(out.Doc.Users[1].Token)
+	if c["name"] != "Load Test user-2" || c["email"] != "user-2@loadtest.invalid" {
+		t.Fatalf("name=%v email=%v", c["name"], c["email"])
+	}
+	if s := payload(out.Doc.Service); s["name"] != nil || s["email"] != nil {
+		t.Fatalf("the service token has no contact: %v", s)
+	}
+}
+
+func TestMergedKeysArePublishedBesideTheMintedOne(t *testing.T) {
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	realm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"keys":[{"kty":"RSA","use":"sig","alg":"RS256","kid":"realm","n":"AQAB","e":"AQAB"}]}`))
+	}))
+	defer realm.Close()
+	extra, err := fetchKeys(realm.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := generate(config{Issuer: "i", Audience: "a", Show: "s", Users: 1, TTL: time.Hour, AdmissionKey: priv, MergeKeys: extra})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Keys []struct{ Kid string } `json:"keys"`
+	}
+	if err := json.Unmarshal(out.JWKS, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Keys) != 2 || !strings.HasPrefix(doc.Keys[0].Kid, "loadtest-") || doc.Keys[1].Kid != "realm" {
+		t.Fatalf("keys: %+v", doc.Keys)
+	}
+	empty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(`{}`)) }))
+	defer empty.Close()
+	if _, err := fetchKeys(empty.URL); err == nil {
+		t.Fatal("a document without keys must be an error")
+	}
+}
+
+func TestDotEnvReadsTheSelectedEnvFile(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "load.env")
+	if err := os.WriteFile(file, []byte("# c\nKEYCLOAK_HOST_PORT=18080\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := dotEnv(file)["KEYCLOAK_HOST_PORT"]; got != "18080" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// The checkout run prices every seat seat-cli seeds for the hot show (A1..Y20).
+func TestLoadTestPricingCoversTheHotShow(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "pricing-loadtest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Shows map[string]struct {
+			Tiers     map[string]int64  `json:"tiers"`
+			SeatTiers map[string]string `json:"seatTiers"`
+		} `json:"shows"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	show := doc.Shows["6c0a7f10-0000-4000-8000-000000000500"]
+	if len(show.SeatTiers) != 500 {
+		t.Fatalf("%d seats", len(show.SeatTiers))
+	}
+	for i := 0; i < 500; i++ {
+		seat := fmt.Sprintf("%c%d", 'A'+i/20, i%20+1)
+		if show.Tiers[show.SeatTiers[seat]] <= 0 {
+			t.Fatalf("seat %s has no price", seat)
 		}
 	}
 }

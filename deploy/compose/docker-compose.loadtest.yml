@@ -40,3 +40,27 @@ services:
       KEYCLOAK_JWKS_URL: http://jwks/jwks.json
       GOMEMLIMIT: 450MiB
     mem_limit: 512m
+
+  # Checkout run (loadtest/checkout.js; needs the ledger profile too). Booking takes the minted customer
+  # tokens from the same static JWKS, which therefore also carries the Keycloak realm keys (the minter
+  # merges them): Booking's own calls, and Notification's to Booking, use real Keycloak tokens.
+  booking:
+    depends_on:
+      jwks:
+        condition: service_healthy
+    environment:
+      KEYCLOAK_JWKS_URL: http://jwks/jwks.json
+      # prices for the 500-seat hot show
+      BOOKING_PRICING_FIXTURE: /loadtest/pricing.json
+    volumes:
+      - ../../loadtest/pricing-loadtest.json:/loadtest/pricing.json:ro
+
+  # The tokenize limit is per client address and every k6 VU has the same one.
+  gateway-simulator:
+    environment:
+      SIM_TOKENIZE_PER_MINUTE: "60000"
+      SIM_TOKENIZE_BURST: "2000"
+
+  # One mail with QR images per confirmed booking, all kept in memory.
+  mailhog:
+    mem_limit: 256m
