@@ -88,8 +88,24 @@ Library: `motion` (MIT). Page transitions use the browser's View Transitions thr
 | Queue | dots shift forward, number rolls | you are moving | spring, stiffness 200, damping 24 | number only |
 | Payment confirmed | ticket prints in steps | it is issued | 1.2s, `steps(14)` | shown at once |
 | Tear off | stub rotates and drops | keep this part | spring, stiffness 120, damping 14 | no control shown |
+| Home, first visit | posters unfold from shapes, title letters rise from cut-paper labels | the page has arrived | 0.8s to 1.2s, once per visit | shown at once |
+| Home pointer | colour shapes shift in depth | the room has layers | springs, stiffness 60, damping 16 | still |
+| Look at a hero poster | the shapes morph and take its colours | the movie colours the room | registered colour properties, 700ms | instant |
+| Poster hover | tilts to the pointer with a sheen; the reel backing card fans out, the others dim | this one | spring 220/18 | no tilt |
+| Title band | film titles drift, speed up and turn with scrolling, stop under the pointer | what else is on | the only ambient loop on the site | still |
+| Scroll into reel, showtimes | posters open from a shape, showtime blocks drop in | new material | first visit only | shown at once |
+| Section headings, footer wordmark | the letters widen as you scroll (width axis) | progress through the page | 75% to 100% | 90% / 100% fixed |
+| Time block hover | the film's poster opens from the pointer | which film this is | `clip-path` 620ms | instant |
+| City, nav pills | the pill slides to the choice | what is selected | shared layout spring | instant |
+| Buttons | lean toward the pointer, a second colour floods in | pressable | spring 260/16 | still |
+| Theme switch | the new theme opens as a circle from the button | you did that | view transition, 650ms | instant |
+| Seat page arrives | field wipes open, screen arc draws, rows rise from front to back | where the screen is | under 1.2s | shown at once |
+| Seat hover | the seat and its neighbours lift | aim | CSS 240ms | instant |
+| Choose a seat, extra | a ring closes on it and a copy flies to the order | it is in your order | 620ms | no copy |
+| Total, countdown | digits roll | the number changed | 380ms | instant |
+| Seats held | the rail turns lime and shapes scatter from the button, once | success | 1.1s | colour change only |
 
-Rules: animate `transform`, `opacity`, `border-radius` and `clip-path` only. No scroll listeners, no scroll hijacking, no infinite decorative loops (the queue dots move only while waiting). `MotionConfig reducedMotion="user"` plus a CSS `prefers-reduced-motion` block.
+Rules: animate `transform`, `opacity`, `border-radius`, `clip-path`, colour and the display face's width axis. No scroll listeners, no scroll hijacking, no decorative loops except the one title band (the queue dots move only while waiting). Entrances play on the first visit only, so returning from a film finds the page in place for the poster to shrink back into. `MotionConfig reducedMotion="user"` plus a CSS `prefers-reduced-motion` block.
 
 ## Words
 

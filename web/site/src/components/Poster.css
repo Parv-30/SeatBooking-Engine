@@ -1,0 +1,16 @@
+.poster { display: block; border-radius: var(--r-poster); }
+.poster-face { display: block; position: relative; }
+.poster img {
+  display: block; width: 100%; aspect-ratio: 2 / 3; object-fit: cover; background: var(--sunk);
+  border-radius: var(--r-poster); transition: border-radius 420ms var(--ease-spring);
+  box-shadow: 0 28px 50px -30px rgb(var(--shadow) / 0.55);
+}
+/* a specular sheen that follows the pointer, like light on a printed card */
+.poster-face::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none; opacity: 0;
+  border-radius: var(--r-poster); transition: opacity 250ms, border-radius 420ms var(--ease-spring);
+  background: radial-gradient(circle at var(--sheen-x, 50%) var(--sheen-y, 0%), rgb(252 250 245 / 0.34), transparent 55%);
+}
+.poster:hover img, .poster:focus-visible img,
+.poster:hover .poster-face::after, .poster:focus-visible .poster-face::after { border-radius: var(--r-poster-alt); }
+.poster:hover .poster-face::after { opacity: 1; }

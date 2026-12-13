@@ -1,0 +1,31 @@
+:root {
+  --paper: #fcfaf5; --sunk: #f1eee6; --raised: #fffdf8; --ink: #151311; --muted: #5b5650;
+  --tomato: #ff5436; --lime: #c8f23c; --sky: #66c7ff; --sun: #ffcf33; --on-accent: #151311;
+  --tomato-text: #b82f14; --sky-text: #005a8c;
+  --band: #151311; --band-ink: #fcfaf5; --shadow: 60 40 20;
+  --poster-a: var(--tomato); --poster-b: var(--sky);
+  --font-display: "Bricolage Grotesque Variable", system-ui, sans-serif;
+  --font-body: "Schibsted Grotesk Variable", system-ui, sans-serif;
+  --r-poster: 44px 12px 44px 12px; --r-poster-alt: 12px 44px 12px 44px;
+  --r-panel: 32px 32px 32px 8px;
+  --ease-out: cubic-bezier(0.2, 0.9, 0.2, 1);
+  --ease-spring: cubic-bezier(0.34, 1.45, 0.5, 1);
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #121110; --sunk: #1c1a18; --raised: #262320; --ink: #fcfaf5; --muted: #b8b2a8;
+    --tomato-text: #ff8a73; --sky-text: #8ad4ff; --band: #262320; --shadow: 0 0 0;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #121110; --sunk: #1c1a18; --raised: #262320; --ink: #fcfaf5; --muted: #b8b2a8;
+  --tomato-text: #ff8a73; --sky-text: #8ad4ff; --band: #262320; --shadow: 0 0 0; color-scheme: dark;
+}
+:root[data-theme="light"] { color-scheme: light; }
+
+/* registered so a change of film cross-fades the colours instead of snapping */
+@property --room-a { syntax: "<color>"; inherits: true; initial-value: #ff5436; }
+@property --room-b { syntax: "<color>"; inherits: true; initial-value: #66c7ff; }
+@property --poster-a { syntax: "<color>"; inherits: true; initial-value: #ff5436; }
+@property --poster-b { syntax: "<color>"; inherits: true; initial-value: #66c7ff; }
