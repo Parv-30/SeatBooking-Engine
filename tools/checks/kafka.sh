@@ -31,6 +31,7 @@ got="$(compose exec -T kafka "$BIN/kafka-console-consumer.sh" --bootstrap-server
   --topic smoke.test --from-beginning --max-messages 1 --timeout-ms 20000 2>/dev/null | tr -d '\r')"
 assert_eq "produce/consume round trip" "$msg" "$got"
 
-if (echo > /dev/tcp/127.0.0.1/9092) 2>/dev/null; then ok "host listener localhost:9092 reachable"; else bad "host listener localhost:9092 unreachable"; fi
+HOST_PORT="${KAFKA_HOST_PORT:-9092}"  # a second stack (SEATFLOW_ENV_FILE) publishes its own
+if (echo > "/dev/tcp/127.0.0.1/$HOST_PORT") 2>/dev/null; then ok "host listener localhost:$HOST_PORT reachable"; else bad "host listener localhost:$HOST_PORT unreachable"; fi
 
 finish
