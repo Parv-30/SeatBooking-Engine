@@ -76,7 +76,7 @@ final class Stack {
     record Hold(String showId, String holdId, long generation, long counter, List<String> seats) {
     }
 
-    private record Token(String value, Instant refreshAt) {
+    private record Token(String value, Instant refreshAt, Map<String, String> form) {
     }
 
     final Path root;
@@ -85,6 +85,8 @@ final class Stack {
     private final Path override;
     private final Map<String, String> env = new HashMap<>();
     private final Map<String, Token> tokens = new HashMap<>();
+    /** Every token handed out, to its cache key: a test may keep one longer than it lives. */
+    private final Map<String, String> issued = new HashMap<>();
     final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3))
             .version(HttpClient.Version.HTTP_1_1).build();
 
@@ -156,7 +158,7 @@ final class Stack {
         try {
             HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(40));
             if (bearer != null) {
-                request.header("Authorization", "Bearer " + bearer);
+                request.header("Authorization", "Bearer " + current(bearer));
             }
             if (body != null) {
                 request.header("Content-Type", "application/json");
@@ -203,8 +205,15 @@ final class Stack {
         assertThat(response.status()).as("token for %s", cacheKey).isEqualTo(200);
         String value = response.text("access_token");
         tokens.put(cacheKey, new Token(value,
-                Instant.now().plusSeconds(Math.max(5, response.body().path("expires_in").asLong() - 60))));
+                Instant.now().plusSeconds(Math.max(5, response.body().path("expires_in").asLong() - 60)), form));
+        issued.put(value, cacheKey);
         return value;
+    }
+
+    /** The live token of the same identity, for one that was handed out earlier; anything else unchanged. */
+    private synchronized String current(String bearer) {
+        String cacheKey = issued.get(bearer);
+        return cacheKey == null ? bearer : token(cacheKey, tokens.get(cacheKey).form());
     }
 
     String customerToken(String user) {
