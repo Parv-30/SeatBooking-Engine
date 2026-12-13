@@ -77,9 +77,10 @@ ensure_env() {
       # Tokens are minted in bulk by the tests; the default limit (30 a minute) is for a browser.
       emit SIM_TOKENIZE_PER_MINUTE 60000
       emit SIM_TOKENIZE_BURST 5000
-      # Required by the interpolation of services that never start here (seat, waiting-room).
+      # Required by the interpolation of services that never start here (seat, waiting-room, booking).
       emit ADMISSION_PUBLIC_KEY_B64 unused-by-the-failure-tests
       emit ADMISSION_PRIVATE_KEY_B64 unused-by-the-failure-tests
+      emit TICKET_KEYS_JSON_B64 unused-by-the-failure-tests
       emit T17_LEDGER_PORT_A "$T17_LEDGER_PORT_A"
       emit T17_LEDGER_PORT_B "$T17_LEDGER_PORT_B"
       emit T17_SINK_PORT "$T17_SINK_PORT"
