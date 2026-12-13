@@ -334,6 +334,18 @@ Payment worker sends `POST /v1/payments` (section 9.2) with `Idempotency-Key: bo
 
 `POST /internal/v1/reservations/{bookingId}/confirm` `{"ownershipVersions": {...}}`, every seat. 200 -> B14; 409 `RESERVATION_LOST` -> B15; 503, timeout, 5xx -> retry **without compensating** (Seat may have committed); 400 -> stuck and alert. `SeatsConfirmed` is an equal trigger for B14.
 
+**A confirm that stops for a person.** Three answers leave the booking `CONFIRMING_SEATS` with the money settled, no ticket and no refund: a ticket conflict (another booking holds an `UNUSED` ticket for one of the seats: `TICKET_CONFLICT`), a booking without an ownership version for every seat (`NO_OWNERSHIP_VERSIONS`), and a Seat answer that is a contract error (`SEAT_CONTRACT`). The step becomes `STUCK` with no retry time, so neither the saga sweep nor the confirm re-drive takes it again; `ticket_conflict` (that case only), `saga_stuck` and the repeating `saga_stuck_standing` alert report it, and `make reconcile MONEY=1` reports it (K8 for any `STUCK` step; also K2 when the seats are `CONFIRMED` and the reservation hard cap has passed). `SeatsConfirmed` for a conflicting booking is dead-lettered to `booking-service-seat.dlq`. Nothing is refunded automatically: Seat says the booking owns the seats.
+
+There is no endpoint for the recovery. An operator, as the database superuser, first fixes the cause. For a ticket conflict, `seat.seat_booking` decides who owns the seat; then void the stale ticket of the other booking (`UPDATE booking.ticket SET status = 'VOID' WHERE booking_id = '<other>' AND seat_id = '<seat>' AND status = 'UNUSED';`) and settle with that booking's customer by hand (no tool cancels or refunds it for them). Then requeue the step, which is the SQL of `SagaStore.requeue`:
+
+```sql
+UPDATE booking.saga_state SET status = 'ACTIVE', retry_count = 0, next_retry_at = clock_timestamp(),
+       lease_owner = NULL, lease_expires_at = NULL, version = version + 1
+ WHERE booking_id = '<booking>' AND step = 'CONFIRM_SEATS' AND status = 'STUCK';
+```
+
+The sweep then repeats the confirm (Seat replays a confirm it already did with `200`) and B14 issues the tickets. `TicketConflictIT` covers void and requeue through the store; the SQL above has not been run by hand. The dead-lettered event needs no replay.
+
 ### 6.7 Sweeps, leases, back-off
 
 All sweeps claim work with `FOR UPDATE SKIP LOCKED`, lease 30 s, tick 1 s for payment and webhook work and 5 s otherwise; every state change is still guarded by `version`, so a stale lease holder is harmless. Back-off: `500 ms * 2^n`, +-25% jitter, capped at 30 s for checkout steps and 5 min for refunds, voids and webhooks. `saga_state.status=STUCK` and `saga_stuck{step}` after 5 minutes past the step deadline; it never changes the booking.
@@ -343,6 +355,8 @@ All sweeps claim work with `FOR UPDATE SKIP LOCKED`, lease 30 s, tick 1 s for pa
 | Booking | due saga steps; flag-lead (B8 and CS flag); unknown deadline (B13); unpaid expiry (B9); reserve deadline (B4); confirm (older than 10 s); **missing event**: `AP`/`PU` with a payment requested over 60 s ago reads `GET /internal/v1/payments/by-booking/{id}` and applies the same trigger as the event (`CAPTURED` with `escalation_reason=MISMATCH` is `PaymentMismatched`); **refund obligation**: `CM`, `RP`, and `CP`/`CA` with an unsettled refund, older than 60 s, read the same endpoint, apply what it shows, and if Payment has no record of an expected refund write the request again (`BookingCompensating` or `RefundRequested`, new `eventId`, `reissue: true`; back-off to 5 min) |
 | Payment | due payments and refunds (5.2, 5.3); slow query of escalated refunds; verification of quarantined amount mismatches (`verify_due_at`) |
 | ledger-service | unfinished provider payments, refunds, voids; webhook delivery |
+
+The refund obligation sweep is narrower than its row says in two places. A cancelled booking for which Payment shows no refund and no `SETTLED` payment gets no `RefundRequested`: it is only alerted (`refund_without_settled_payment`), because a confirmed booking always had a settled payment and Payment would dead-letter the request. A cancellation that decided a refund of 0 is not swept at all. `FAILED_SEATS_UNAVAILABLE`, `FAILED_PAYMENT` and `EXPIRED` are not swept: money can appear there only through P9 or P10 on a `FAILED` payment, where Payment creates the refund in its own transaction. If the payment and refund events are then lost, the booking can lack its `refund_status` and `BookingRefunded` for good; the refund itself does not depend on them.
 
 ### 6.8 Idempotency keys
 

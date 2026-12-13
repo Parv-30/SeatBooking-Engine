@@ -154,7 +154,7 @@ deliberately no generic `FAILED` state.
 | Mail server down | mail is retried without holding up anything else |
 
 One case still needs a person: if seat confirmation stops permanently after payment, the booking stays in
-`CONFIRMING_SEATS` and raises an alert.
+`CONFIRMING_SEATS` and raises an alert. There is no endpoint for it; the manual steps are in RFC 0002, section 6.6.
 
 ## Refund policy
 
@@ -179,7 +179,7 @@ Customer endpoints need a Keycloak access token. Mutating calls take an `Idempot
 | Method and path | Purpose |
 |---|---|
 | `POST /v1/shows/{id}/holds` | hold up to 6 seats for 5 minutes |
-| `POST /v1/shows/{id}/holds/renew`, `DELETE .../holds/{holdId}` | renew or release a hold |
+| `POST /v1/shows/{id}/holds/{holdId}/renew`, `DELETE .../holds/{holdId}` | renew or release a hold |
 | `GET /v1/shows/{id}/seats` | seat snapshot |
 | `GET /v1/shows/{id}/feed` | live seat changes over WebSocket |
 
@@ -201,7 +201,8 @@ Customer endpoints need a Keycloak access token. Mutating calls take an `Idempot
 | `GET /v1/bookings/{id}/cancellation-quote` | what a cancellation would refund now |
 | `POST /v1/bookings/{id}/cancel` | cancel at the quoted amount |
 
-Internal endpoints (`/internal/**`) accept only service tokens, and `/admin/**` only the `admin` role. Every service
+Internal endpoints (`/internal/**`) accept only service tokens, and the reservation, payment, notification-context and
+lease-revocation routes only the one client that is meant to call them. `/admin/**` needs the `admin` role. Every service
 validates tokens and ownership itself.
 
 ## What is built and what is not
@@ -214,17 +215,17 @@ validates tokens and ownership itself.
 | Payment | built |
 | Booking: checkout, tickets, cancellation, recovery sweeps | built |
 | Notification: ticket and notice email | built |
-| Reconciliation of money against bookings and seats | next |
-| End-to-end, failure and load tests of the whole checkout | next |
+| Reconciliation of money against bookings and seats | built (`make reconcile MONEY=1`) |
+| End-to-end and failure tests of the whole checkout | built (`make test-e2e`); not run in CI |
+| Load test of the whole checkout | script written (`loadtest/checkout.js`); not yet run, no results |
 | Audit service (hash-chained trail), logs and traces | planned |
 | Catalog and movie data | planned; prices come from a fixture file until then |
 | Customer website, admin console, Gateway | planned |
 | Kubernetes and the final 10,000-user load test | planned |
 
-**What has not been proven yet.** The Java services are tested against stand-ins for each other, and the complete
-checkout has not yet been run end to end on the real stack. The headline target, zero double-bookings under a
-10,000-user spike on one 500-seat show with p99 hold latency under 150 ms, has not been measured. No load results are
-published until a real run exists.
+**What has not been proven yet.** The checkout has not been load tested. The headline target, zero double-bookings
+under a 10,000-user spike on one 500-seat show with p99 hold latency under 150 ms, has not been measured. No load
+results are published until a real run exists.
 
 ## Testing
 
@@ -233,6 +234,8 @@ published until a real run exists.
 - **Integration:** real Postgres, Redis and Kafka through Testcontainers, including crashes between saga steps, lease
   takeover, duplicate and reordered events, and database and broker outages.
 - **Provider failure suite:** kills Ledger containers on purpose and checks the money afterwards.
+- **End to end:** checkout, cancellation, payment scenarios, crashes and contract replay on a throwaway Compose
+  stack, followed by both reconciliations.
 - **Contracts:** event schemas are checked for backward compatibility, and Go and Java read the same fixtures.
 
 CI runs on every push to `main` and on pull requests: Go vet, race tests and govulncheck, Java `mvn verify`, the Ledger
@@ -250,6 +253,8 @@ make smoke         # infrastructure and service checks
 make smoke-ledger  # provider checks
 make test          # unit tests (add RACE= on Windows without a C compiler)
 make test-int      # integration tests (pauses the services meanwhile)
+make test-e2e      # end-to-end tests on a throwaway stack (project sf-e2e, about 8 GB)
+make reconcile     # seat invariants; MONEY=1 for money against bookings
 make down          # stop and keep data
 make reset         # stop and delete all data
 ```
@@ -285,7 +290,7 @@ libs/       events (schemas and Go/Java bindings), platform (outbox, inbox, secu
 deploy/     Docker Compose
 tools/      smoke checks, key generation, reconciliation
 loadtest/   k6 scripts and invariant checks
-tests/      shared HTTP contract fixtures
+tests/      shared HTTP contract fixtures, end-to-end module
 docs/       design spec, RFCs, plans, deferred scope
 ```
 
