@@ -29,6 +29,7 @@
     <module>services/payment</module>
     <module>services/notification</module>
     <module>services/catalog</module>
+    <module>services/gateway</module>
   </modules>
 
   <profiles>

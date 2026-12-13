@@ -99,6 +99,7 @@ jobs:
             services/payment/pom.xml
             services/notification/pom.xml
             services/catalog/pom.xml
+            services/gateway/pom.xml
             tests/e2e-checkout/pom.xml
       - name: unit and Testcontainers integration tests
         run: mvn -B verify
@@ -196,10 +197,11 @@ jobs:
             services/payment/pom.xml
             services/notification/pom.xml
             services/catalog/pom.xml
+            services/gateway/pom.xml
       - name: alert rule tests (promtool)
         run: make test-alerts
       # make env (a dependency of up-ledger) also generates the Ledger's random dev secrets.
-      - name: start the core and ledger profiles (builds the nine service images)
+      - name: start the core and ledger profiles (builds the ten service images)
         run: make up-ledger
       - name: infrastructure and service smoke checks
         run: make smoke
@@ -227,7 +229,7 @@ jobs:
         run: make reset
 
   # End-to-end and contract tests on the whole stack (make test-e2e, project sf-e2e). Only on main:
-  # it builds all nine images and needs about 8 GB. The timeout is an estimate, not measured on a runner.
+  # it builds all ten images and needs about 8 GB. The timeout is an estimate, not measured on a runner.
   test-e2e:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -255,6 +257,7 @@ jobs:
             services/payment/pom.xml
             services/notification/pom.xml
             services/catalog/pom.xml
+            services/gateway/pom.xml
             tests/e2e-checkout/pom.xml
       - name: end-to-end tests, reconciliations and contract replay
         run: make test-e2e
@@ -346,6 +349,7 @@ jobs:
           - { image: payment, dockerfile: services/payment/Dockerfile, context: . }
           - { image: notification, dockerfile: services/notification/Dockerfile, context: . }
           - { image: catalog, dockerfile: services/catalog/Dockerfile, context: . }
+          - { image: gateway, dockerfile: services/gateway/Dockerfile, context: . }
           - { image: ledger-service, dockerfile: services/ledger/ledger-service/Dockerfile, context: services/ledger }
           - { image: gateway-simulator, dockerfile: services/ledger/gateway-simulator/Dockerfile, context: services/ledger }
     steps:

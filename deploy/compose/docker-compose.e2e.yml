@@ -47,6 +47,9 @@ services:
   notification:
     image: sf-e2e/notification:e2e
 
+  gateway:
+    image: sf-e2e/gateway:e2e
+
   ledger-service:
     image: sf-e2e/ledger-service:e2e
     ports:

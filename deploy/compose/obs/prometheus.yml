@@ -8,3 +8,4 @@ scrape_configs:
   - { job_name: payment, metrics_path: /actuator/prometheus, static_configs: [{ targets: ["payment:8080"] }] }
   - { job_name: notification, metrics_path: /actuator/prometheus, static_configs: [{ targets: ["notification:8080"] }] }
   - { job_name: catalog, metrics_path: /actuator/prometheus, static_configs: [{ targets: ["catalog:8080"] }] }
+  - { job_name: gateway, metrics_path: /actuator/prometheus, static_configs: [{ targets: ["gateway:8080"] }] }

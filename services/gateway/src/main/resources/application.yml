@@ -1,0 +1,97 @@
+spring:
+  application:
+    name: gateway
+  main:
+    banner-mode: "off"
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  data:
+    redis:
+      host: ${REDIS_HOST:redis}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      # the limiter lets a request through when Redis does not answer, so wait only briefly
+      timeout: 200ms
+      connect-timeout: 500ms
+  cloud:
+    gateway:
+      server:
+        webflux:
+          httpclient:
+            connect-timeout: 2000
+            response-timeout: 15s
+          # Gateway 5.0 checks the Origin of a WebSocket upgrade itself (same host only unless listed), apart from CORS
+          websocket:
+            allowed-origins: ${gateway.allowed-origins}
+          routes:
+            - id: catalog
+              uri: ${CATALOG_URL:http://catalog:8080}
+              predicates:
+                - Path=/v1/movies,/v1/movies/**,/v1/shows,/v1/shows/{showId},/v1/cities
+                - Method=GET,HEAD
+              filters:
+                - name: RequestRateLimiter
+                  args: {redis-rate-limiter.replenishRate: 20, redis-rate-limiter.burstCapacity: 40, key-resolver: "#{@caller}"}
+            - id: seat-hold
+              uri: ${SEAT_URL:http://seat:8080}
+              predicates:
+                - Path=/v1/shows/{showId}/holds,/v1/shows/{showId}/holds/**
+              filters:
+                - name: RequestRateLimiter
+                  args: {redis-rate-limiter.replenishRate: 5, redis-rate-limiter.burstCapacity: 10, key-resolver: "#{@caller}"}
+            - id: seat-map
+              uri: ${SEAT_URL:http://seat:8080}
+              predicates:
+                - Path=/v1/shows/{showId}/seats,/v1/shows/{showId}/feed
+                - Method=GET
+              filters:
+                - name: RequestRateLimiter
+                  args: {redis-rate-limiter.replenishRate: 10, redis-rate-limiter.burstCapacity: 20, key-resolver: "#{@caller}"}
+            - id: queue
+              uri: ${WAITING_ROOM_URL:http://waiting-room:8080}
+              predicates:
+                - Path=/v1/shows/{showId}/queue,/v1/shows/{showId}/queue/**
+              filters:
+                - name: RequestRateLimiter
+                  args: {redis-rate-limiter.replenishRate: 5, redis-rate-limiter.burstCapacity: 10, key-resolver: "#{@caller}"}
+            - id: checkout
+              uri: ${BOOKING_URL:http://booking:8080}
+              predicates:
+                - Path=/v1/bookings,/v1/bookings/**
+              filters:
+                - name: RequestRateLimiter
+                  args: {redis-rate-limiter.replenishRate: 10, redis-rate-limiter.burstCapacity: 20, key-resolver: "#{@caller}"}
+
+server:
+  port: 8080
+  shutdown: graceful
+
+gateway:
+  allowed-origins: ${GATEWAY_ALLOWED_ORIGINS:http://localhost:5173}
+
+management:
+  health:
+    # a Redis outage only switches the rate limit off, so it must not take the gateway out of service
+    redis:
+      enabled: false
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+      discovery:
+        enabled: false
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState
+
+logging:
+  structured:
+    format:
+      console: logstash
+    json:
+      add:
+        service: gateway
