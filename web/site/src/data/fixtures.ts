@@ -1,6 +1,8 @@
-/* Prototype data only, mirroring Catalog's sample movies and seed plan. Deleted in Task 4. */
+/* What the site shows when no backend answers: Catalog's sample movies and seed plan, in memory. */
+import { ApiError } from "../api/http";
 import type { Movie, Page, Show, ShowDetail, Tier } from "../api/types";
 import { layout } from "../lib/seats";
+import { dateIn } from "./listing";
 
 const SAMPLES: [title: string, language: string, genres: string[], minutes: number, overview: string][] = [
   ["The Last Signal", "en", ["Thriller", "Mystery"], 118, "A night-shift operator hears a call from a station that closed years ago."],
@@ -33,20 +35,17 @@ const SLOTS = ["10:00", "14:00", "18:00", "21:00"];
 const PRICES: Record<Tier, number> = { PREMIUM: 35000, GOLD: 25000, SILVER: 15000 };
 const ZONE = "Asia/Kolkata";
 
-export const CITIES = [...new Set(SCREENS.map((s) => s.city))];
-
-let movies: Movie[] = SAMPLE_MOVIES;
 let shows: Show[] | null = null;
 
 function allShows(): Show[] {
   if (shows) return shows;
-  const today = new Intl.DateTimeFormat("en-CA", { timeZone: ZONE }).format(new Date());
+  const today = dateIn(ZONE, new Date());
   shows = Array.from({ length: 7 }, (_, day) => {
     const date = new Date(`${today}T12:00:00Z`);
     date.setUTCDate(date.getUTCDate() + day);
     const iso = date.toISOString().slice(0, 10);
     return SCREENS.flatMap((screen, s) => SLOTS.map((slot, t): Show => {
-      const movie = movies[(s + t * 3 + day) % movies.length];
+      const movie = SAMPLE_MOVIES[(s + t * 3 + day) % SAMPLE_MOVIES.length];
       return {
         showId: `${screen.id}.${iso}.${slot.replace(":", "")}`, showVersion: 1,
         movieId: movie.movieId, movieTitle: movie.title, venueId: screen.venueId, venueName: screen.venueName,
@@ -59,42 +58,53 @@ function allShows(): Show[] {
   return shows;
 }
 
-const samplePage = (): Page<Movie> =>
-  ({ items: SAMPLE_MOVIES, page: 0, size: 20, hasMore: false, attribution: null });
+const upcoming = () => allShows().filter((s) => Date.parse(s.startsAt) > Date.now());
 
-/** With `live`, asks a running Catalog first; anything but a non-empty page falls back to the samples. */
-export async function loadMovies(live: boolean): Promise<Page<Movie>> {
-  let result = samplePage();
-  if (live) {
-    try {
-      const response = await fetch("/live-catalog/v1/movies?size=20", { signal: AbortSignal.timeout(2500) });
-      if (response.status === 200) {
-        const page = (await response.json()) as Page<Movie>;
-        if (page.items.length > 0) result = page;
-      }
-    } catch {
-      // Catalog is not running: the samples are the prototype's normal state.
-    }
-  }
-  movies = result.items;
-  shows = null;
-  return result;
+function pageOf<T>(all: T[], params: URLSearchParams): Page<T> {
+  const page = Number(params.get("page") ?? 0);
+  const size = Number(params.get("size") ?? 20);
+  return {
+    items: all.slice(page * size, (page + 1) * size), page, size, hasMore: all.length > (page + 1) * size,
+    attribution: null,
+  };
 }
 
-/** Upcoming shows of one film, earliest first. */
-export function showsFor(movieId: string): Show[] {
-  return allShows().filter((s) => s.movieId === movieId && Date.parse(s.startsAt) > Date.now());
+const wordsOf = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+/** The same filters Catalog applies to a show and its film. */
+function matching(params: URLSearchParams): Show[] {
+  const [city, date, genre, language, movieId] = ["city", "date", "genre", "language", "movieId"].map((n) => params.get(n));
+  const words = wordsOf(params.get("q") ?? "");
+  return upcoming().filter((show) => {
+    const movie = SAMPLE_MOVIES.find((m) => m.movieId === show.movieId)!;
+    const inTitle = wordsOf(movie.title);
+    return words.every((word) => inTitle.some((part) => part.startsWith(word)))
+      && (!city || show.city === city)
+      && (!date || dateIn(show.venueTz, show.startsAt) === date)
+      && (!genre || movie.genres.includes(genre))
+      && (!language || movie.language === language)
+      && (!movieId || show.movieId === movieId);
+  });
 }
 
-export function upcomingShows(): Show[] {
-  return allShows().filter((s) => Date.parse(s.startsAt) > Date.now());
+export function sampleMovies(params: URLSearchParams): Page<Movie> {
+  const playing = new Set(matching(params).map((s) => s.movieId));
+  return pageOf(SAMPLE_MOVIES.filter((m) => playing.has(m.movieId)), params);
 }
 
-export function showDetail(showId: string): ShowDetail {
+export function sampleMovie(movieId: string) {
+  const movie = SAMPLE_MOVIES.find((m) => m.movieId === movieId);
+  if (!movie) throw new ApiError(404, "MOVIE_NOT_FOUND", {});
+  return { movie, attribution: null };
+}
+
+export const sampleShows = (params: URLSearchParams): Page<Show> => pageOf(matching(params), params);
+
+export function sampleShowDetail(showId: string): ShowDetail {
   const show = allShows().find((s) => s.showId === showId);
-  if (!show) throw new Error(`unknown show ${showId}`);
+  if (!show) throw new ApiError(404, "SHOW_NOT_FOUND", {});
   const screen = SCREENS.find((s) => showId.startsWith(`${s.id}.`))!;
   return { show, prices: PRICES, seats: layout(screen.layout), attribution: null };
 }
 
-export const hasShow = (showId: string) => allShows().some((s) => s.showId === showId);
+export const sampleCities = () => [...new Set(SCREENS.map((s) => s.city))].sort();

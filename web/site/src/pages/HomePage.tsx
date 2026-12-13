@@ -1,25 +1,25 @@
 import {
   AnimatePresence, motion, type MotionValue, useMotionValue, useReducedMotion, useScroll, useSpring, useTransform,
 } from "motion/react";
-import { type CSSProperties, type FocusEvent, type PointerEvent, use, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, type FocusEvent, type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router";
-import type { Movie, Show } from "../api/types";
+import type { Movie } from "../api/types";
 import { Magnetic } from "../components/Magnetic";
 import { Marquee } from "../components/Marquee";
+import { Pills } from "../components/Pills";
 import { Poster } from "../components/Poster";
 import { SplitText } from "../components/SplitText";
-import { catalog } from "../data/catalog";
-import { CITIES, showsFor, upcomingShows } from "../data/fixtures";
+import { Failed, Notice } from "../components/State";
+import { TimeBlock } from "../components/TimeBlock";
+import { cityList, movieList, showList } from "../data/catalog";
+import { fairDay } from "../data/listing";
+import { prime, useCredit, useLoad } from "../data/store";
 import { languageName, relativeDay, timeOfDay } from "../lib/format";
 import { formatPaise } from "../lib/money";
 import { usePalette, usePosterSrc } from "../lib/usePoster";
 import "./HomePage.css";
 
-function seatsLink(movie: Movie): string {
-  const shows = showsFor(movie.movieId);
-  const show = shows.find((s) => !s.hot) ?? shows[0];
-  return show ? `/shows/${show.showId}` : "/";
-}
+const movieLink = (movie: Movie) => `/movies/${movie.movieId}`;
 
 const facts = (movie: Movie) => [
   movie.genres.slice(0, 2).join(", "),
@@ -71,7 +71,9 @@ function Hero({ movies, intro }: { movies: Movie[]; intro: boolean }) {
   const spring = { stiffness: 60, damping: 16 };
   const x = useSpring(useMotionValue(0), spring);
   const y = useSpring(useMotionValue(0), spring);
-  const next = showsFor(feature.movieId).find((s) => !s.hot);
+  const times = useLoad(`shows:next:${feature.movieId}`,
+    () => showList(new URLSearchParams({ movieId: feature.movieId, size: "1" })));
+  const next = times.data?.items[0];
   const lines = twoLines(feature.title);
   const widest = Math.max(2.6, ...lines.map(ems));
 
@@ -92,7 +94,7 @@ function Hero({ movies, intro }: { movies: Movie[]; intro: boolean }) {
 
         <motion.div className="feature" style={{ y: reduce ? 0 : drift }} onPointerEnter={() => setLooking(0)}>
           <div className="feature-in">
-            <Poster movie={feature} to={seatsLink(feature)} slot="feature" eager />
+            <Poster movie={feature} to={movieLink(feature)} slot="feature" eager />
           </div>
         </motion.div>
 
@@ -101,7 +103,7 @@ function Hero({ movies, intro }: { movies: Movie[]; intro: boolean }) {
             onPointerEnter={() => setLooking(i + 1)} onPointerLeave={() => setLooking(0)}
             onFocus={() => setLooking(i + 1)} onBlur={() => setLooking(0)}>
             <div className="side-in">
-              <Poster movie={movie} to={seatsLink(movie)} slot="side" eager />
+              <Poster movie={movie} to={movieLink(movie)} slot="side" eager />
             </div>
           </motion.div>
         ))}
@@ -109,7 +111,7 @@ function Hero({ movies, intro }: { movies: Movie[]; intro: boolean }) {
         <div className="hero-copy">
           <h1 className="hero-title">
             {lines.map((line, i) => (
-              <span className="slab" key={line}><SplitText text={line} delay={180 + i * 180} step={38} /></span>
+              <span className="slab" key={i}><SplitText text={line} delay={180 + i * 180} step={38} /></span>
             ))}
           </h1>
           <div className="hero-detail">
@@ -117,7 +119,7 @@ function Hero({ movies, intro }: { movies: Movie[]; intro: boolean }) {
             <p className="hero-overview">{feature.overview}</p>
             <div className="hero-action">
               <Magnetic>
-                <Link className="button" to={seatsLink(feature)} viewTransition>Pick seats</Link>
+                <Link className="button" to={movieLink(feature)} viewTransition>Pick seats</Link>
               </Magnetic>
               {next && (
                 <span>{relativeDay(next.startsAt, next.venueTz)}, {timeOfDay(next.startsAt, next.venueTz)}</span>
@@ -144,7 +146,7 @@ function ReelCard({ movie, index, intro }: { movie: Movie; index: number; intro:
         out: { clipPath: "inset(45% 30% 45% 30% round 180px)", rotate: index % 2 ? 8 : -8 },
         in: { clipPath: "inset(-20% -20% -20% -20% round 0px)", rotate: 0 },
       }} transition={{ duration: 0.9, ease: [0.2, 0.9, 0.2, 1] }}>
-        <Poster movie={movie} to={seatsLink(movie)} slot="reel" />
+        <Poster movie={movie} to={movieLink(movie)} slot="reel" />
       </motion.div>
       <figcaption>
         <strong>{movie.title}</strong>
@@ -194,93 +196,97 @@ function Reel({ movies, intro }: { movies: Movie[]; intro: boolean }) {
   );
 }
 
-function TimeBlock({ show, movie, order, intro }: { show: Show; movie: Movie; order: number; intro: boolean }) {
-  const [src] = usePosterSrc(movie);
-  const palette = usePalette(src);
-  const point = (e: PointerEvent<HTMLElement>) => {
-    const box = e.currentTarget.getBoundingClientRect();
-    e.currentTarget.style.setProperty("--mx", `${e.clientX - box.left}px`);
-    e.currentTarget.style.setProperty("--my", `${e.clientY - box.top}px`);
-  };
-  return (
-    <motion.li initial={intro ? { opacity: 0, y: 36, rotate: order % 2 ? 4 : -4 } : false} whileInView={{ opacity: 1, y: 0, rotate: 0 }}
-      viewport={{ once: true }} transition={{ type: "spring", stiffness: 180, damping: 18, delay: (order % 6) * 0.05 }}>
-      <Link to={`/shows/${show.showId}`} viewTransition className="time" data-shape={order % 3}
-        onPointerEnter={point} onPointerMove={point}
-        style={{ "--fill": order % 2 ? palette.b : palette.a } as CSSProperties}>
-        <span className="time-art" aria-hidden="true" style={{ backgroundImage: `url("${src}")` }} />
-        <span className="time-clock num">{timeOfDay(show.startsAt, show.venueTz)}</span>
-        <span className="time-film">{show.movieTitle}</span>
-        <span className="time-price num">{show.hot ? "High demand" : `From ${formatPaise(show.minPricePaise)}`}</span>
-      </Link>
-    </motion.li>
-  );
-}
-
-function Board({ movies, intro }: { movies: Movie[]; intro: boolean }) {
-  const [city, setCity] = useState(CITIES[0]);
-  const byId = new Map(movies.map((m) => [m.movieId, m]));
-  const inCity = upcomingShows().filter((s) => s.city === city);
+function Board({ intro }: { intro: boolean }) {
+  const cities = useLoad("cities", cityList);
+  const [chosen, setCity] = useState<string | null>(null);
+  const city = chosen ?? cities.data?.[0];
+  const list = useLoad(`shows:board:${city}`,
+    () => showList(new URLSearchParams(city ? { city, size: "50" } : { size: "50" })), { keepPrevious: true });
   // the first day that still has a fair choice of times
-  const dayOf = (s: Show) => s.startsAt.slice(0, 10);
-  const day = inCity.map(dayOf).find((d) => inCity.filter((s) => dayOf(s) === d).length >= 6);
-  const shows = inCity.filter((s) => dayOf(s) === day);
+  const shows = fairDay(list.data?.items ?? [], 6);
   const screens = [...new Set(shows.map((s) => `${s.venueName}|${s.screenName}`))].sort();
 
   return (
     <section className="board">
       <div className="board-head">
         <h2>Pick a time</h2>
-        <div className="cities" role="group" aria-label="City">
-          {CITIES.map((name) => (
-            <button key={name} type="button" aria-pressed={name === city} onClick={() => setCity(name)}>
-              {name === city && (
-                <motion.span layoutId="citypill" className="citypill"
-                  transition={{ type: "spring", stiffness: 380, damping: 28 }} />
-              )}
-              <span>{name}</span>
-            </button>
-          ))}
-        </div>
+        {cities.data && city && (
+          <Pills label="City" id="citypill" value={city} onChange={setCity}
+            options={cities.data.map((name) => ({ value: name, label: name }))} />
+        )}
       </div>
-      <AnimatePresence mode="wait" initial={false}>
-        <motion.div key={city} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-          transition={{ duration: 0.16 }}>
-          {screens.map((screen, row) => {
-            const [venue, name] = screen.split("|");
-            return (
-              <div className="board-row" key={screen}>
-                <h3>
-                  {venue}
-                  <span>{name}, {relativeDay(shows[0].startsAt, shows[0].venueTz).toLowerCase()}</span>
-                </h3>
-                <ul>
-                  {shows.filter((s) => s.venueName === venue && s.screenName === name).map((show, i) => (
-                    <TimeBlock key={show.showId} show={show} movie={byId.get(show.movieId)!} order={row * 3 + i} intro={intro} />
-                  ))}
-                </ul>
-              </div>
-            );
-          })}
-        </motion.div>
-      </AnimatePresence>
+      {list.error ? <Failed what="Showtimes" onRetry={list.retry} />
+        : !list.data ? <div className="board-wait" role="status" aria-label="Loading showtimes"><i className="skel" /><i className="skel" /></div>
+        : shows.length === 0 ? <Notice title="No shows yet">Nothing is on sale here. Try another city.</Notice>
+        : (
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div key={shows[0].city} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+              transition={{ duration: 0.16 }}>
+              {screens.map((screen, row) => {
+                const [venue, name] = screen.split("|");
+                return (
+                  <div className="board-row" key={screen}>
+                    <h3>
+                      {venue}
+                      <span>{name}, {relativeDay(shows[0].startsAt, shows[0].venueTz).toLowerCase()}</span>
+                    </h3>
+                    <ul>
+                      {shows.filter((s) => s.venueName === venue && s.screenName === name).slice(0, 5).map((show, i) => (
+                        <TimeBlock key={show.showId} show={show} label={show.movieTitle} order={row * 3 + i} intro={intro}
+                          note={show.hot ? "High demand" : `From ${formatPaise(show.minPricePaise)}`} />
+                      ))}
+                    </ul>
+                  </div>
+                );
+              })}
+            </motion.div>
+          </AnimatePresence>
+        )}
     </section>
+  );
+}
+
+/** The home page's own shapes, still grey, while the films load. */
+function Skeleton() {
+  return (
+    <div className="hero hero-wait" role="status" aria-label="Loading films">
+      <div className="hero-stage">
+        <i className="skel feature" /><i className="skel side side-1" /><i className="skel side side-2" />
+        <div className="hero-copy"><i className="skel" /><i className="skel" /><i className="skel" /></div>
+      </div>
+    </div>
   );
 }
 
 /* Entrances play on the first visit only. Coming back, everything is already in place for the poster to land on. */
 let introPlayed = false;
 
-export function HomePage() {
-  const { items } = use(catalog());
+function Films({ movies }: { movies: Movie[] }) {
   const [intro] = useState(() => !introPlayed);
   useEffect(() => { introPlayed = true; }, []);
+  // the band and the reel move by their own length: more films would only move them faster
+  const front = movies.slice(0, 8);
+  return (
+    <>
+      <Hero movies={movies} intro={intro} />
+      <Marquee items={front.map((m) => m.title)} />
+      <Reel movies={front} intro={intro} />
+      <Board intro={intro} />
+    </>
+  );
+}
+
+export function HomePage() {
+  const { data, sample, error, retry } = useLoad("movies:home", () => movieList(new URLSearchParams({ size: "20" })));
+  useCredit(data?.attribution);
+  // each film's own page can then show it at once
+  data?.items.forEach((movie) => prime(`movie:${movie.movieId}`, { movie, attribution: data.attribution }, sample));
   return (
     <main className="home">
-      <Hero movies={items} intro={intro} />
-      <Marquee items={items.map((m) => m.title)} />
-      <Reel movies={items} intro={intro} />
-      <Board movies={items} intro={intro} />
+      {error ? <div className="notice-page"><Failed what="The films" onRetry={retry} /></div>
+        : !data ? <Skeleton />
+        : data.items.length === 0 ? <div className="notice-page"><Notice title="No films showing">Nothing is on sale right now. Check back soon.</Notice></div>
+        : <Films movies={data.items} />}
     </main>
   );
 }

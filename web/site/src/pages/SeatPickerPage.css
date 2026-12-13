@@ -19,7 +19,6 @@
   box-shadow: 0 24px 40px -24px rgb(var(--shadow) / 0.7);
 }
 .stage-copy { padding-bottom: 24px; min-width: 0; }
-.back { display: inline-block; margin-bottom: 10px; color: inherit; font-weight: 650; font-size: 15px; text-underline-offset: 4px; }
 .stage h1 { margin: 0 0 6px; font-size: 64px; font-weight: 800; font-stretch: 80%; }
 .stage p { margin: 0 0 16px; font-weight: 500; }
 .hot { display: inline-block; margin-left: 14px; padding: 2px 14px; background: var(--on-accent); color: #fcfaf5; border-radius: 12px 3px; font-size: 14px; }
@@ -104,5 +103,8 @@
 .countdown .roll { font: 800 44px/1.1 var(--font-display); font-stretch: 80%; align-self: end; }
 .countdown-label { font-weight: 650; align-self: start; }
 
-.missing { min-height: 60dvh; display: grid; place-content: center; text-align: center; }
-.missing h1 { font-size: 56px; }
+
+.picker-wait .wait-stage { height: 266px; margin: 0 16px; border-radius: 56px 16px 140px 16px; }
+.picker-wait .wait-screen { height: 56px; margin: 0 60px 40px; border-radius: 50% 50% 0 0 / 100% 100% 0 0; }
+.picker-wait .wait-seats { height: 320px; margin: 0 80px; border-radius: 32px; }
+.picker-wait .wait-rail { height: 420px; border-radius: var(--r-panel); }

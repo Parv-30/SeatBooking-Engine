@@ -1,13 +1,14 @@
 import { AnimatePresence, motion } from "motion/react";
-import { type CSSProperties, use, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import type { ShowDetail, Tier } from "../api/types";
 import { Magnetic } from "../components/Magnetic";
 import { RollingNumber } from "../components/RollingNumber";
 import { SeatMap } from "../components/SeatMap";
 import { SplitText } from "../components/SplitText";
-import { catalog } from "../data/catalog";
-import { hasShow, showDetail, showsFor } from "../data/fixtures";
+import { Failed, Notice } from "../components/State";
+import { showById, showList } from "../data/catalog";
+import { useCredit, useLoad } from "../data/store";
 import { burst, flyTo } from "../lib/effects";
 import { dayName, relativeDay, timeOfDay } from "../lib/format";
 import { formatPaise } from "../lib/money";
@@ -39,9 +40,7 @@ function Countdown({ until, onDone }: { until: number; onDone(): void }) {
 
 function Picker({ detail }: { detail: ShowDetail }) {
   const { show, prices, seats } = detail;
-  const { items } = use(catalog());
-  const movie = items.find((m) => m.movieId === show.movieId)!;
-  const [src, onError] = usePosterSrc(movie);
+  const [src, onError] = usePosterSrc({ title: show.movieTitle, posterUrl: show.posterUrl });
   const palette = usePalette(src);
   const rows = useMemo(() => groupRows(seats), [seats]);
   const [room, dispatch] = useReducer(roomReducer, detail, initialRoom);
@@ -66,7 +65,9 @@ function Picker({ detail }: { detail: ShowDetail }) {
   const selected = useMemo(() => new Set(room.selected), [room.selected]);
   const total = chosen.reduce((sum, seat) => sum + prices[seat.tier], 0);
   const held = room.heldUntil !== null;
-  const times = showsFor(show.movieId).filter((s) => s.showId !== show.showId).slice(0, 3);
+  const others = useLoad(`shows:film:${show.movieId}`,
+    () => showList(new URLSearchParams({ movieId: show.movieId, size: "50" })));
+  const times = (others.data?.items ?? []).filter((s) => s.showId !== show.showId).slice(0, 3);
   const choices = [show, ...times].sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt));
 
   const toggle = (seatId: string) => {
@@ -90,8 +91,8 @@ function Picker({ detail }: { detail: ShowDetail }) {
           <img className="stage-poster" src={src} alt="" crossOrigin="anonymous" onError={onError}
             style={{ viewTransitionName: "poster" }} />
           <div className="stage-copy">
-            <Link to="/" viewTransition className="back">Back to films</Link>
-            <h1><SplitText text={movie.title} delay={160} step={24} /></h1>
+            <Link to={`/movies/${show.movieId}`} viewTransition className="back">All showtimes</Link>
+            <h1><SplitText text={show.movieTitle} delay={160} step={24} /></h1>
             <p>
               {show.venueName}, {show.screenName}, {show.city}. {relativeDay(show.startsAt, show.venueTz)},{" "}
               {dayName(show.startsAt, show.venueTz)} at {timeOfDay(show.startsAt, show.venueTz)}
@@ -183,15 +184,28 @@ function Picker({ detail }: { detail: ShowDetail }) {
 
 export function SeatPickerPage() {
   const { showId = "" } = useParams();
-  use(catalog());
-  if (!hasShow(showId)) {
+  const { data, error, retry } = useLoad(`show:${showId}`, () => showById(showId), { keepPrevious: true });
+  useCredit(data?.attribution);
+
+  if (error) {
     return (
-      <main className="missing">
-        <h1>That show is not on sale</h1>
-        <p><Link to="/" viewTransition className="button">Back to films</Link></p>
+      <main className="notice-page">
+        {error.status === 404 ? (
+          <Notice title="That show is not on sale"
+            action={<Link to="/movies" viewTransition className="button">All films</Link>}>
+            It may have started already.
+          </Notice>
+        ) : <Failed what="This show" onRetry={retry} />}
       </main>
     );
   }
-  return <Picker key={showId} detail={showDetail(showId)} />;
+  if (!data) {
+    return (
+      <main className="picker-wait" role="status" aria-label="Loading seats">
+        <i className="skel wait-stage" />
+        <div className="room"><div className="floor"><i className="skel wait-screen" /><i className="skel wait-seats" /></div><i className="skel wait-rail" /></div>
+      </main>
+    );
+  }
+  return <Picker key={data.show.showId} detail={data} />;
 }
-

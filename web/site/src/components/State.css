@@ -1,0 +1,10 @@
+.notice { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 64px 40px; }
+.notice h2 { margin: 24px 0 10px; font-size: 44px; font-weight: 800; font-stretch: 85%; }
+.notice p { max-width: 46ch; margin: 0 0 24px; color: var(--muted); }
+.notice-shapes { display: flex; align-items: flex-end; gap: 12px; }
+.notice-shapes i { display: block; width: 68px; height: 68px; animation: shape-drop 700ms var(--ease-spring) backwards; }
+.notice-shapes i:nth-child(1) { background: var(--tomato); border-radius: 34px 6px; rotate: -12deg; }
+.notice-shapes i:nth-child(2) { width: 90px; height: 90px; background: var(--sky); border-radius: 50%; animation-delay: 90ms; }
+.notice-shapes i:nth-child(3) { background: var(--lime); border-radius: 34px 34px 6px 6px; rotate: 10deg; animation-delay: 180ms; }
+@keyframes shape-drop { from { opacity: 0; transform: translateY(-40px) scale(0.4) rotate(-40deg); } }
+.notice-page { min-height: calc(70dvh); justify-content: center; }

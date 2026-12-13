@@ -38,11 +38,21 @@ function title(ctx: Ctx, text: string, colour: string, at: "top" | "bottom") {
     return words.every((word) => ctx.measureText(word).width <= W - 68);
   };
   while (!fits() && size > 36) size -= 4;
-  const lines: string[] = [];
-  for (const word of words) {
-    const last = lines.at(-1);
-    if (last && ctx.measureText(`${last} ${word}`).width <= W - 68) lines[lines.length - 1] = `${last} ${word}`;
-    else lines.push(word);
+  const wrap = () => {
+    const lines: string[] = [];
+    for (const word of words) {
+      const last = lines.at(-1);
+      if (last && ctx.measureText(`${last} ${word}`).width <= W - 68) lines[lines.length - 1] = `${last} ${word}`;
+      else lines.push(word);
+    }
+    return lines;
+  };
+  let lines = wrap();
+  // a long title gets smaller rather than covering the whole poster
+  while (lines.length > 3 && size > 48) {
+    size -= 4;
+    fits();
+    lines = wrap();
   }
   const step = size * 0.9;
   ctx.fillStyle = colour;

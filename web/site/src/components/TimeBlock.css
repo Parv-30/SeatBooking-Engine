@@ -1,0 +1,21 @@
+.time {
+  position: relative; isolation: isolate; overflow: clip; display: flex; flex-direction: column; height: 156px; padding: 20px 20px 18px;
+  background: var(--fill); color: var(--on-accent); text-decoration: none; border-radius: 24px;
+  transition: border-radius 320ms var(--ease-spring), transform 320ms var(--ease-spring), color 200ms;
+}
+.time::after { content: ""; position: absolute; z-index: -2; right: -26px; top: -26px; width: 92px; height: 92px; background: rgb(252 250 245 / 0.3); transition: transform 500ms var(--ease-spring); }
+.time[data-shape="0"]::after { border-radius: 50%; }
+.time[data-shape="1"]::after { border-radius: 100% 12px 100% 12px; }
+.time[data-shape="2"]::after { border-radius: 14px; transform: rotate(45deg); }
+.time:hover::after { transform: scale(1.5) rotate(60deg); }
+.time:hover, .time:focus-visible { border-radius: 24px 8px 24px 8px; transform: translateY(-6px) rotate(-1deg); color: #fcfaf5; }
+/* the poster opens from where the pointer is */
+.time-art {
+  position: absolute; inset: 0; z-index: -1; background-size: cover; background-position: 50% 30%;
+  clip-path: circle(0 at var(--mx, 50%) var(--my, 50%)); transition: clip-path 620ms var(--ease-out);
+}
+.time-art::after { content: ""; position: absolute; inset: 0; background: rgb(21 19 17 / 0.68); }
+.time:hover .time-art, .time:focus-visible .time-art { clip-path: circle(150% at var(--mx, 50%) var(--my, 50%)); }
+.time-clock { font: 800 36px/1 var(--font-display); font-stretch: 80%; white-space: nowrap; }
+.time-film { margin-top: auto; font-weight: 700; line-height: 1.2; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.time-price { font-size: 14px; white-space: nowrap; }

@@ -1,20 +1,38 @@
 import { motion, useReducedMotion, useScroll, useTransform } from "motion/react";
-import { Suspense, use, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Link, Outlet, ScrollRestoration } from "react-router";
 import { ThemeSwitch } from "../components/ThemeSwitch";
-import { catalog } from "../data/catalog";
+import { useAuth } from "../auth/auth";
+import { reload, useAttribution, useSampleMode } from "../data/store";
 import "./Layout.css";
 
 const LINKS = ["Browse", "My bookings"];
 
-function Attribution() {
-  const { attribution } = use(catalog());
-  return attribution ? <p>{attribution}</p> : null;
+function Account() {
+  const { user, ready, problem, signIn, register, signOut } = useAuth();
+  if (!ready) return <div className="account" />;
+  return (
+    <div className="account">
+      {user ? (
+        <>
+          <span className="who" title={user.email}>{user.name}</span>
+          <button type="button" className="button quiet small" onClick={signOut}>Sign out</button>
+        </>
+      ) : (
+        <>
+          <button type="button" className="button quiet small" onClick={register}>Create account</button>
+          <button type="button" className="button small" onClick={() => signIn()}>Sign in</button>
+        </>
+      )}
+      {problem && <p className="account-problem" role="alert">{problem}</p>}
+    </div>
+  );
 }
 
 function Footer() {
   const ref = useRef<HTMLElement>(null);
   const reduce = useReducedMotion();
+  const attribution = useAttribution();
   const { scrollYProgress } = useScroll({ target: ref, offset: ["start end", "end end"] });
   const stretch = useTransform(scrollYProgress, [0, 1], ["75%", "100%"]);
   return (
@@ -22,13 +40,14 @@ function Footer() {
       <motion.p className="footer-word" style={{ fontStretch: reduce ? "100%" : stretch }} aria-hidden="true">
         SeatFlow
       </motion.p>
-      <Suspense fallback={null}><Attribution /></Suspense>
+      {attribution && <p>{attribution}</p>}
     </footer>
   );
 }
 
 export function Layout() {
   const [over, setOver] = useState<string | null>(null);
+  const sample = useSampleMode();
   return (
     <>
       <header className="nav">
@@ -44,18 +63,22 @@ export function Layout() {
                   transition={{ type: "spring", stiffness: 420, damping: 30 }} />
               )}
               {name === "Browse"
-                ? <Link to="/" viewTransition>{name}</Link>
-                : <button type="button" title="Not part of this prototype">{name}</button>}
+                ? <Link to="/movies" viewTransition>{name}</Link>
+                : <button type="button" title="Coming soon">{name}</button>}
             </span>
           ))}
         </nav>
+        {sample && (
+          <button type="button" className="sample" onClick={reload}
+            title="The box office is not answering, so these are sample films. Select to try again.">
+            Sample listings
+          </button>
+        )}
         <ThemeSwitch />
-        <button type="button" className="button small" title="Not part of this prototype">Sign in</button>
+        <Account />
       </header>
-      <Suspense fallback={<div className="loading" role="status" aria-label="Loading"><i /><i /><i /></div>}>
-        <Outlet />
-        <Footer />
-      </Suspense>
+      <Outlet />
+      <Footer />
       <ScrollRestoration />
     </>
   );

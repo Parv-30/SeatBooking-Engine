@@ -99,6 +99,11 @@ Library: `motion` (MIT). Page transitions use the browser's View Transitions thr
 | City, nav pills | the pill slides to the choice | what is selected | shared layout spring | instant |
 | Buttons | lean toward the pointer, a second colour floods in | pressable | spring 260/16 | still |
 | Theme switch | the new theme opens as a circle from the button | you did that | view transition, 650ms | instant |
+| Browse wall | posters tumble in once; filtering moves the rest to their new places | the same wall, narrowed | spring 190/20, layout | fade only |
+| Search line | the line floods tomato and the words widen on focus | type here | 600ms | instant |
+| Film page arrives | the colour field wipes open, shapes fly in, facts rise one by one | which film this is | under 1.3s | shown at once |
+| Date tabs, city pills | the ink slides to the choice | which day you see | shared layout spring | instant |
+| Loading | the page's own shapes, breathing | it is coming | 1.1s alternate | still |
 | Seat page arrives | field wipes open, screen arc draws, rows rise from front to back | where the screen is | under 1.2s | shown at once |
 | Seat hover | the seat and its neighbours lift | aim | CSS 240ms | instant |
 | Choose a seat, extra | a ring closes on it and a copy flies to the order | it is in your order | 620ms | no copy |
@@ -113,6 +118,10 @@ Rules: animate `transform`, `opacity`, `border-radius`, `clip-path`, colour and 
 - One label per action across the site.
 - No em-dashes or en-dashes in visible text, no section eyebrows, no filler words such as "seamless" or "elevate".
 - Errors say what happened and what to do: "Someone took C4 first. Pick another seat."
+
+## When the box office is silent
+
+If nothing answers at the gateway's address, the pages show the sample catalogue and the navigation carries a "Sample listings" tag that asks again. A gateway that answers with an error is shown as an error with "Try again", never as samples.
 
 ## Attribution and images
 
