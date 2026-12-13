@@ -10,7 +10,7 @@ k6 runs outside Compose. Nothing here writes result files by itself: results are
 | `hot-show.js` | Scenario B: ramp to `VUS` on one 500-seat hot show, skewed seat choice, hold, internal Reserve (and Confirm with `CONFIRM=1`). Separate counters: `hold_success`, `hold_conflict_409`, `rate_limited_429`, `overloaded_503`, `server_errors_5xx`, trend `hold_latency`. Thresholds: p99 < 150 ms, zero 5xx, all checks pass. |
 | `waiting-room.js` | Scenario C: `VUS` users join one queue and poll until admitted; asserts FIFO position monotonicity and an admission rate within +-10% of `ADMIT_PER_SEC` (printed as `ADMISSION RATE: PASS/FAIL`). |
 | `checkout.js` | Scenario D: each VU holds 1-2 seats on the 500-seat show, creates a booking, tokenizes at the simulator, pays by card and polls until the booking is final. Trends `hold_latency`, `create_latency`, `reserved_latency`, `confirm_latency`; one `outcome_*` counter per VU. Thresholds: hold p99 < 150 ms, zero 5xx, no unfinished booking, at least one `CONFIRMED`. |
-| `pricing-loadtest.json` | Booking's prices for the 500-seat show (and `show-demo-1`), mounted by the load-test override. |
+| `pricing-loadtest.json` | Booking's prices for the 500-seat show (and `show-demo-1`), mounted by the load-test override. The load test seeds Seat with `seat-cli` and prices from this file, not from Catalog. |
 | `invariants.sql` | Six Postgres invariant checks, one row each; every count must be 0. Run by `make reconcile`. |
 | `lib.js` | Shared helpers and env configuration. |
 

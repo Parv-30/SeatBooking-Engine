@@ -75,7 +75,7 @@ booking:
     # base64 JSON key ring (private keys inside); required, the service stops at startup without it
     keys-json-b64: ${TICKET_KEYS_JSON_B64:}
   pricing:
-    # empty: the classpath pricing-fixture.json (until Catalog exists)
+    # tests only: a file that replaces Catalog. Empty (every deployment): prices come from Catalog.
     fixture: ${BOOKING_PRICING_FIXTURE:}
   policy:
     fresh-for: 60s     # RFC 0002 6.2: at most 60 s old while Payment is up
@@ -113,6 +113,12 @@ payment:
   connect-timeout: 500ms
   read-timeout: 3s
 
+catalog:
+  # show pricing; when it cannot answer, a new booking is refused with 503 PRICING_UNAVAILABLE
+  base-url: ${CATALOG_BASE_URL:http://catalog:8080}
+  connect-timeout: 500ms
+  read-timeout: 3s
+
 resilience4j:
   circuitbreaker:
     instances:
@@ -136,6 +142,16 @@ resilience4j:
         record-exceptions:
           - java.io.IOException
           - dev.seatflow.booking.seat.SeatUnavailableException
+      catalog:
+        sliding-window-size: 20
+        minimum-number-of-calls: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        record-exceptions:
+          - java.io.IOException
+          - java.util.concurrent.TimeoutException
+          - java.util.concurrent.ExecutionException
   bulkhead:
     instances:
       seat:
@@ -143,4 +159,7 @@ resilience4j:
         max-wait-duration: 0
       payment:
         max-concurrent-calls: 10
+        max-wait-duration: 0
+      catalog:
+        max-concurrent-calls: 20
         max-wait-duration: 0

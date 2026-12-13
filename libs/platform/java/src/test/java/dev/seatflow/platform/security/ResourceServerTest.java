@@ -2,6 +2,7 @@ package dev.seatflow.platform.security;
 
 import static dev.seatflow.platform.testsupport.TestWebApp.send;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import dev.seatflow.platform.testsupport.TestIssuer;
 import dev.seatflow.platform.testsupport.TestWebApp;
@@ -52,6 +53,26 @@ class ResourceServerTest {
         SignedEndpoint webhook() {
             return new SignedEndpoint(HttpMethod.POST, "/v1/provider/webhooks",
                     (request, body) -> SIGNATURE.equals(request.getHeader("X-Test-Signature")) && body.length > 0);
+        }
+    }
+
+    /** A service that opens public reference data to anonymous reads. */
+    @Configuration(proxyBeanMethods = false)
+    static class PublicRoutes {
+        @Bean
+        PublicRead openThings() {
+            return new PublicRead("/v1/things/**");
+        }
+
+        @Bean
+        PublicRead openReports() {
+            return new PublicRead("/v1/reports");
+        }
+
+        /** An access rule on a public path still holds. */
+        @Bean
+        AccessRule supportReports() {
+            return AccessRule.roles(HttpMethod.GET, "/v1/reports", "support");
         }
     }
 
@@ -157,6 +178,58 @@ class ResourceServerTest {
         String right = issuer.token(c -> c.claim("azp", "seatflow-booking"), "service");
         assertThat(head("/internal/v1/booking-only", wrong)).isEqualTo(403);
         assertThat(head("/internal/v1/booking-only", right)).isEqualTo(200);
+    }
+
+    @Test
+    void aPublicReadOpensGetAndHeadOnlyOnItsOwnPath() {
+        try (var open = TestWebApp.start(new Class<?>[] {PublicRoutes.class}, issuer.securityProperties())) {
+            assertThat(send(open, "GET", "/v1/things/1", null).statusCode()).isEqualTo(200);
+            assertThat(send(open, "HEAD", "/v1/things/1", null).statusCode()).isEqualTo(200);
+            assertThat(send(open, "GET", "/v1/things/none/here", null).statusCode()).isEqualTo(404);
+            for (String method : List.of("POST", "PUT", "PATCH", "DELETE", "OPTIONS")) {
+                assertThat(send(open, method, "/v1/things/1", null).statusCode()).as(method).isEqualTo(401);
+            }
+            assertThat(send(open, "POST", "/v1/things", "{}").statusCode()).isEqualTo(401);
+            for (String path : List.of("/v1/boom", "/v1/other", "/v1/thingsx", "/internal/v1/probe",
+                    "/admin/v1/probe", "/actuator/env")) {
+                assertThat(send(open, "GET", path, null).statusCode()).as(path).isEqualTo(401);
+            }
+            // A token that is sent is still checked.
+            assertThat(send(open, "GET", "/v1/things/1", null, "Authorization", "Bearer not.a.jwt").statusCode())
+                    .isEqualTo(401);
+            assertThat(send(open, "GET", "/v1/things/1", null,
+                    "Authorization", "Bearer " + issuer.token("customer")).statusCode()).isEqualTo(200);
+        }
+    }
+
+    @Test
+    void aPublicReadNeverWidensAnAccessRule() {
+        try (var open = TestWebApp.start(new Class<?>[] {PublicRoutes.class}, issuer.securityProperties())) {
+            assertThat(send(open, "GET", "/v1/reports", null).statusCode()).isEqualTo(401);
+            assertThat(send(open, "HEAD", "/v1/reports", null).statusCode()).isEqualTo(401);
+            assertThat(send(open, "GET", "/v1/reports", null,
+                    "Authorization", "Bearer " + issuer.token("customer")).statusCode()).isEqualTo(403);
+        }
+    }
+
+    /** Opt-in: a service that declares nothing behaves as before. */
+    @Test
+    void withoutAPublicReadEveryRouteNeedsAToken() {
+        assertThat(status("/v1/things/1", null)).isEqualTo(401);
+        try (var plain = TestWebApp.start(new Class<?>[0], issuer.securityProperties())) {
+            assertThat(send(plain, "GET", "/v1/things/1", null).statusCode()).isEqualTo(401);
+            assertThat(send(plain, "HEAD", "/v1/things/1", null).statusCode()).isEqualTo(401);
+        }
+    }
+
+    @Test
+    void onlyVersionedPathsWithALiteralFirstSegmentCanBeOpened() {
+        for (String path : List.of("/internal/v1/x", "/admin/x", "/actuator/health", "/**", "/v1", "/v1/", "/v1/**",
+                "/v1/*", "/v1/{area}/x", "/v1/th*", "/v2/x", "x", "")) {
+            assertThatThrownBy(() -> new PublicRead(path)).as(path).isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThatThrownBy(() -> new PublicRead(null)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(new PublicRead("/v1/shows/**").path()).isEqualTo("/v1/shows/**");
     }
 
     private static int head(String path, String token) {

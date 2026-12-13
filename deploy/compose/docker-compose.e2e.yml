@@ -33,13 +33,16 @@ services:
   booking:
     image: sf-e2e/booking:e2e
     environment:
-      # Shows of the e2e tests (and show-demo-1 of the smoke checks); production keeps the classpath fixture.
+      # Shows of the e2e tests, priced from a file instead of Catalog.
       BOOKING_PRICING_FIXTURE: /e2e/pricing-fixture.json
     volumes:
       - ../../tests/e2e-checkout/pricing-e2e.json:/e2e/pricing-fixture.json:ro
 
   payment:
     image: sf-e2e/payment:e2e
+
+  catalog:
+    image: sf-e2e/catalog:e2e
 
   notification:
     image: sf-e2e/notification:e2e

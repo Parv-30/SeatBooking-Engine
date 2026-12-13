@@ -99,7 +99,7 @@ Only the state machine classes write a `status` column (`NoDirectStatusWriteArch
 
 ### 4.2 Pricing port
 
-Catalog arrives in sub-project 5. Booking defines `ShowPricingPort.get(showId)` -> `{showVersion, status, startsAtUtc, venueTz, currency, tiers, seatTiers}`; sub-project 3 uses a fixture file, sub-project 5 implements `GET /internal/v1/shows/{showId}/pricing` with that shape.
+Catalog arrives in sub-project 5. Booking defines `ShowPricingPort.get(showId)` -> `{showVersion, status, startsAtUtc, venueTz, currency, tiers, seatTiers}`; sub-project 3 uses a fixture file, sub-project 5 implements `GET /internal/v1/shows/{showId}/pricing` with that shape. Sub-project 5: the endpoint exists; the fixture is used only when `BOOKING_PRICING_FIXTURE` names a file; Catalog unreachable is `503 PRICING_UNAVAILABLE`.
 
 ## 5. State machines
 

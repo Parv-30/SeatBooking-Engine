@@ -1,0 +1,73 @@
+spring:
+  application:
+    name: catalog
+  main:
+    banner-mode: "off"
+  datasource:
+    # Runtime role: DML on its own schema only. Credentials are never part of the URL.
+    url: ${CATALOG_DB_URL}
+    username: ${CATALOG_DB_USER:catalog_app}
+    password: ${CATALOG_DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 10   # RFC 0002 section 14.2
+      connection-timeout: 3000
+      data-source-properties:
+        connectTimeout: 3
+        socketTimeout: 30
+  flyway:
+    # Migrations run as the owner role on their own short-lived connection.
+    url: ${CATALOG_MIGRATE_DB_URL}
+    user: ${CATALOG_MIGRATE_DB_USER:catalog_owner}
+    password: ${CATALOG_MIGRATE_DB_PASSWORD}
+    default-schema: catalog
+    schemas: catalog
+    create-schemas: false
+  kafka:
+    bootstrap-servers: ${KAFKA_BROKERS}
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  task:
+    scheduling:
+      shutdown:
+        await-termination: true
+        await-termination-period: 20s
+
+server:
+  shutdown: graceful
+
+# No seatflow.security.client: Catalog calls no other SeatFlow service.
+seatflow:
+  security:
+    issuer: ${KEYCLOAK_ISSUER}
+    jwks-url: ${KEYCLOAK_JWKS_URL}
+    audience: seatflow-api
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+      discovery:
+        enabled: false
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        readiness:
+          # Postgres only: a Kafka, Keycloak or TMDB outage must not take the service out of rotation.
+          include: readinessState,db
+
+logging:
+  structured:
+    format:
+      console: logstash
+    json:
+      add:
+        service: catalog
+
+catalog:
+  tmdb:
+    base-url: https://api.themoviedb.org
+    # "API Read Access Token". Empty: the bundled made-up movies are used.
+    token: ${TMDB_API_KEY:}

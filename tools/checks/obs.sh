@@ -16,7 +16,7 @@ curl -sS -m 15 -o /dev/null -H "X-Correlation-Id: $cid" -H "traceparent: 00-$tid
 scraped() {
   [ "$(curl -fsS -m 10 "$PROMETHEUS_URL/api/v1/query?query=up%7Bjob%3D%22$1%22%7D" | jget data.result.0.value.1)" = "1" ]
 }
-for job in seat waiting-room booking payment notification audit; do
+for job in seat waiting-room booking payment notification audit catalog; do
   assert_succeeds "prometheus scrapes $job" wait_for 30 scraped "$job"
 done
 loki_has() {

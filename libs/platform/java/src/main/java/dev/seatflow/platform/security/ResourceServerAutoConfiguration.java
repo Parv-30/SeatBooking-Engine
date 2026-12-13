@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -52,7 +53,8 @@ import org.springframework.security.web.util.matcher.RequestMatcher;
  * Every service validates tokens itself (project-rules.md invariant 12): RS256 or ES256, issuer, audience,
  * expiry. Default rules: health and the Prometheus metrics (counts only, loopback ports) are open,
  * {@code /internal/**} needs the {@code service} role, {@code /admin/**} needs {@code admin}, everything else
- * needs a token. Services add {@link AccessRule} beans, which only narrow, and may not add filter chains of their own. A refused
+ * needs a token. Services add {@link AccessRule} beans, which only narrow, and may not add filter chains of their own. A
+ * {@link PublicRead} bean is the one opt-in that lets anonymous {@code GET} and {@code HEAD} through. A refused
  * admin request is passed to the {@link AdminDenialAudit} beans.
  */
 @AutoConfiguration(beforeName = {
@@ -89,7 +91,7 @@ public class ResourceServerAutoConfiguration {
     @Bean
     SecurityFilterChain platformSecurityFilterChain(HttpSecurity http, JwtDecoder decoder,
             ObjectProvider<AccessRule> rules, ObjectProvider<SignedEndpoint> signedEndpoints,
-            ObjectProvider<AdminDenialAudit> denialAudits) throws Exception {
+            ObjectProvider<AdminDenialAudit> denialAudits, ObjectProvider<PublicRead> publicReads) throws Exception {
         List<SignedEndpoint> signed = signedEndpoints.orderedStream().toList();
         if (signed.size() > 1) {
             throw new IllegalStateException("a service may register only one signed endpoint");
@@ -125,7 +127,8 @@ public class ResourceServerAutoConfiguration {
                         .accessDeniedHandler(forbidden))
                 .exceptionHandling(e -> e.authenticationEntryPoint(unauthorized).accessDeniedHandler(forbidden))
                 .authorizeHttpRequests(a -> a.anyRequest()
-                        .access(authorization(paths, exempt, rules.orderedStream().toList())));
+                        .access(authorization(paths, exempt, rules.orderedStream().toList(),
+                                publicReads.orderedStream().toList())));
         if (endpoint != null) {
             http.addFilterBefore(new SignatureFilter(endpoint, exempt), AuthorizationFilter.class);
         }
@@ -160,7 +163,8 @@ public class ResourceServerAutoConfiguration {
     private record Matched(RequestMatcher matcher, AccessRule rule) {}
 
     private static AuthorizationManager<RequestAuthorizationContext> authorization(
-            PathPatternRequestMatcher.Builder paths, RequestMatcher exempt, List<AccessRule> rules) {
+            PathPatternRequestMatcher.Builder paths, RequestMatcher exempt, List<AccessRule> rules,
+            List<PublicRead> publicReads) {
         RequestMatcher health = paths.matcher(HttpMethod.GET, "/actuator/health");
         RequestMatcher healthGroups = paths.matcher(HttpMethod.GET, "/actuator/health/**");
         RequestMatcher metrics = paths.matcher(HttpMethod.GET, "/actuator/prometheus");
@@ -169,11 +173,20 @@ public class ResourceServerAutoConfiguration {
         List<Matched> narrowing = rules.stream()
                 .map(rule -> new Matched(ruleMatcher(paths, rule), rule))
                 .toList();
+        List<RequestMatcher> open = publicReads.stream()
+                .flatMap(read -> Stream.<RequestMatcher>of(paths.matcher(HttpMethod.GET, read.path()),
+                        paths.matcher(HttpMethod.HEAD, read.path())))
+                .toList();
         return (authentication, context) -> {
             var request = context.getRequest();
             if (request.getDispatcherType() == jakarta.servlet.DispatcherType.ERROR
                     || health.matches(request) || healthGroups.matches(request) || metrics.matches(request)
                     || exempt.matches(request)) {
+                return new AuthorizationDecision(true);
+            }
+            // Public reads never override an access rule: rules only narrow.
+            if (open.stream().anyMatch(m -> m.matches(request))
+                    && narrowing.stream().noneMatch(m -> m.matcher().matches(request))) {
                 return new AuthorizationDecision(true);
             }
             Authentication caller = authentication.get();

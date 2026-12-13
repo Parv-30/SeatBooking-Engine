@@ -28,6 +28,7 @@
     <module>services/booking</module>
     <module>services/payment</module>
     <module>services/notification</module>
+    <module>services/catalog</module>
   </modules>
 
   <profiles>

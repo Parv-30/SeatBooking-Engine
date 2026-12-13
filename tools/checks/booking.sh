@@ -7,8 +7,8 @@ echo "booking:"
 check_java_service booking "$BOOKING_URL" payment
 
 # ---- checkout reserve step: a real hold in Seat, a booking on it, the sweep or the inline attempt reserves ----
-# The show id is the one of Booking's pricing fixture (services/booking/src/main/resources/pricing-fixture.json).
-SHOW=show-demo-1
+# A show the Catalog seeded: Booking takes its price from Catalog.
+SHOW="$(catalog_show)" || SHOW=""
 SEATS='["A1","A2"]'
 svc="$(kc_booking_token)"
 c1="$(kc_user_token customer1)"
@@ -23,8 +23,8 @@ release_show_rows() {
   done
 }
 
-if compose exec -T -e SEAT_DEV_SEED=1 seat /seat-cli seed-show --show "$SHOW" --seats 40 >/dev/null 2>&1; then
-  ok "seeded the pricing-fixture show $SHOW in Seat"
+if [ -n "$SHOW" ]; then
+  ok "a catalog show is known to Seat"
   release_show_rows
 
   http POST "$SEAT_URL/v1/shows/$SHOW/holds" "$c1" "{\"seatIds\":$SEATS,\"showVersion\":1}" -H "Idempotency-Key: $(uuid)"
@@ -55,7 +55,7 @@ if compose exec -T -e SEAT_DEV_SEED=1 seat /seat-cli seed-show --show "$SHOW" --
   assert_eq "Seat holds both seats for it as PENDING_PAYMENT (durable before any charge)" "2" "$(sql_as "$POSTGRES_USER" "$POSTGRES_PASSWORD"     "SELECT count(*) FROM seat.seat_booking WHERE booking_id = '$booking_id' AND status = 'PENDING_PAYMENT'")"
   release_show_rows
 else
-  bad "could not seed the pricing-fixture show (is the seat container running?)"
+  bad "no seeded catalog show (run make seed)"
 fi
 
 finish
