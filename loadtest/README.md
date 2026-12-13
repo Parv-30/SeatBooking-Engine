@@ -38,7 +38,7 @@ Close heavy applications first and watch memory: 10,000 VUs need several GB on t
 
 ## Checkout run (checkout.js)
 
-No checkout results exist yet: nothing under `results/` comes from this script.
+Results: `results/2026-12-13-checkout.md` (50 and 500 VUs).
 
 Run it on a throwaway Compose project, never on `seatflow`. The commands (Git Bash, repository root) use the e2e override for separate host ports and image tags and add the load-test override on top, so they cannot run beside `make test-e2e` (same ports and tags). It needs k6, the `ledger` profile and about 8 GB.
 
