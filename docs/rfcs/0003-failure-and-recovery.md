@@ -88,7 +88,7 @@ Principles that every cell must respect: Postgres is the final authority on seat
 
 One row per row of RFC 0002 section 12. The test names there were written before the code; the names here are the ones that exist.
 
-**Count (75 rows: 19 X, 43 F, 7 W, 6 M): 68 covered, 7 partial (F14, F22, F25, F27, F42, F44, W5), 0 with no test.**
+**Count (75 rows: 19 X, 43 F, 7 W, 6 M): 67 covered, 8 partial (F14, F22, F25, F27, F31, F42, F44, W5), 0 with no test.**
 
 What "covered" means here:
 
@@ -168,7 +168,7 @@ Path prefixes (the class name is the file name, plus `.java`):
 | F28 | Crash mid-saga, two workers: lease and version guard | covered | `BK` `SagaLeaseIT.twoSweepsMakeOneSeatCallPerStep`, `.aStaleLeaseHolderLosesOnTheStepAndOnTheBookingVersion`, `.aLateWorkerCannotWriteAStepAnotherWorkerLeased` | |
 | F29 | Create applied, response lost, resend after `captureBy` or token expiry: stored object, no `422` | covered | `LG` `provider/ProviderReplayBeforeValidationIT.aReplayIsAnsweredBeforeAnyValidation` | |
 | F30 | Retry of an accepted create after `pay_by`: stored payment replayed, no B7 | covered | `BK` `PaymentStartIT.replayAfterPayBy`; `PY` `PaymentCreateIT.createReplayAndExpiry` | |
-| F31 | Provider answers `401`, `403`, `404`, `408`, `429` or an unlisted `409`: `UNKNOWN`, alert, never `FAILED` | covered | `PY` `PaymentWorkerIT.nonDefinitiveAnswersStayUnknownNeverFailed`; alert: `provider/ProviderClientTest.anUnexpectedClientErrorIsCountedAndAlerted` | |
+| F31 | Provider answers `401`, `403`, `404`, `408`, `429` or an unlisted `409`: `UNKNOWN`, alert, never `FAILED` | **partial** | `PY` `PaymentWorkerIT.nonDefinitiveAnswersStayUnknownNeverFailed`; alert: `provider/ProviderClientTest.aWrongKeyIsUncertainNotFailed` (`401`), `.anUnexpectedClientErrorIsCountedAndAlerted` (bad base URL) | No test asserts the alert for `403`, `404`, `408`, `429` or an unlisted `409` |
 | F32 | Posted record for a `FAILED` payment: P9, B16, 100% refund | covered | `PY` `LatePostingAfterFailedIT.p9ForcesTheFullRefundInTheSameTransaction`; `BK` `LateSettlementIT.aForcedRefundSettlementForAFailedPayment` | |
 | F33 | `resolve` or attempt exhaustion races posting: one wins; never posted and `failed` | covered | `LG` `provider/ProviderResolveVsPostingIT.aCapturedPaymentIsPostedOrGivenUpNeverBoth` | |
 | F35 | Create races the `resolve` tombstone: payment or tombstone, not both | covered | `LG` `provider/ProviderCreateVsResolveIT.createAndResolveOfOneReferenceNeverBothWin` | |
@@ -177,7 +177,7 @@ Path prefixes (the class name is the file name, plus `.java`):
 | F38 | Refund request rejected by Payment: escalated row, alert, admin retry | covered | `PY` `RefundRejectedIT.aPolicyRefundOverTheRemainingCapIsRejectedAndReservesOnlyWhatFits`, `RefundEscalationIT.aRetryOfARowRejectedAtCreationPaysThePaymentsOwnAmountNotTheRequestedOne`; alert: `BK` `InboxIT.thePaymentConsumer` | |
 | F39 | Refund request event never processed: obligation sweep re-issues it | covered | `BK` `RefundObligationSweepIT.aLostRefundRequestOfACancellationIsIssuedAgain`, `.aLostBookingCompensatingIsIssuedAgainWhilePaymentHasNoRefund` | |
 | F41 | Release keeps failing after B17: stays `CANCELLATION_PENDING`, retried, alerted; refund proceeds | covered | `BK` `CancelReleaseIT.alertsWhilePending` | |
-| F42 | Internal endpoint called by the wrong service: `403` | **partial** | `PY` `InternalCallerAllowListIT.onlyTheBookingClientMayCall`, `.theReadEndpointIsAllowListedToo`; `BK` `NotificationContextIT.onlyTheNotificationServiceMayReadIt` | Seat's `/internal/v1/reservations` checks only role `service`, not `azp`: any service client is accepted. Its tests refuse a customer token only |
+| F42 | Internal endpoint called by the wrong service: `403` | **partial** | `PY` `InternalCallerAllowListIT.onlyTheBookingClientMayCall`, `.theReadEndpointIsAllowListedToo`; `BK` `NotificationContextIT.onlyTheNotificationServiceMayReadIt` | Seat's `/internal/v1/reservations` and the Waiting Room's internal revoke route check only role `service`, not `azp`: any service client is accepted. Its tests refuse a customer token only |
 | F43 | Admin request refused or failed: `admin.actions` event; duplicate: idempotent replay | covered | `PY` `AdminAuditIT.aSupportTokenGets403AndOneDeniedEventAndNothingChanges`, `.retryingASettledRefundIs409AndOneFailedEvent`, `AdminIdempotencyIT.theSameKeyTwiceRetriesOnceAndReplaysTheSameAnswerWithTheSameProviderKey`; `PF` `admin/AdminGuardIT.anApiExceptionRollsBackAndIsAuditedOnce` | |
 | F44 | Posted amount or currency wrong: never confirmed; exactly the posted amount refunded, seats released, alert | **partial** | `PY` `MismatchedPostingIT.refundsExactlyPosted` (below and above), `.neverConfirms`; `BK` `PaymentResultsIT.b16ForAWrongAmountAWrongCurrencyAForcedRefundAndAMismatchNeverConfirms`, `ReleaseCrashIT.eachDecision` (B16) | No test asserts the alert for a mismatch |
 | F45 | Webhook shows a wrong amount: the status query decides; unreachable: retried, no refund | covered | `PY` `MismatchedPostingIT.queryDecides`, `.anInconclusiveQueryIsNeverAMismatch` | |
