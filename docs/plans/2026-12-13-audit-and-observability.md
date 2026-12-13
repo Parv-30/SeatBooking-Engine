@@ -16,6 +16,7 @@
 - Invariant 8: the consumer deduplicates on `eventId` through a `processed_event` row written in the same transaction as the audit rows.
 - Invariant 11: no card data in logs, traces, metrics or audit rows. Customer identifiers are always masked in API responses; there is no unmask feature.
 - Invariant 12: the audit API validates the JWT itself and requires realm role `admin`.
+- Every admin search and timeline request is recorded in the hash-chained trail; no data is returned if the record cannot be committed (spec 8.1, fail closed).
 - Audit search dimensions are exactly: booking, show, user, correlation id, plus the booking timeline. No search by seat, time range or event type.
 - Exactly one Grafana dashboard and exactly three alerts: audit chain broken, double-booking attempt, stuck bookings.
 - Tracing and metrics never add a blocking call to the Seat hold path; with `obs` off no exporter runs.
@@ -581,16 +582,18 @@ echo "5. restoring"; restore; trap - EXIT; verify
 ### Task 4: Admin query API and booking timeline
 
 **Files:**
-- Create: `services/audit/internal/store/read.go`, `services/audit/internal/api/router.go`, `services/audit/internal/api/mask.go`
+- Create: `services/audit/internal/store/read.go`, `services/audit/internal/store/record.go`, `services/audit/internal/api/router.go`, `services/audit/internal/api/mask.go`
 - Modify: `services/audit/cmd/audit/main.go`, `tools/checks/audit.sh`, `docs/project-rules.md`
-- Test: `services/audit/internal/api/router_test.go`, `services/audit/internal/api/mask_test.go`, `services/audit/internal/store/read_integration_test.go`
+- Test: `services/audit/internal/api/router_test.go`, `services/audit/internal/api/mask_test.go`, `services/audit/internal/store/read_integration_test.go`, `services/audit/internal/store/record_integration_test.go`
 
 **Interfaces:**
-- Consumes: the schema; `authn.Verifier.Middleware("admin")`; `httpx.Middleware`, `httpx.WriteError`.
+- Consumes: the schema; Task 1's `inChain`, `readHead`, `appendEvent`; `envx.New`; `authn.Verifier.Middleware()` with no role (the router checks `admin` itself, so a refusal can be recorded); `httpx.Middleware`, `httpx.WriteError`.
 - Produces:
   - `store.Row` (all `audit_event` columns), `store.Filter{BookingID, ShowID, UserID, CorrelationID string; AfterID int64; Limit int}`
   - `(*Store).Search(ctx, f Filter) ([]Row, error)` ordered by `id`
   - `(*Store).Timeline(ctx, bookingID string) ([]Row, error)` ordered by `occurred_at, producer, aggregate_id, chain_index`
+  - `store.Access{Action, Filter, Value string; Limit int; AfterID int64; Result string; Rows int}` with `Action` `SEARCH|TIMELINE` and `Result` `OK|BAD_REQUEST|FORBIDDEN|ERROR`
+  - `(*Store).Record(ctx context.Context, actor events.Actor, a Access) error`: appends one `AuditSearched` row to the chain (`audit-service`, `admin-api`)
   - `GET /admin/v1/audit/events?bookingId=|showId=|userId=|correlationId=&limit=&afterId=` answers `{"items":[Item],"nextAfterId":123}`
   - `GET /admin/v1/audit/bookings/{bookingId}/timeline` answers `{"bookingId":"...","items":[Item]}`
 
@@ -628,7 +631,76 @@ func TestCustomerIdentifiersAreMasked(t *testing.T) {
 }
 ```
 
+Access records (`record_integration_test.go`, scratch schema):
+
+```go
+func TestSearchesFormAVerifiableChainWithoutPersonalData(t *testing.T) {
+	pool := dbtest.Pool(t)
+	s := store.New(pool)
+	admin := events.Actor{ID: "admin-1", Role: "admin"}
+	ctx := context.Background()
+	for _, a := range []store.Access{
+		{Action: "SEARCH", Filter: "userId", Value: "3f2a1c9e-1111-2222-3333-444455556666", Limit: 50, Result: "OK", Rows: 7},
+		{Action: "TIMELINE", Filter: "bookingId", Value: "b1", Result: "OK", Rows: 7},
+	} {
+		if err := s.Record(ctx, admin, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var n, seq, withBooking int
+	var body string
+	if err := pool.QueryRow(ctx, `SELECT count(*), max(sequence_number), count(booking_id), string_agg(canonical_payload, '')
+		FROM audit_event WHERE producer = 'audit-service' AND aggregate_id = 'admin-api' AND kind = 'EVENT'`).
+		Scan(&n, &seq, &withBooking, &body); err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 || seq != 2 || withBooking != 0 || strings.Contains(body, "444455556666") || !strings.Contains(body, `"value":"b1"`) {
+		t.Fatalf("n=%d seq=%d withBooking=%d body=%s", n, seq, withBooking, body)
+	}
+}
+```
+
+Router cases with a fake store: a successful search calls `Record` once with `Result: "OK"` and the row count before anything is written to the response; `Record` returning an error gives 503 `AUDIT_UNAVAILABLE` and no items in the body; 400 records `BAD_REQUEST`; a failed query records `ERROR` and answers 500; `customer` and `support` record `FORBIDDEN` and still get 403 when `Record` fails; no token records nothing.
+
 - [ ] **Step 2: Implement**
+
+`record.go`. The row is an ordinary envelope (unchanged format) that is never published to Kafka, so chaining, checkpoints and the verifier apply to it as they are:
+
+```go
+func (s *Store) Record(ctx context.Context, actor events.Actor, a Access) error {
+	payload := map[string]any{"action": a.Action, "filter": a.Filter, "result": a.Result, "rows": a.Rows,
+		"limit": a.Limit, "afterId": a.AfterID}
+	if a.Filter != "userId" { // a user id is personal data: only the filter name is kept
+		payload["value"] = a.Value
+	}
+	return s.inChain(ctx, "audit-service", "admin-api", func(tx pgx.Tx) error {
+		head, err := readHead(ctx, tx, "audit-service", "admin-api")
+		if err != nil {
+			return err
+		}
+		env, err := envx.New("audit-service", "AuditSearched", "admin-api", head.next, actor, ctx, payload)
+		if err != nil {
+			return err
+		}
+		raw, err := json.Marshal(env)
+		if err != nil {
+			return err
+		}
+		canon, err := chain.Canonical(raw)
+		if err != nil {
+			return err
+		}
+		id, err := uuid.Parse(env.EventID)
+		if err != nil {
+			return err
+		}
+		var res Result
+		return s.appendEvent(ctx, tx, &head, id, canon, &res)
+	})
+}
+```
+
+The payload keys are `filter` and `value`, never `bookingId` or `showId`, so these rows do not appear in booking timelines or show searches. Filter values must match `^[A-Za-z0-9._-]{1,128}$`, else 400 `BAD_FILTER` (recorded with an empty value), so free text such as an e-mail address is never stored. The actor is the token's `sub` with role `admin`, `support`, `customer`, or `system` for any other token. The handler runs the query, calls `Record`, and writes the items only after it returned nil.
 
 Timeline query:
 
@@ -649,13 +721,13 @@ SELECT * FROM audit_event e
 
 User search: the same query with `bookings AS (SELECT DISTINCT booking_id FROM audit_event WHERE user_id = $1 AND booking_id IS NOT NULL)` in place of the single id (`booking_id IN (SELECT booking_id FROM bookings)` in `own` and in the first condition), plus `OR e.user_id = $1` (holds that never became a booking), then `id > afterId ORDER BY id LIMIT n`. The booking, show and correlation filters are a single equality on their column; the timeline is the expanded view of a booking.
 
-`Mask`: collect the customer identifiers of the row (`user_id` column, `actor.id` when the role is `customer`), then walk the whole decoded envelope and replace every string equal to one of them, and the value of any `userId` key, with the first 8 characters plus `****`. Admin and system actor ids stay readable (accountability). Run `chain.Canonical`'s key scrub result as stored; nothing is ever unmasked. Every search writes one `Info` log line with the admin's id, the filter name (not its value) and the row count. Set `Cache-Control: no-store`.
+`Mask`: collect the customer identifiers of the row (`user_id` column, `actor.id` when the role is `customer`), then walk the whole decoded envelope and replace every string equal to one of them, and the value of any `userId` key, with the first 8 characters plus `****`. Admin, support and system actor ids stay readable (accountability). Stored rows are already key-scrubbed; nothing is ever unmasked. Besides its `AuditSearched` row, every request writes one `Info` log line with the caller's id, the filter name (not its value), the result and the row count. Set `Cache-Control: no-store`.
 
-- [ ] **Step 3: Smoke** append to `tools/checks/audit.sh`: no token 401, `customer1` 403, `admin1` gets 200 for `?showId=$SHOW` and the body contains `SeatHeld` and does not contain `jwt_claim "$c1" sub`.
+- [ ] **Step 3: Smoke** append to `tools/checks/audit.sh`: no token 401, `customer1` 403, `admin1` gets 200 for `?showId=$SHOW` and the body contains `SeatHeld` and does not contain `jwt_claim "$c1" sub`; then `app "SELECT count(*) FROM audit_event WHERE event_type = 'AuditSearched' AND canonical_payload LIKE '%$SHOW%'"` is at least 1.
 
 - [ ] **Step 4: Run** `go test -race ./... && go test -tags integration -p 1 ./...`, `make smoke`. Expected: PASS.
 
-- [ ] **Step 5: Commit** `feat(audit): admin search and booking timeline with masked identifiers` (`docs/project-rules.md` section 2: the two routes).
+- [ ] **Step 5: Commit** `feat(audit): admin search and booking timeline with masked identifiers` (`docs/project-rules.md` section 2: the two routes and that each request is recorded).
 
 ---
 
@@ -1028,6 +1100,7 @@ Add to `tools/checks/obs.sh`: `gq "/api/search?query=Seat%20contention"` contain
 | INSERT/SELECT-only role | 1, 2 |
 | Hand-edited row is caught | 3 |
 | Search by booking, show, user, correlation id; trace a booking | 4 |
+| Admin searches are themselves audited, fail closed | 4 |
 | PII masked | 1 (scrub), 4 |
 | `traceId` links audit to logs and traces | 5, 6, 7 |
 | Loki, Tempo, Prometheus, Grafana, OTel in `obs` | 7 |
@@ -1042,13 +1115,13 @@ Add to `tools/checks/obs.sh`: `gq "/api/search?query=Seat%20contention"` contain
 - Kafka keeps events for the broker default of 7 days; audit down longer than that records gaps.
 - Gap sweeping and verification scan whole tables; fine at project scale.
 - Sweep-driven work is traced under a new span tree; the envelope keeps the booking's original trace id.
+- A request with no valid token is logged only, not recorded in the chain.
 
-## Open questions for the owner
+## Owner decisions (2026-12-13)
 
-The plan uses these defaults until the owner says otherwise:
-
-1. Seat hold events stay droppable, so the audit trail of holds is best effort. Making them durable would add a Postgres write to the hold path.
+1. Seat hold events stay droppable, so the audit trail of holds is best effort. A durable version would add a Postgres write to the hold path.
 2. Admin and support actor ids are shown unmasked; customer ids are masked.
-3. Admin searches are logged, not written into the audit chain.
+3. Admin searches and timeline requests are recorded in the hash-chained audit trail (who, which request, parameters without personal data, result) as well as logged. They fail closed (Task 4).
 4. Notification publishes no event, so the timeline has no "mail sent" step.
 5. Producer names stay as they are (`seat`, `booking`, `payment-service`).
+6. `obs` runs together with the ledger only for short demos.
