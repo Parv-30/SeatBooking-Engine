@@ -33,13 +33,20 @@ final class CatalogStack {
 
     /** A started application on an emptied schema; the tick is off, tests call the beans. */
     static ConfigurableApplicationContext start(String... extra) {
+        List<String> args = new ArrayList<>(List.of("--KEYCLOAK_ISSUER=http://127.0.0.1:1/realms/seatflow",
+                "--KEYCLOAK_JWKS_URL=http://127.0.0.1:1/certs"));
+        args.addAll(List.of(extra));
+        return startTrusting(args.toArray(String[]::new));
+    }
+
+    /** As {@link #start}, for a test that brings its own {@code KEYCLOAK_*} arguments. */
+    static ConfigurableApplicationContext startTrusting(String... extra) {
         String db = "jdbc:postgresql://" + POSTGRES.getHost() + ":" + POSTGRES.getMappedPort(5432) + "/"
                 + POSTGRES.getDatabaseName();
         List<String> args = new ArrayList<>(List.of("--server.port=0", "--CATALOG_DB_URL=" + db,
                 "--CATALOG_DB_PASSWORD=" + PASSWORD, "--CATALOG_MIGRATE_DB_URL=" + db,
                 "--CATALOG_MIGRATE_DB_PASSWORD=" + PASSWORD, "--KAFKA_BROKERS=127.0.0.1:1",
-                "--KEYCLOAK_ISSUER=http://127.0.0.1:1/realms/seatflow",
-                "--KEYCLOAK_JWKS_URL=http://127.0.0.1:1/certs", "--catalog.tick.enabled=false",
+                "--catalog.tick.enabled=false",
                 "--seatflow.outbox.relay.enabled=false"));
         args.addAll(List.of(extra));
         ConfigurableApplicationContext app =
