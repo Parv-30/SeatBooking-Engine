@@ -1,0 +1,54 @@
+# End-to-end test overrides (`make test-e2e`, tests/e2e-checkout). NEVER part of the core or ledger
+# profile: it is only for a throwaway project (default sf-e2e) with its own env file, image tags and
+# host ports, so it can sit beside the normal `seatflow` stack without touching it.
+#
+# Test-only switches: seat-cli seed-show, the card simulator's X-Sim-Scenario header, a tokenize rate
+# limit high enough for a test run, and the provider API on loopback (contract replay, reconcile).
+services:
+  postgres:
+    ports: !override
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-15432}:5432"
+
+  redis:
+    ports: !override
+      - "127.0.0.1:${REDIS_HOST_PORT:-16379}:6379"
+
+  kafka:
+    environment:
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:19092,EXTERNAL://localhost:${KAFKA_HOST_PORT:-19094}
+    ports: !override
+      - "127.0.0.1:${KAFKA_HOST_PORT:-19094}:9092"
+
+  seat:
+    image: sf-e2e/seat:e2e
+    environment:
+      SEAT_DEV_SEED: "1"
+
+  waiting-room:
+    image: sf-e2e/waiting-room:e2e
+
+  booking:
+    image: sf-e2e/booking:e2e
+    environment:
+      # Shows of the e2e tests (and show-demo-1 of the smoke checks); production keeps the classpath fixture.
+      BOOKING_PRICING_FIXTURE: /e2e/pricing-fixture.json
+    volumes:
+      - ../../tests/e2e-checkout/pricing-e2e.json:/e2e/pricing-fixture.json:ro
+
+  payment:
+    image: sf-e2e/payment:e2e
+
+  notification:
+    image: sf-e2e/notification:e2e
+
+  ledger-service:
+    image: sf-e2e/ledger-service:e2e
+    ports:
+      - "127.0.0.1:${RECONCILE_LEDGER_HOST_PORT:-18097}:8080"
+
+  gateway-simulator:
+    image: sf-e2e/gateway-simulator:e2e
+    environment:
+      SIM_SCENARIO_HEADER_ENABLED: "true"
+      SIM_TOKENIZE_PER_MINUTE: "6000"
+      SIM_TOKENIZE_BURST: "200"

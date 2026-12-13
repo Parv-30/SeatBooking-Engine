@@ -2,33 +2,39 @@ SHELL := bash
 .RECIPEPREFIX := >
 .DEFAULT_GOAL := help
 
-COMPOSE := docker compose -f deploy/compose/docker-compose.yml
+# SEATFLOW_PROJECT, SEATFLOW_ENV_FILE and SEATFLOW_COMPOSE_OVERRIDE select a second stack, as in tools/lib.sh.
+# Every target that uses $(COMPOSE) follows them, so none can fall back to the default project by accident.
+COMPOSE = docker compose -f deploy/compose/docker-compose.yml $(if $(SEATFLOW_COMPOSE_OVERRIDE),-f "$(SEATFLOW_COMPOSE_OVERRIDE)") $(if $(SEATFLOW_PROJECT),-p "$(SEATFLOW_PROJECT)") $(if $(SEATFLOW_ENV_FILE),--env-file "$(SEATFLOW_ENV_FILE)")
+ENV_PATH = $(or $(SEATFLOW_ENV_FILE),deploy/compose/.env)
+# make test-e2e: its own throwaway project, env file and override, never the default stack
+E2E_PROJECT ?= sf-e2e
+E2E_ENV ?= $(CURDIR)/.tmp/e2e.env
 RACE ?= -race
 GO_MODULES := libs/events libs/platform services/seat services/waiting-room loadtest tools/reconcile tools/devkeys
 APP_SERVICES := seat waiting-room booking payment notification
 
-.PHONY: help env up up-ledger down reset ps logs smoke smoke-ledger seed-dev-users test test-go test-int test-java lint schema-compat loadtest reconcile
+.PHONY: test-e2e e2e-run e2e-env help env up up-ledger down reset ps logs smoke smoke-ledger seed-dev-users test test-go test-int test-java lint schema-compat loadtest reconcile
 
 help: ## list targets
-> @grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-18s %s\n", $$1, $$2}'
+> @grep -E '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-18s %s\n", $$1, $$2}'
 
-env: ## create deploy/compose/.env if missing; add generated dev keys/secrets that are absent
-> @test -f deploy/compose/.env || cp deploy/compose/.env.example deploy/compose/.env
-> @f=deploy/compose/.env; \
->  [ -z "$$(tail -c1 $$f)" ] || echo >> $$f; \
->  p=$$(grep -c '^ADMISSION_PRIVATE_KEY_B64=' $$f || true); b=$$(grep -c '^ADMISSION_PUBLIC_KEY_B64=' $$f || true); \
->  if [ "$$p" = 0 ] && [ "$$b" = 0 ]; then go run tools/devkeys/main.go >> $$f; \
+env: ## create deploy/compose/.env (or SEATFLOW_ENV_FILE) if missing; add generated dev keys/secrets that are absent
+> @test -f "$(ENV_PATH)" || { mkdir -p "$$(dirname "$(ENV_PATH)")" && cp deploy/compose/.env.example "$(ENV_PATH)"; }
+> @f="$(ENV_PATH)"; \
+>  [ -z "$$(tail -c1 "$$f")" ] || echo >> "$$f"; \
+>  p=$$(grep -c '^ADMISSION_PRIVATE_KEY_B64=' "$$f" || true); b=$$(grep -c '^ADMISSION_PUBLIC_KEY_B64=' "$$f" || true); \
+>  if [ "$$p" = 0 ] && [ "$$b" = 0 ]; then go run tools/devkeys/main.go >> "$$f"; \
 >  elif [ "$$p" = 0 ] || [ "$$b" = 0 ]; then echo "ERROR: $$f has only one of ADMISSION_PRIVATE_KEY_B64 / ADMISSION_PUBLIC_KEY_B64; delete both lines and re-run make env" >&2; exit 1; fi; \
->  grep -q '^TICKET_KEYS_JSON_B64=' $$f || go run tools/devkeys/main.go -ticket >> $$f; \
->  grep -q '^SVC_CLIENT_SECRET=' $$f || echo 'SVC_CLIENT_SECRET=change-me-dev-only-svc-secret' >> $$f; \
+>  grep -q '^TICKET_KEYS_JSON_B64=' "$$f" || go run tools/devkeys/main.go -ticket >> "$$f"; \
+>  grep -q '^SVC_CLIENT_SECRET=' "$$f" || echo 'SVC_CLIENT_SECRET=change-me-dev-only-svc-secret' >> "$$f"; \
 >  for s in booking payment notification; do v="$${s^^}_CLIENT_SECRET"; \
->    grep -q "^$$v=" $$f || echo "$$v=change-me-dev-only-$$s-client-secret" >> $$f; done; \
->  grep -q '^RECONCILE_DB_PASSWORD=' $$f || echo 'RECONCILE_DB_PASSWORD=change-me-dev-only-reconcile' >> $$f
+>    grep -q "^$$v=" "$$f" || echo "$$v=change-me-dev-only-$$s-client-secret" >> "$$f"; done; \
+>  grep -q '^RECONCILE_DB_PASSWORD=' "$$f" || echo 'RECONCILE_DB_PASSWORD=change-me-dev-only-reconcile' >> "$$f"
 # Ledger secrets are random and written only to .env. Never echo a value.
-> @set -e; f=deploy/compose/.env; \
->  has() { grep -q "^$$1=" $$f; }; \
->  val() { sed -n "s/^$$1=//p" $$f | head -n 1 | tr -d '\r'; }; \
->  add() { has $$1 || printf '%s=%s\n' "$$1" "$$2" >> $$f; }; \
+> @set -e; f="$(ENV_PATH)"; \
+>  has() { grep -q "^$$1=" "$$f"; }; \
+>  val() { sed -n "s/^$$1=//p" "$$f" | head -n 1 | tr -d '\r'; }; \
+>  add() { has $$1 || printf '%s=%s\n' "$$1" "$$2" >> "$$f"; }; \
 >  hex() { openssl rand -hex "$$1" | tr -d '\r\n'; }; \
 >  pair() { if has $$1; then add $$2 "$$(val $$1)"; elif has $$2; then add $$1 "$$(val $$2)"; \
 >    else x="$$(hex 32)"; add $$1 "$$3$$x"; add $$2 "$$3$$x"; fi; }; \
@@ -101,6 +107,30 @@ lint: env ## gofmt, go vet, shell syntax and compose validation
 > ! $(COMPOSE) --profile core --profile ledger config | grep -E 'target: 8084$$' > /dev/null
 > $(COMPOSE) -f deploy/compose/docker-compose.loadtest.yml --profile core config -q
 > $(COMPOSE) -f deploy/compose/docker-compose.reconcile.yml --profile core --profile ledger config -q
+> $(COMPOSE) -f deploy/compose/docker-compose.e2e.yml --profile core --profile ledger config -q
+
+test-e2e: ## end-to-end and contract tests plus reconcile on a throwaway stack (project sf-e2e); needs Docker, ~8 GB
+> @case "$(E2E_PROJECT)" in sf-e2e*) ;; *) echo "E2E_PROJECT must start with sf-e2e: test-e2e deletes that project's volumes" >&2; exit 1 ;; esac
+> $(MAKE) --no-print-directory e2e-run "SEATFLOW_PROJECT=$(E2E_PROJECT)" "SEATFLOW_ENV_FILE=$(E2E_ENV)" "SEATFLOW_COMPOSE_OVERRIDE=deploy/compose/docker-compose.e2e.yml"
+
+# The e2e env file is a normal env file plus its own host ports, so it can sit beside the default stack.
+e2e-env: env
+> @f="$(ENV_PATH)"; for kv in POSTGRES_HOST_PORT=15432 REDIS_HOST_PORT=16379 KAFKA_HOST_PORT=19094 KEYCLOAK_HOST_PORT=18080 \
+>  SEAT_HOST_PORT=18090 WAITING_ROOM_HOST_PORT=18091 BOOKING_HOST_PORT=18092 PAYMENT_HOST_PORT=18093 NOTIFICATION_HOST_PORT=18094 \
+>  MAILHOG_HOST_PORT=18025 SIM_PUBLIC_HOST_PORT=18095 RECONCILE_LEDGER_HOST_PORT=18097; do \
+>  grep -q "^$${kv%%=*}=" "$$f" || echo "$$kv" >> "$$f"; done
+
+# Run through test-e2e only. The checkout flows are reconciled before the contract replay, which leaves provider
+# charges that no booking owns (and SQL-arranged states) that reconciliation must report.
+e2e-run: e2e-env
+> @case "$(SEATFLOW_PROJECT)" in sf-e2e*) ;; *) echo "run make test-e2e" >&2; exit 1 ;; esac
+> @$(COMPOSE) --profile core --profile ledger config | grep -x "name: $(SEATFLOW_PROJECT)" > /dev/null || { echo "Compose did not resolve project $(SEATFLOW_PROJECT); stopping" >&2; exit 1; }
+> $(COMPOSE) --profile core --profile ledger down -v --remove-orphans
+> $(MAKE) --no-print-directory up-ledger
+> mvn -B $(MAVEN_ARGS) -Pe2e -pl tests/e2e-checkout -am verify "-Dit.test=!ContractParityIT" -Dfailsafe.failIfNoSpecifiedTests=false
+> $(MAKE) --no-print-directory reconcile
+> $(MAKE) --no-print-directory reconcile MONEY=1
+> mvn -B $(MAVEN_ARGS) -Pe2e -pl tests/e2e-checkout -am verify -Dit.test=ContractParityIT -Dfailsafe.failIfNoSpecifiedTests=false
 
 schema-compat: ## fail on backward-incompatible event schema changes (BASE=origin/main)
 > bash tools/schema-compat.sh $(or $(BASE),origin/main)
@@ -113,9 +143,7 @@ loadtest: ## k6 spike on the hot show (k6 runs outside Compose; needs the loadte
 # The binary is built and then run, not "go run", which turns every failure into exit 1: the tool exits 1 on
 # a discrepancy and 2 when it could not run. It is built into .tmp/ (gitignored). MONEY=1 first publishes
 # ledger-service on loopback, unless PROVIDER_API_URL (environment or env file) names another provider.
-# SEATFLOW_PROJECT, SEATFLOW_ENV_FILE and SEATFLOW_COMPOSE_OVERRIDE select a second stack, as in tools/lib.sh.
-STACK_COMPOSE = $(COMPOSE) $(if $(SEATFLOW_COMPOSE_OVERRIDE),-f "$(SEATFLOW_COMPOSE_OVERRIDE)") $(if $(SEATFLOW_PROJECT),-p "$(SEATFLOW_PROJECT)") $(if $(SEATFLOW_ENV_FILE),--env-file "$(SEATFLOW_ENV_FILE)")
-PUBLISH_LEDGER = grep -qs '^PROVIDER_API_URL=' "$(or $(SEATFLOW_ENV_FILE),deploy/compose/.env)" || $(STACK_COMPOSE) -f deploy/compose/docker-compose.reconcile.yml --profile core --profile ledger up -d --no-deps --no-build --wait ledger-service
+PUBLISH_LEDGER = grep -qs '^PROVIDER_API_URL=' "$(ENV_PATH)" || $(COMPOSE) -f deploy/compose/docker-compose.reconcile.yml --profile core --profile ledger up -d --no-deps --no-build --wait ledger-service
 
 reconcile: $(if $(MONEY),$(if $(PROVIDER_API_URL)$(SEATFLOW_ENV_FILE),,env)) ## post-run check: seats (SHOW=id[,id]) or, with MONEY=1, money and bookings (K1-K10); exit 1 discrepancy, 2 could not run
 > $(if $(MONEY),$(if $(PROVIDER_API_URL),,$(PUBLISH_LEDGER)))
