@@ -40,6 +40,7 @@ Stub-only (not replayed against the real service):
 |---|---|
 | `seat/reserve-internal` | an unexpected error cannot be produced on purpose |
 | `seat/reserve-redis-unavailable` | with Redis down Seat settles on `GENERATION_RECOVERING` within seconds; this answer exists only in the short window before that |
+| `provider/webhook-signature` | a test vector, not an HTTP exchange, and its secrets must never be configured; checked by Payment's `WebhookSignatureTest` |
 
 Seat:
 
