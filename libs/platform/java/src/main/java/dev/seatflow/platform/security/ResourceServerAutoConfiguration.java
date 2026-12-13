@@ -50,9 +50,9 @@ import org.springframework.security.web.util.matcher.RequestMatcher;
 
 /**
  * Every service validates tokens itself (project-rules.md invariant 12): RS256 or ES256, issuer, audience,
- * expiry. Default rules: health is open, {@code /internal/**} needs the {@code service} role,
- * {@code /admin/**} needs {@code admin}, everything else needs a token. Services add
- * {@link AccessRule} beans, which only narrow, and may not add filter chains of their own. A refused
+ * expiry. Default rules: health and the Prometheus metrics (counts only, loopback ports) are open,
+ * {@code /internal/**} needs the {@code service} role, {@code /admin/**} needs {@code admin}, everything else
+ * needs a token. Services add {@link AccessRule} beans, which only narrow, and may not add filter chains of their own. A refused
  * admin request is passed to the {@link AdminDenialAudit} beans.
  */
 @AutoConfiguration(beforeName = {
@@ -163,6 +163,7 @@ public class ResourceServerAutoConfiguration {
             PathPatternRequestMatcher.Builder paths, RequestMatcher exempt, List<AccessRule> rules) {
         RequestMatcher health = paths.matcher(HttpMethod.GET, "/actuator/health");
         RequestMatcher healthGroups = paths.matcher(HttpMethod.GET, "/actuator/health/**");
+        RequestMatcher metrics = paths.matcher(HttpMethod.GET, "/actuator/prometheus");
         RequestMatcher internal = paths.matcher("/internal/**");
         RequestMatcher admin = paths.matcher("/admin/**");
         List<Matched> narrowing = rules.stream()
@@ -171,7 +172,8 @@ public class ResourceServerAutoConfiguration {
         return (authentication, context) -> {
             var request = context.getRequest();
             if (request.getDispatcherType() == jakarta.servlet.DispatcherType.ERROR
-                    || health.matches(request) || healthGroups.matches(request) || exempt.matches(request)) {
+                    || health.matches(request) || healthGroups.matches(request) || metrics.matches(request)
+                    || exempt.matches(request)) {
                 return new AuthorizationDecision(true);
             }
             Authentication caller = authentication.get();

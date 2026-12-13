@@ -5,12 +5,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.seatflow.platform.security.ServiceTokenProvider;
 import dev.seatflow.platform.security.TokenUnavailableException;
 import dev.seatflow.platform.web.CorrelationFilter;
+import dev.seatflow.platform.web.Traces;
 import io.github.resilience4j.bulkhead.Bulkhead;
 import io.github.resilience4j.bulkhead.BulkheadFullException;
 import io.github.resilience4j.bulkhead.BulkheadRegistry;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import io.opentelemetry.context.Scope;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
@@ -122,8 +124,15 @@ public class BookingClient {
         if (correlationId != null && !correlationId.isBlank()) {
             request.header(CorrelationFilter.HEADER, correlationId);
         }
-        CompletableFuture<HttpResponse<InputStream>> headers =
-                http.sendAsync(request.build(), HttpResponse.BodyHandlers.ofInputStream());
+        String traceparent = Traces.headerWithoutSpan(MDC.get(CorrelationFilter.TRACE_ID));
+        if (traceparent != null) {
+            request.header("traceparent", traceparent);
+        }
+        HttpRequest built = request.build();
+        CompletableFuture<HttpResponse<InputStream>> headers;
+        try (Scope ignored = Traces.join(MDC.get(CorrelationFilter.TRACE_ID))) {
+            headers = http.sendAsync(built, HttpResponse.BodyHandlers.ofInputStream());
+        }
         // HttpRequest.timeout ends at the headers; the second stage bounds the body too, in time and size
         CompletableFuture<Answer> whole = headers.thenApplyAsync(response -> {
             try (InputStream body = response.body()) {

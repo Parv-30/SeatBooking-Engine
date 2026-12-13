@@ -1,5 +1,9 @@
 package dev.seatflow.platform.outbox;
 
+import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
+import io.opentelemetry.context.Context;
+import io.opentelemetry.context.Scope;
+import io.opentelemetry.context.propagation.TextMapGetter;
 import java.nio.charset.StandardCharsets;
 import java.sql.Array;
 import java.sql.PreparedStatement;
@@ -69,7 +73,19 @@ public class OutboxRelay implements SmartLifecycle, DisposableBean {
     private static final Duration STOP_TIMEOUT = Duration.ofSeconds(20);
     private static final Duration COOLDOWN_MAX = Duration.ofSeconds(30);
 
-    private record Row(long id, String eventId, String topic, String key, String body) {}
+    private record Row(long id, String eventId, String topic, String key, String body, String traceparent) {}
+
+    private static final TextMapGetter<String> TRACEPARENT = new TextMapGetter<>() {
+        @Override
+        public Iterable<String> keys(String traceparent) {
+            return List.of("traceparent");
+        }
+
+        @Override
+        public String get(String traceparent, String key) {
+            return "traceparent".equals(key) ? traceparent : null;
+        }
+    };
 
     private record Outcome(int published, Throwable failure) {}
 
@@ -132,8 +148,14 @@ public class OutboxRelay implements SmartLifecycle, DisposableBean {
             }
             var record = new ProducerRecord<>(row.topic(), row.key(), row.body().getBytes(StandardCharsets.UTF_8));
             record.headers().add("eventId", row.eventId().getBytes(StandardCharsets.UTF_8));
+            Context context = Context.current();
+            if (row.traceparent() != null) {
+                record.headers().add("traceparent", row.traceparent().getBytes(StandardCharsets.UTF_8));
+                context = W3CTraceContextPropagator.getInstance().extract(context, row.traceparent(), TRACEPARENT);
+            }
             Future<RecordMetadata> result;
-            try {
+            // Current during the send, so that the agent's producer span belongs to the request that wrote the row.
+            try (Scope ignored = context.makeCurrent()) {
                 result = producer.send(record);
             } catch (KafkaException e) {
                 result = CompletableFuture.failedFuture(e);
@@ -188,13 +210,15 @@ public class OutboxRelay implements SmartLifecycle, DisposableBean {
         Object[] ids = cooling(failingRows, now);
         return jdbc.query(connection -> {
             PreparedStatement select = connection.prepareStatement(
-                    "SELECT id, event_id::text, topic, key, body::text FROM outbox WHERE published_at IS NULL "
+                    "SELECT id, event_id::text, topic, key, body::text, traceparent FROM outbox "
+                            + "WHERE published_at IS NULL "
                             + "AND topic <> ALL(?) AND id <> ALL(?) "
                             + "ORDER BY id LIMIT " + BATCH_SIZE + " FOR UPDATE SKIP LOCKED");
             select.setArray(1, connection.createArrayOf("text", topics));
             select.setArray(2, connection.createArrayOf("bigint", ids));
             return select;
-        }, (rs, n) -> new Row(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5)));
+        }, (rs, n) -> new Row(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5),
+                rs.getString(6)));
     }
 
     private static <K> Object[] cooling(Map<K, Cooldown> failing, long now) {

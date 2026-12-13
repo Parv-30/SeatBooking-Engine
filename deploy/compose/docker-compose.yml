@@ -304,7 +304,15 @@ services:
       SEAT_BASE_URL: http://seat:8080
       # Ticket signing key ring (base64 JSON, private keys inside): generated into .env by make env, never committed.
       TICKET_KEYS_JSON_B64: ${TICKET_KEYS_JSON_B64:?run make env to add the ticket signing keys}
-      JAVA_TOOL_OPTIONS: &java-tool-options "-XX:MaxRAMPercentage=60 -XX:+UseSerialGC -Xss512k"
+      # The OpenTelemetry agent is in the image and does nothing unless OTEL_JAVA_ENABLED=true.
+      <<: &java-otel
+        JAVA_TOOL_OPTIONS: "-javaagent:/app/otel.jar -XX:MaxRAMPercentage=60 -XX:+UseSerialGC -Xss512k"
+        OTEL_JAVAAGENT_ENABLED: ${OTEL_JAVA_ENABLED:-false}
+        OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_ENDPOINT:-}
+        OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+        OTEL_METRICS_EXPORTER: none
+        OTEL_LOGS_EXPORTER: none
+      OTEL_SERVICE_NAME: booking
     ports:
       - "127.0.0.1:${BOOKING_HOST_PORT:-8092}:8080"
     mem_limit: 640m
@@ -344,7 +352,8 @@ services:
       PROVIDER_BASE_URL: http://ledger-service:8080
       PROVIDER_API_KEY: ${PROVIDER_API_KEY:?run make env to add the ledger secrets}
       PROVIDER_WEBHOOK_SECRETS: ${PROVIDER_WEBHOOK_SECRETS:?run make env to add the ledger secrets}
-      JAVA_TOOL_OPTIONS: *java-tool-options
+      <<: *java-otel
+      OTEL_SERVICE_NAME: payment
     # provider-edge reaches ledger-service only: no route to the card simulator or the ledger database.
     networks: [default, provider-edge]
     ports:
@@ -378,7 +387,8 @@ services:
       SMTP_HOST: mailhog
       SMTP_PORT: "1025"
       MAIL_FROM: ${MAIL_FROM:-tickets@seatflow.local}
-      JAVA_TOOL_OPTIONS: *java-tool-options
+      <<: *java-otel
+      OTEL_SERVICE_NAME: notification
     ports:
       - "127.0.0.1:${NOTIFICATION_HOST_PORT:-8094}:8080"
     mem_limit: 384m
@@ -462,7 +472,7 @@ services:
       LEDGER_WEBHOOK_URL: http://payment:8080/v1/provider/webhooks
       LEDGER_GATEWAY_URL: http://gateway-simulator:8084
       LEDGER_GATEWAY_SERVICE_KEY: ${SIM_SERVICE_KEY:?run make env to add the ledger secrets}
-      JAVA_TOOL_OPTIONS: *java-tool-options
+      JAVA_TOOL_OPTIONS: &java-tool-options "-XX:MaxRAMPercentage=60 -XX:+UseSerialGC -Xss512k"
     networks: [provider, provider-edge]
     mem_limit: 512m
     restart: unless-stopped

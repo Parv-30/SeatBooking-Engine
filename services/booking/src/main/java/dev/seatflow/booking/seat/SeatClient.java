@@ -8,12 +8,14 @@ import dev.seatflow.booking.http.CappedBody;
 import dev.seatflow.platform.security.ServiceTokenProvider;
 import dev.seatflow.platform.security.TokenUnavailableException;
 import dev.seatflow.platform.web.CorrelationFilter;
+import dev.seatflow.platform.web.Traces;
 import io.github.resilience4j.bulkhead.Bulkhead;
 import io.github.resilience4j.bulkhead.BulkheadFullException;
 import io.github.resilience4j.bulkhead.BulkheadRegistry;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import io.opentelemetry.context.Scope;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -267,12 +269,19 @@ public class SeatClient {
         if (correlationId != null && !correlationId.isBlank()) {
             builder.header(CorrelationFilter.HEADER, correlationId);
         }
+        String traceparent = Traces.headerWithoutSpan(MDC.get(CorrelationFilter.TRACE_ID));
+        if (traceparent != null) {
+            builder.header("traceparent", traceparent);
+        }
         return builder.build();
     }
 
     /** {@code HttpRequest.timeout} ends at the headers; this bounds the body too. */
     private Answer send(HttpRequest built) throws IOException, InterruptedException {
-        CompletableFuture<HttpResponse<byte[]>> future = http.sendAsync(built, info -> new CappedBody(MAX_BODY_BYTES));
+        CompletableFuture<HttpResponse<byte[]>> future;
+        try (Scope ignored = Traces.join(MDC.get(CorrelationFilter.TRACE_ID))) {
+            future = http.sendAsync(built, info -> new CappedBody(MAX_BODY_BYTES));
+        }
         HttpResponse<byte[]> response;
         try {
             response = future.get(overallTimeout.toMillis(), TimeUnit.MILLISECONDS);
