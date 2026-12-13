@@ -37,7 +37,7 @@ services:
       - pgdata:/var/lib/postgresql/data
       - ./postgres/init:/docker-entrypoint-initdb.d:ro
     # Connections (RFC 0002 section 14.2): Seat 40 + 20 per replica, Keycloak capped at 20, Booking 20,
-    # Payment 20, Notification 5, Audit 10: the default max_connections=100 is too tight.
+    # Payment 20, Notification 5, Audit 10, Catalog 10: the default max_connections=100 is too tight.
     command: ["postgres", "-c", "max_connections=200"]
     mem_limit: 768m
     healthcheck:
@@ -321,8 +321,9 @@ services:
       KAFKA_BROKERS: kafka:19092
       KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_HOST_PORT:-8080}/realms/seatflow
       KEYCLOAK_JWKS_URL: http://keycloak:8080/realms/seatflow/protocol/openid-connect/certs
-      # Payment's internal API (the active refund policy); the pricing fixture is the classpath default.
+      # Payment's internal API (the active refund policy) and Catalog's (show prices).
       PAYMENT_BASE_URL: http://payment:8080
+      CATALOG_BASE_URL: http://catalog:8080
       # Seat's internal reservation API (reserve, confirm, release), called with the service token.
       SEAT_BASE_URL: http://seat:8080
       # Ticket signing key ring (base64 JSON, private keys inside): generated into .env by make env, never committed.
@@ -419,6 +420,36 @@ services:
     ports:
       - "127.0.0.1:${NOTIFICATION_HOST_PORT:-8094}:8080"
     # 384m left 20 MB free with the OpenTelemetry agent on.
+    mem_limit: 512m
+    restart: unless-stopped
+    # Longer than the 20 s shutdown phase plus the outbox relay finishing its batch.
+    stop_grace_period: 45s
+    healthcheck: *java-healthcheck
+
+  # Catalog: movies, venues, shows and prices. It calls no other SeatFlow service; its events go to Seat via Kafka.
+  catalog:
+    logging: *logging
+    build:
+      context: ../..
+      dockerfile: services/catalog/Dockerfile
+    image: seatflow/catalog:dev
+    profiles: ["core"]
+    depends_on: *java-depends-on
+    environment:
+      CATALOG_DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
+      CATALOG_DB_PASSWORD: ${CATALOG_APP_PASSWORD:?CATALOG_APP_PASSWORD must be set}
+      CATALOG_MIGRATE_DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
+      CATALOG_MIGRATE_DB_PASSWORD: ${CATALOG_OWNER_PASSWORD:?CATALOG_OWNER_PASSWORD must be set}
+      KAFKA_BROKERS: kafka:19092
+      KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_HOST_PORT:-8080}/realms/seatflow
+      KEYCLOAK_JWKS_URL: http://keycloak:8080/realms/seatflow/protocol/openid-connect/certs
+      # TMDB "API Read Access Token". Empty: the bundled made-up movies are used.
+      TMDB_API_KEY: ${TMDB_API_KEY:-}
+      CATALOG_SEED_REPUBLISH: ${CATALOG_SEED_REPUBLISH:-false}
+      <<: *java-otel
+      OTEL_SERVICE_NAME: catalog
+    ports:
+      - "127.0.0.1:${CATALOG_HOST_PORT:-8098}:8080"
     mem_limit: 512m
     restart: unless-stopped
     # Longer than the 20 s shutdown phase plus the outbox relay finishing its batch.

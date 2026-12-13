@@ -79,6 +79,7 @@ PAYMENT_URL="http://127.0.0.1:${PAYMENT_HOST_PORT:-8093}"
 NOTIFICATION_URL="http://127.0.0.1:${NOTIFICATION_HOST_PORT:-8094}"
 MAILHOG_URL="http://127.0.0.1:${MAILHOG_HOST_PORT:-8025}"
 AUDIT_URL="http://127.0.0.1:${AUDIT_HOST_PORT:-8096}"
+CATALOG_URL="http://127.0.0.1:${CATALOG_HOST_PORT:-8098}"
 PROMETHEUS_URL="http://127.0.0.1:${PROMETHEUS_HOST_PORT:-9090}"
 GRAFANA_URL="http://127.0.0.1:${GRAFANA_HOST_PORT:-3000}"
 # The simulator's public connector (card tokenization only), the one provider port on the host.
@@ -210,6 +211,24 @@ check_java_service() {
   # matches no row, so a missing REVOKE cannot damage the history
   assert_fails_with "${svc}_app cannot write flyway_schema_history" "permission denied" \
     sql_as "${svc}_app" "$(pw "$svc" APP)" "DELETE FROM flyway_schema_history WHERE installed_rank < 0"
+}
+
+# catalog_show: the id of a seeded Bengaluru show (no hot screen there) starting tomorrow or later, once Seat knows it
+catalog_show() {
+  local id i
+  for i in $(seq 1 60); do
+    id="$(curl -fsS -m 10 "$CATALOG_URL/v1/shows?city=Bengaluru&size=50" 2>/dev/null | js '
+      const soon = Date.now() + 24 * 3600 * 1000;
+      const s = JSON.parse(require("fs").readFileSync(0,"utf8")).items
+        .find(x => !x.hot && Date.parse(x.startsAt) > soon);
+      process.stdout.write(s ? s.showId : "");' 2>/dev/null)" || id=""
+    if [ -n "$id" ] && [ "$(sql_as "$POSTGRES_USER" "$POSTGRES_PASSWORD" \
+        "SELECT count(*) FROM seat.show_state WHERE show_id = '$id'")" = 1 ]; then
+      printf '%s' "$id"; return 0
+    fi
+    sleep 1
+  done
+  return 1
 }
 
 # wait_for <seconds> <command...>: retries once a second until the command succeeds

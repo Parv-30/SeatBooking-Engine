@@ -7,8 +7,8 @@ echo "notification:"
 
 check_java_service notification "$NOTIFICATION_URL" booking
 
-# The show id is the one of Booking's pricing fixture (services/booking/src/main/resources/pricing-fixture.json).
-SHOW=show-demo-1
+# A show the Catalog seeded: Booking takes its price from Catalog.
+SHOW="$(catalog_show)" || SHOW=""
 c1="$(kc_user_token customer1)"
 
 # mails_about <bookingId>: the recipients (comma separated) of the messages whose text names the booking
@@ -20,7 +20,7 @@ mails_about() {
 }
 mail_arrived() { [ -n "$(mails_about "$1")" ]; }
 
-if compose exec -T -e SEAT_DEV_SEED=1 seat /seat-cli seed-show --show "$SHOW" --seats 40 >/dev/null 2>&1; then
+if [ -n "$SHOW" ]; then
   body="$(printf '{"showId":"%s","showVersion":1,"holdId":"%s","fencing":{"generation":1,"counter":1},"seatIds":["A3"]}' \
     "$SHOW" "$(uuid)")"
   http POST "$BOOKING_URL/v1/bookings" "$c1" "$body" -H "Idempotency-Key: $(uuid)"
@@ -40,7 +40,7 @@ if compose exec -T -e SEAT_DEV_SEED=1 seat /seat-cli seed-show --show "$SHOW" --
     bad "no booking id in the answer"
   fi
 else
-  bad "could not seed the pricing-fixture show (is the seat container running?)"
+  bad "no seeded catalog show (run make seed)"
 fi
 
 finish

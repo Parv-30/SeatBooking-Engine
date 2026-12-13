@@ -13,14 +13,14 @@ E2E_ENV ?= $(CURDIR)/.tmp/e2e.env
 # Compose and reconcile prefer these over the env file, so an exported one could point test-e2e at another stack.
 E2E_CLEAR := POSTGRES_HOST POSTGRES_HOST_PORT POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD REDIS_ADDR REDIS_HOST_PORT \
   REDIS_PASSWORD KAFKA_HOST_PORT KEYCLOAK_HOST_PORT SEAT_HOST_PORT WAITING_ROOM_HOST_PORT BOOKING_HOST_PORT \
-  PAYMENT_HOST_PORT NOTIFICATION_HOST_PORT AUDIT_HOST_PORT MAILHOG_HOST_PORT GRAFANA_HOST_PORT PROMETHEUS_HOST_PORT SIM_PUBLIC_HOST_PORT RECONCILE_LEDGER_HOST_PORT \
+  PAYMENT_HOST_PORT NOTIFICATION_HOST_PORT AUDIT_HOST_PORT CATALOG_HOST_PORT TMDB_API_KEY CATALOG_SEED_REPUBLISH MAILHOG_HOST_PORT GRAFANA_HOST_PORT PROMETHEUS_HOST_PORT SIM_PUBLIC_HOST_PORT RECONCILE_LEDGER_HOST_PORT \
   SEAT_DB_URL SEAT_APP_PASSWORD RECONCILE_DB_URL RECONCILE_DB_PASSWORD PROVIDER_API_URL PROVIDER_API_KEY \
   RESERVE_HARD_CAP
 RACE ?= -race
 GO_MODULES := libs/events libs/platform services/seat services/waiting-room services/audit loadtest tools/reconcile tools/devkeys
-APP_SERVICES := seat waiting-room booking payment notification audit
+APP_SERVICES := seat waiting-room booking payment notification audit catalog
 
-.PHONY: test-e2e e2e-run e2e-env e2e-guard help env up up-ledger up-obs smoke-obs down reset ps logs smoke smoke-ledger audit-demo seed-dev-users test test-go test-int test-java lint test-alerts schema-compat loadtest reconcile
+.PHONY: test-e2e e2e-run e2e-env e2e-guard help env up up-ledger up-obs smoke-obs down reset ps logs smoke smoke-ledger audit-demo seed-dev-users seed test test-go test-int test-java lint test-alerts schema-compat loadtest reconcile
 
 help: ## list targets
 > @grep -E '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-18s %s\n", $$1, $$2}'
@@ -68,6 +68,9 @@ up-obs: env ## core plus observability (tracing on); add --profile ledger by han
 seed-dev-users: ## create dev users customer1/customer2/admin1/support1 in Keycloak
 > bash tools/keycloak/seed-dev-users.sh
 
+seed: env ## create missing shows now and send every upcoming show to Seat again (make up first)
+> bash tools/seed.sh
+
 down: env ## stop the stack (data volumes are kept)
 > $(COMPOSE) --profile core --profile ledger --profile obs down
 
@@ -87,6 +90,7 @@ smoke: env ## run infrastructure and service checks against the running stack
 > bash tools/checks/keycloak.sh
 > bash tools/checks/seat.sh
 > bash tools/checks/waiting-room.sh
+> bash tools/checks/catalog.sh
 > bash tools/checks/booking.sh
 > bash tools/checks/payment.sh
 > bash tools/checks/notification.sh
@@ -123,7 +127,7 @@ test-java:
 
 lint: env ## gofmt, go vet, shell syntax and compose validation
 > set -e; for m in $(GO_MODULES); do test -f $$m/go.mod || continue; echo "== $$m"; (cd $$m && go vet ./... && test -z "$$(gofmt -l .)"); done
-> bash -n tools/lib.sh tools/checks/*.sh tools/demo/*.sh tools/keycloak/*.sh tools/schema-compat.sh deploy/compose/ledger-postgres/init/*.sh
+> bash -n tools/lib.sh tools/seed.sh tools/checks/*.sh tools/demo/*.sh tools/keycloak/*.sh tools/schema-compat.sh deploy/compose/ledger-postgres/init/*.sh
 > $(COMPOSE) --profile core --profile tools config -q
 > $(COMPOSE) --profile core --profile ledger config -q
 > $(COMPOSE) --profile core --profile obs config -q
@@ -151,7 +155,7 @@ e2e-guard:
 e2e-env: e2e-guard env
 > @f="$(ENV_PATH)"; for kv in POSTGRES_HOST_PORT=15432 REDIS_HOST_PORT=16379 KAFKA_HOST_PORT=19094 KEYCLOAK_HOST_PORT=18080 \
 >  SEAT_HOST_PORT=18090 WAITING_ROOM_HOST_PORT=18091 BOOKING_HOST_PORT=18092 PAYMENT_HOST_PORT=18093 NOTIFICATION_HOST_PORT=18094 \
->  MAILHOG_HOST_PORT=18025 AUDIT_HOST_PORT=18096 SIM_PUBLIC_HOST_PORT=18095 RECONCILE_LEDGER_HOST_PORT=18097; do \
+>  MAILHOG_HOST_PORT=18025 AUDIT_HOST_PORT=18096 CATALOG_HOST_PORT=18098 SIM_PUBLIC_HOST_PORT=18095 RECONCILE_LEDGER_HOST_PORT=18097; do \
 >  grep -q "^$${kv%%=*}=" "$$f" || echo "$$kv" >> "$$f"; done
 
 # "//audit" below: Git Bash would rewrite "/audit" into a Windows path; in the container both name the same file.
