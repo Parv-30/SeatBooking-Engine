@@ -1,0 +1,22 @@
+{
+  "daysAhead": 7,
+  "cutoffMinutes": 15,
+  "seatsPerRow": 20,
+  "slots": ["10:00", "14:00", "18:00", "21:00"],
+  "prices": { "PREMIUM": 35000, "GOLD": 25000, "SILVER": 15000 },
+  "layouts": {
+    "standard": [ {"tier": "PREMIUM", "rows": 2}, {"tier": "GOLD", "rows": 2}, {"tier": "SILVER", "rows": 2} ],
+    "large":    [ {"tier": "PREMIUM", "rows": 5}, {"tier": "GOLD", "rows": 10}, {"tier": "SILVER", "rows": 10} ]
+  },
+  "venues": [
+    { "id": "mum-lumen", "name": "Lumen Cineplex", "city": "Mumbai", "timezone": "Asia/Kolkata", "screens": [
+      { "id": "mum-lumen-1", "name": "Screen 1", "layout": "standard" },
+      { "id": "mum-lumen-2", "name": "Grand Screen", "layout": "large", "hotSlot": "18:00" } ] },
+    { "id": "blr-orbit", "name": "Orbit Pictures", "city": "Bengaluru", "timezone": "Asia/Kolkata", "screens": [
+      { "id": "blr-orbit-1", "name": "Screen 1", "layout": "standard" },
+      { "id": "blr-orbit-2", "name": "Screen 2", "layout": "standard" } ] },
+    { "id": "del-marigold", "name": "Marigold Talkies", "city": "Delhi", "timezone": "Asia/Kolkata", "screens": [
+      { "id": "del-marigold-1", "name": "Screen 1", "layout": "standard" },
+      { "id": "del-marigold-2", "name": "Screen 2", "layout": "standard" } ] }
+  ]
+}
