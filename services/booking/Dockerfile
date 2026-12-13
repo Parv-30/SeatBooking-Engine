@@ -8,13 +8,14 @@ ARG RUN_IMAGE=eclipse-temurin:21-jre-alpine@sha256:5d7689f47d670aca766b9503a70bc
 FROM ${BUILD_IMAGE} AS build
 WORKDIR /src
 # Every module POM first, so dependencies are cached until a POM changes. These layers are the
-# same in the three service Dockerfiles and are therefore built once.
+# same in the four service Dockerfiles and are therefore built once.
 COPY pom.xml ./
 COPY libs/events/java/pom.xml libs/events/java/
 COPY libs/platform/java/pom.xml libs/platform/java/
 COPY services/booking/pom.xml services/booking/
 COPY services/payment/pom.xml services/payment/
 COPY services/notification/pom.xml services/notification/
+COPY services/catalog/pom.xml services/catalog/
 RUN mvn -B -q dependency:go-offline
 # OpenTelemetry Java agent (off unless OTEL_JAVAAGENT_ENABLED=true). It must not be older than the
 # opentelemetry-api the Spring Boot BOM resolves. -N: once, not per module; -C: a bad checksum fails the build.
