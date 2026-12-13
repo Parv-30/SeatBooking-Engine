@@ -154,6 +154,7 @@ e2e-env: e2e-guard env
 >  MAILHOG_HOST_PORT=18025 AUDIT_HOST_PORT=18096 SIM_PUBLIC_HOST_PORT=18095 RECONCILE_LEDGER_HOST_PORT=18097; do \
 >  grep -q "^$${kv%%=*}=" "$$f" || echo "$$kv" >> "$$f"; done
 
+# "//audit" below: Git Bash would rewrite "/audit" into a Windows path; in the container both name the same file.
 # Run through test-e2e only. The checkout flows are reconciled before the contract replay, which leaves provider
 # charges that no booking owns (and SQL-arranged states) that reconciliation must report.
 e2e-run: e2e-env
@@ -161,6 +162,7 @@ e2e-run: e2e-env
 > $(COMPOSE) --profile core --profile ledger down -v --remove-orphans
 > $(MAKE) --no-print-directory up-ledger
 > mvn -B $(MAVEN_ARGS) -Pe2e -pl tests/e2e-checkout -am verify "-Dit.test=!ContractParityIT" -Dfailsafe.failIfNoSpecifiedTests=false
+> $(COMPOSE) --profile core --profile ledger exec -T audit //audit -verify
 > $(MAKE) --no-print-directory reconcile
 > $(MAKE) --no-print-directory reconcile MONEY=1
 > mvn -B $(MAVEN_ARGS) -Pe2e -pl tests/e2e-checkout -am verify -Dit.test=ContractParityIT   # no matching class is a failure

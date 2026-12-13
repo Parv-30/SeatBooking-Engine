@@ -154,6 +154,7 @@ pom.xml             Maven parent and reactor (Spring Boot 4.1.3, Java 21) for li
                     Go module (seatflow/libs/platform): logx (JSON logs), httpx (correlation/recover/request-log middleware), envx (envelope builder), authn (JWT/JWKS), admission (signed admission tokens), healthcheck (`-healthcheck` probe for distroless images), tracing (OpenTelemetry setup, `traceparent` helpers)
 /deploy
   /compose          docker-compose.yml with profiles; docker-compose.loadtest.yml (override: static JWKS for Seat, Waiting Room and Booking, SEAT_DEV_SEED=1, higher hold concurrency, the load-test pricing file, a high tokenize limit; never part of core), docker-compose.e2e.yml (throwaway test stack: own ports and image tags), docker-compose.reconcile.yml (publishes ledger-service on loopback)
+    obs/            collector, Tempo, Prometheus (alerts.yml and its promtool tests), Grafana provisioning and the dashboard
   /helm             charts for kind/k3d
 /loadtest           k6 scripts (hot-show.js, waiting-room.js, checkout.js), pricing-loadtest.json, invariants.sql, tokens/ (Go module: JWT + admission token minter), README.md, results/ (real runs only)
 /tools              seed scripts, TMDB importer, reconcile/ (Go module: post-load-test invariants + Redis-vs-Postgres check; -money: K1-K10; its integration test runs its own Postgres container)

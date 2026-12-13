@@ -147,6 +147,10 @@ final class Stack {
         return url("PAYMENT_HOST_PORT");
     }
 
+    String auditUrl() {
+        return url("AUDIT_HOST_PORT");
+    }
+
     String providerUrl() {
         return url("RECONCILE_LEDGER_HOST_PORT");
     }
