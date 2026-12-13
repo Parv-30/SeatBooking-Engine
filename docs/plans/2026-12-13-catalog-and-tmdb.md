@@ -1528,3 +1528,7 @@ Decided by the owner on 2026-12-13.
 4. **Catalogue size.** Three cities, six screens, four slots, seven days (about 170 shows), one hot show a day (500 seats, Mumbai 18:00). Recommendation: keep.
 5. **Which TMDB list.** "Now playing", region `IN`, at most 20, English metadata. Recommendation: keep.
 6. **Fixture mode in Booking.** Kept for the e2e and load tests behind `BOOKING_PRICING_FIXTURE`. Recommendation: keep; moving those runs to Catalog shows is work with no product value.
+
+## Owner decisions (2026-12-13)
+
+The owner accepted the recommended option for all six open questions: anonymous GET/HEAD browsing on `/v1/`; `TMDB_API_KEY` holds the API Read Access Token, sent as a header; seeding runs inside the service (hourly seeder, `make seed`); catalogue of 3 cities, 6 screens, about 170 shows with one 500-seat hot show a day; up to 20 "now playing" movies, region IN, English; Booking keeps its fixture mode for e2e and load tests.
