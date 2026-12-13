@@ -180,6 +180,7 @@ jobs:
           cache-dependency-path: |
             services/seat/go.sum
             services/waiting-room/go.sum
+            services/audit/go.sum
             libs/platform/go.sum
             libs/events/go.sum
       - uses: actions/setup-java@v4 # make test-int also runs the Java integration tests
@@ -194,7 +195,7 @@ jobs:
             services/payment/pom.xml
             services/notification/pom.xml
       # make env (a dependency of up-ledger) also generates the Ledger's random dev secrets.
-      - name: start the core and ledger profiles (builds the seven service images)
+      - name: start the core and ledger profiles (builds the eight service images)
         run: make up-ledger
       - name: infrastructure and service smoke checks
         run: make smoke
@@ -222,7 +223,7 @@ jobs:
         run: make reset
 
   # End-to-end and contract tests on the whole stack (make test-e2e, project sf-e2e). Only on main:
-  # it builds all seven images and needs about 8 GB. The timeout is an estimate, not measured on a runner.
+  # it builds all eight images and needs about 8 GB. The timeout is an estimate, not measured on a runner.
   test-e2e:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -335,6 +336,7 @@ jobs:
         include:
           - { image: seat, dockerfile: services/seat/Dockerfile, context: . }
           - { image: waiting-room, dockerfile: services/waiting-room/Dockerfile, context: . }
+          - { image: audit, dockerfile: services/audit/Dockerfile, context: . }
           - { image: booking, dockerfile: services/booking/Dockerfile, context: . }
           - { image: payment, dockerfile: services/payment/Dockerfile, context: . }
           - { image: notification, dockerfile: services/notification/Dockerfile, context: . }

@@ -13,12 +13,12 @@ E2E_ENV ?= $(CURDIR)/.tmp/e2e.env
 # Compose and reconcile prefer these over the env file, so an exported one could point test-e2e at another stack.
 E2E_CLEAR := POSTGRES_HOST POSTGRES_HOST_PORT POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD REDIS_ADDR REDIS_HOST_PORT \
   REDIS_PASSWORD KAFKA_HOST_PORT KEYCLOAK_HOST_PORT SEAT_HOST_PORT WAITING_ROOM_HOST_PORT BOOKING_HOST_PORT \
-  PAYMENT_HOST_PORT NOTIFICATION_HOST_PORT MAILHOG_HOST_PORT SIM_PUBLIC_HOST_PORT RECONCILE_LEDGER_HOST_PORT \
+  PAYMENT_HOST_PORT NOTIFICATION_HOST_PORT AUDIT_HOST_PORT MAILHOG_HOST_PORT SIM_PUBLIC_HOST_PORT RECONCILE_LEDGER_HOST_PORT \
   SEAT_DB_URL SEAT_APP_PASSWORD RECONCILE_DB_URL RECONCILE_DB_PASSWORD PROVIDER_API_URL PROVIDER_API_KEY \
   RESERVE_HARD_CAP
 RACE ?= -race
 GO_MODULES := libs/events libs/platform services/seat services/waiting-room services/audit loadtest tools/reconcile tools/devkeys
-APP_SERVICES := seat waiting-room booking payment notification
+APP_SERVICES := seat waiting-room booking payment notification audit
 
 .PHONY: test-e2e e2e-run e2e-env e2e-guard help env up up-ledger down reset ps logs smoke smoke-ledger seed-dev-users test test-go test-int test-java lint schema-compat loadtest reconcile
 
@@ -84,6 +84,7 @@ smoke: env ## run infrastructure and service checks against the running stack
 > bash tools/checks/booking.sh
 > bash tools/checks/payment.sh
 > bash tools/checks/notification.sh
+> bash tools/checks/audit.sh
 
 smoke-ledger: env ## payment provider checks against the running core + ledger stack (make up-ledger first)
 > bash tools/checks/ledger.sh
@@ -131,7 +132,7 @@ e2e-guard:
 e2e-env: e2e-guard env
 > @f="$(ENV_PATH)"; for kv in POSTGRES_HOST_PORT=15432 REDIS_HOST_PORT=16379 KAFKA_HOST_PORT=19094 KEYCLOAK_HOST_PORT=18080 \
 >  SEAT_HOST_PORT=18090 WAITING_ROOM_HOST_PORT=18091 BOOKING_HOST_PORT=18092 PAYMENT_HOST_PORT=18093 NOTIFICATION_HOST_PORT=18094 \
->  MAILHOG_HOST_PORT=18025 SIM_PUBLIC_HOST_PORT=18095 RECONCILE_LEDGER_HOST_PORT=18097; do \
+>  MAILHOG_HOST_PORT=18025 AUDIT_HOST_PORT=18096 SIM_PUBLIC_HOST_PORT=18095 RECONCILE_LEDGER_HOST_PORT=18097; do \
 >  grep -q "^$${kv%%=*}=" "$$f" || echo "$$kv" >> "$$f"; done
 
 # Run through test-e2e only. The checkout flows are reconciled before the contract replay, which leaves provider

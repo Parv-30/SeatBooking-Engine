@@ -78,6 +78,7 @@ BOOKING_URL="http://127.0.0.1:${BOOKING_HOST_PORT:-8092}"
 PAYMENT_URL="http://127.0.0.1:${PAYMENT_HOST_PORT:-8093}"
 NOTIFICATION_URL="http://127.0.0.1:${NOTIFICATION_HOST_PORT:-8094}"
 MAILHOG_URL="http://127.0.0.1:${MAILHOG_HOST_PORT:-8025}"
+AUDIT_URL="http://127.0.0.1:${AUDIT_HOST_PORT:-8096}"
 # The simulator's public connector (card tokenization only), the one provider port on the host.
 SIM_PUBLIC_URL="http://127.0.0.1:${SIM_PUBLIC_HOST_PORT:-8095}"
 

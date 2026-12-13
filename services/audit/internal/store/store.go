@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,6 +24,9 @@ var ErrInvalid = errors.New("audit: invalid message")
 type Appended struct {
 	Kind chain.Kind
 	Type string
+	// Set for a GAP only, so the alert can name the hole.
+	Producer, AggregateID string
+	From, To              int64
 }
 
 // Result says what one message did. No rows and no Duplicate means it is buffered.
@@ -49,6 +53,9 @@ func (s *Store) Receive(ctx context.Context, consumer, topic string, raw []byte)
 	id, err := uuid.Parse(env.EventID)
 	if err != nil {
 		return Result{}, fmt.Errorf("%w: eventId", ErrInvalid)
+	}
+	if err := storable(env); err != nil {
+		return Result{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	canon, err := chain.Canonical(raw)
 	if err != nil {
@@ -89,6 +96,26 @@ func (s *Store) Receive(ctx context.Context, consumer, topic string, raw []byte)
 		return Result{}, fmt.Errorf("audit: receive: %w", err)
 	}
 	return res, nil
+}
+
+// maxIDBytes keeps every indexed identifier well below what a btree index row can hold.
+const maxIDBytes = 1024
+
+// storable rejects the envelopes Postgres would refuse on every try. Postgres reports those as ordinary
+// errors, which the consumer retries forever; and because a buffered event is appended in the transaction
+// of a later message, they must be rejected before they are buffered.
+func storable(env events.Envelope) error {
+	f := chain.Extract(env)
+	for _, v := range []string{env.Producer, env.AggregateID, env.Type, f.ActorRole, f.CorrelationID, f.TraceID,
+		f.BookingID, f.ShowID, f.UserID, f.PaymentID, f.RefundID, f.HoldID} {
+		if len(v) > maxIDBytes || strings.ContainsRune(v, 0) {
+			return errors.New("identifier has a NUL byte or is too long")
+		}
+	}
+	if y := env.OccurredAt.Year(); y < 1 || y > 9999 {
+		return errors.New("occurredAt out of range")
+	}
+	return nil
 }
 
 // SweepGaps gives up on missing sequence numbers: a chain with an event buffered for at least olderThan
@@ -134,7 +161,8 @@ func (s *Store) SweepGaps(ctx context.Context, olderThan time.Duration) (gaps in
 					return err
 				}
 				head.next = to + 1
-				added = append(added, Appended{Kind: chain.GAP, Type: string(chain.GAP)})
+				added = append(added, Appended{Kind: chain.GAP, Type: string(chain.GAP),
+					Producer: c.Producer, AggregateID: c.AggregateID, From: from, To: to})
 				gapped = true
 			}
 			return drain(ctx, tx, &head, &added)

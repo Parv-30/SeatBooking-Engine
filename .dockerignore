@@ -18,5 +18,4 @@ tools
 !**/.env.example
 services/catalog
 services/gateway
-services/audit
 services/ledger

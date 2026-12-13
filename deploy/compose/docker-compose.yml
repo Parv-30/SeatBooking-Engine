@@ -31,7 +31,7 @@ services:
       - pgdata:/var/lib/postgresql/data
       - ./postgres/init:/docker-entrypoint-initdb.d:ro
     # Connections (RFC 0002 section 14.2): Seat 40 + 20 per replica, Keycloak capped at 20, Booking 20,
-    # Payment 20, Notification 5: the default max_connections=100 is too tight.
+    # Payment 20, Notification 5, Audit 10: the default max_connections=100 is too tight.
     command: ["postgres", "-c", "max_connections=200"]
     mem_limit: 768m
     healthcheck:
@@ -230,6 +230,44 @@ services:
       timeout: 4s
       retries: 20
       start_period: 3s
+
+  # Audit Service (Go, distroless). Migrates as audit_owner on start, then runs as audit_app, which can
+  # only SELECT and INSERT. auditdata keeps files that must live outside the database.
+  audit:
+    build:
+      context: ../..
+      dockerfile: services/audit/Dockerfile
+    image: seatflow/audit:dev
+    profiles: ["core"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      keycloak:
+        condition: service_healthy
+    environment:
+      LISTEN_ADDR: ":8080"
+      AUDIT_DB_URL: postgres://audit_app:${AUDIT_APP_PASSWORD:?AUDIT_APP_PASSWORD must be set}@postgres:5432/${POSTGRES_DB}
+      AUDIT_MIGRATE_DB_URL: postgres://audit_owner:${AUDIT_OWNER_PASSWORD:?AUDIT_OWNER_PASSWORD must be set}@postgres:5432/${POSTGRES_DB}
+      AUDIT_RUN_MIGRATIONS: "1"
+      KAFKA_BROKERS: kafka:19092
+      KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_HOST_PORT:-8080}/realms/seatflow
+      KEYCLOAK_JWKS_URL: http://keycloak:8080/realms/seatflow/protocol/openid-connect/certs
+    ports:
+      - "127.0.0.1:${AUDIT_HOST_PORT:-8096}:8080"
+    volumes:
+      - auditdata:/var/lib/audit
+    mem_limit: 128m
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/audit", "-healthcheck"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+      start_period: 5s
 
   # Java services (booking, payment, notification). Flyway migrates as <svc>_owner on start, then the
   # service runs as <svc>_app.
@@ -492,4 +530,5 @@ volumes:
   pgdata:
   redisdata:
   kafkadata:
+  auditdata:
   ledger-pgdata:

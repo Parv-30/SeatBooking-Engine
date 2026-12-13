@@ -27,6 +27,9 @@ services:
   waiting-room:
     image: sf-e2e/waiting-room:e2e
 
+  audit:
+    image: sf-e2e/audit:e2e
+
   booking:
     image: sf-e2e/booking:e2e
     environment:
