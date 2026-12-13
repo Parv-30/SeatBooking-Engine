@@ -216,16 +216,30 @@ validates tokens and ownership itself.
 | Booking: checkout, tickets, cancellation, recovery sweeps | built |
 | Notification: ticket and notice email | built |
 | Reconciliation of money against bookings and seats | built (`make reconcile MONEY=1`) |
-| End-to-end and failure tests of the whole checkout | built (`make test-e2e`); not run in CI |
-| Load test of the whole checkout | script written (`loadtest/checkout.js`); not yet run, no results |
+| End-to-end and failure tests of the whole checkout | built, passing locally (`make test-e2e`); CI job on `main` added, not yet run there |
+| Load test of the whole checkout | run at 50 and 500 users ([results](loadtest/results/2026-12-13-checkout.md)) |
 | Audit service (hash-chained trail), logs and traces | planned |
 | Catalog and movie data | planned; prices come from a fixture file until then |
 | Customer website, admin console, Gateway | planned |
 | Kubernetes and the final 10,000-user load test | planned |
 
-**What has not been proven yet.** The checkout has not been load tested. The headline target, zero double-bookings
-under a 10,000-user spike on one 500-seat show with p99 hold latency under 150 ms, has not been measured. No load
-results are published until a real run exists.
+**Load results** (one run each, the whole stack and k6 on one laptop;
+[details](loadtest/results/2026-12-13-checkout.md)):
+
+| 500-seat hot show | 50 users | 500 users |
+|---|---|---|
+| Confirmed bookings (seats sold) | 50 (76) | 376 (498); 124 users found no free seat |
+| Hold p95 / p99 | 17 / 22 ms | 103 / **170 ms** (target 150 ms missed) |
+| Pay to confirmed, p95 / p99 | 7.7 / 8.2 s | 39.8 / 40.4 s |
+| 5xx | 0 | 0 |
+| Seat and money reconciliation discrepancies | 0 | 0 |
+
+Confirmation slows under load most likely because one Payment replica charges cards one at a time (about 6 per second
+here).
+
+**What has not been proven yet.** The headline target, zero double-bookings under a 10,000-user spike on one 500-seat
+show with p99 hold latency under 150 ms, has not been measured: the largest checkout run had 500 users, and it missed
+the latency target.
 
 ## Testing
 
@@ -240,7 +254,19 @@ results are published until a real run exists.
 
 CI runs on every push to `main` and on pull requests: Go vet, race tests and govulncheck, Java `mvn verify`, the Ledger
 build and secret check, schema compatibility, Trivy over the repository and all seven images, and a smoke job that
-starts the stack in Compose. OWASP dependency-check runs when the `NVD_API_KEY` secret is set.
+starts the stack in Compose. OWASP dependency-check runs when the `NVD_API_KEY` secret is set. On `main` it also has an end-to-end job (`make test-e2e`), added on 2026-12-13 and not yet
+run in CI.
+
+Last full local run (2026-12-13, Windows, throwaway Compose projects), all passing:
+
+| Check | Result |
+|---|---|
+| `mvn verify` (services and libraries) | 1,078 tests |
+| `mvn verify` (Ledger) | 721 tests |
+| `make test`, `make test-int`, `make lint` | pass |
+| `make smoke`, `make smoke-ledger` | 193 and 22 checks |
+| `make test-e2e` | 14 scenarios, 50 contract fixtures, 0 reconciliation discrepancies |
+| Provider failure suite | 9 scenarios, 191 checks |
 
 ## Running it
 

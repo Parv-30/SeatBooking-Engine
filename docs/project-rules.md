@@ -184,7 +184,7 @@ make lint          # gofmt, go vet (all Go modules), shell syntax, compose valid
 make test-int      # Go integration tests (-tags integration) against the running stack (pauses the service containers meanwhile), then mvn -B verify (Java *IT use Testcontainers, so Docker is required)
 make test-e2e      # end-to-end cases, both reconciliations and the contract replay on a throwaway stack (project sf-e2e, env .tmp/e2e.env, its volumes are deleted first; needs free RAM for one full stack; MAVEN_ARGS passes Maven flags)
 make schema-compat # event schema backward-compatibility vs BASE (default origin/main)
-make loadtest      # k6 (outside Compose) on the hot show: SCRIPT=hot-show.js|waiting-room.js|checkout.js, VUS=, RAMP_S=, HOLD_S=; needs the loadtest override up and a seeded show (checkout.js also the ledger profile and a throwaway project, loadtest/README.md; no checkout results yet); k6 must be installed
+make loadtest      # k6 (outside Compose) on the hot show: SCRIPT=hot-show.js|waiting-room.js|checkout.js, VUS=, RAMP_S=, HOLD_S=; needs the loadtest override up and a seeded show (checkout.js also the ledger profile and a throwaway project, loadtest/README.md; results in loadtest/results/); k6 must be installed
 make reconcile     # loadtest/invariants.sql + Redis-vs-Postgres comparison (Postgres wins, nothing repaired); exit 1 on any discrepancy, 2 if it could not run; SHOW=id limits the Redis comparison
 make reconcile MONEY=1  # money and booking invariants K1-K10 (RFC 0002 section 13); needs core + ledger up and traffic drained; the tool exits 0/1/2, make shows it in `Error N`
 ```
@@ -298,8 +298,9 @@ GitHub Actions free tier: lint, test, build, scan. Pushing images to GHCR and a 
 
 Jobs in `.github/workflows/ci.yml` (runs on pushes to `main` and on pull requests):
 
-- `go` (vet, gofmt, race tests, govulncheck per module), `java` (`mvn -B verify` at the root, unit and Testcontainers tests, then `test-compile` of `tests/e2e-checkout`; no job runs the end-to-end cases), `schema-compat` (pull requests), `compose-smoke` (`make up-ledger smoke smoke-ledger`, then the ledger profile is stopped, then `make test-int`).
+- `go` (vet, gofmt, race tests, govulncheck per module), `java` (`mvn -B verify` at the root, unit and Testcontainers tests, then `test-compile` of `tests/e2e-checkout`), `schema-compat` (pull requests), `compose-smoke` (`make up-ledger smoke smoke-ledger`, then the ledger profile is stopped, then `make test-int`).
 - `ledger`: the Ledger's `mvn verify` and `check-no-literal-secrets.sh`, on `main` and when `services/ledger/**`, `tests/contracts/provider/**` or the workflow changed. CI has no literal list, so only the pattern layer of the secret check runs there.
+- `test-e2e`: `make test-e2e`, on pushes to `main` only, 60 min timeout, tears the `sf-e2e` stack down. Added 2026-12-13; it has not run in CI yet.
 - `scan`: Trivy over the repository, offline for Maven. It first runs `mvn package` for every Maven build, then `tools/ci/trivycoverage` fails the job if the listing lacks a dependency Maven resolves. A new Maven build must be added to that loop.
 - `scan-images`: Trivy over all seven images (five SeatFlow, two Ledger). A new service image must be added to the matrix.
 - `dependency-check`: OWASP dependency-check on both Maven builds, fails at CVSS 7. It needs the `NVD_API_KEY` repository secret; without it the job is **skipped** (never passed) and `gates` raises a warning. A suppression needs a written, dated reason.
