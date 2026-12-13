@@ -62,10 +62,4 @@ class FixtureShowPricingTest {
                     .isInstanceOf(IllegalStateException.class);
         }
     }
-
-    @Test
-    void theBundledFixtureLoads() {
-        FixtureShowPricing bundled = new FixtureShowPricing("", CLOCK);
-        assertThat(bundled.get("show-demo-1").tiers()).containsKeys("GOLD", "SILVER");
-    }
 }

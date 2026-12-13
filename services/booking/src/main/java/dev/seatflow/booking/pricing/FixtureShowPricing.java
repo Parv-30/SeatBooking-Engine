@@ -17,17 +17,13 @@ import java.util.Iterator;
 import java.util.Map;
 import java.util.List;
 import java.util.regex.Pattern;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.stereotype.Component;
 
 /**
- * A pricing file behind {@link ShowPricingPort} until Catalog exists. The file is read and validated once at start
- * ({@code classpath:pricing-fixture.json}, or the path in {@code BOOKING_PRICING_FIXTURE}); a bad file stops the start
- * instead of pricing wrongly later. An entry may give {@code startsInHours} instead of {@code startsAtUtc}: it is
- * turned into a fixed instant at load.
+ * The test and load-test stand-in for Catalog behind {@link ShowPricingPort}, used only when
+ * {@code BOOKING_PRICING_FIXTURE} names a file. The file is read and validated once at start; a bad file stops the
+ * start instead of pricing wrongly later. An entry may give {@code startsInHours} instead of {@code startsAtUtc}: it
+ * is turned into a fixed instant at load.
  */
-@Component
 public class FixtureShowPricing implements ShowPricingPort {
 
     static final long MAX_TIER_PAISE = 100_000_000L;
@@ -43,8 +39,7 @@ public class FixtureShowPricing implements ShowPricingPort {
 
     private final Map<String, ShowPricing> shows;
 
-    @Autowired
-    public FixtureShowPricing(@Value("${booking.pricing.fixture:}") String path, Clock clock) {
+    public FixtureShowPricing(String path, Clock clock) {
         this.shows = load(path, clock.instant());
     }
 
@@ -67,12 +62,7 @@ public class FixtureShowPricing implements ShowPricingPort {
     }
 
     private static Map<String, ShowPricing> load(String path, Instant now) {
-        try (InputStream in = path == null || path.isBlank()
-                ? FixtureShowPricing.class.getResourceAsStream("/pricing-fixture.json")
-                : Files.newInputStream(Path.of(path))) {
-            if (in == null) {
-                throw new IllegalStateException("pricing fixture not found");
-            }
+        try (InputStream in = Files.newInputStream(Path.of(path))) {
             return parse(JSON.readTree(in), now);
         } catch (IOException e) {
             throw new IllegalStateException("pricing fixture cannot be read: " + e.getClass().getSimpleName());
