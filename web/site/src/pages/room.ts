@@ -38,7 +38,11 @@ export function roomReducer(room: Room, action: RoomAction): Room {
   switch (action.type) {
     case "toggle":
       if (room.busy) return room;
-      if (room.hold) return { ...room, note: say(room, "Release your seats to change them.") };
+      if (room.hold) {
+        const why = room.hold.bookingId || room.hold.asked
+          ? "These seats are reserved for your booking." : "Release your seats to change them.";
+        return { ...room, note: say(room, why) };
+      }
       if (room.selected.includes(action.seatId)) {
         return { ...room, selected: room.selected.filter((id) => id !== action.seatId) };
       }

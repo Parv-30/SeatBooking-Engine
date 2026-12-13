@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from "motion/react";
 import { type CSSProperties, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router";
+import { createBooking } from "../api/bookings";
 import { ApiError } from "../api/http";
 import { holdSeats, releaseHold, renewHold } from "../api/seats";
 import type { SeatState, ShowDetail, Tier } from "../api/types";
@@ -13,10 +14,12 @@ import { SplitText } from "../components/SplitText";
 import { Failed, Notice } from "../components/State";
 import { showById, showList } from "../data/catalog";
 import { useCredit, useLoad } from "../data/store";
+import { createFailure } from "../lib/checkout";
 import { burst, flyTo } from "../lib/effects";
 import { dayName, relativeDay, timeOfDay } from "../lib/format";
 import {
-  type Attempt, attemptFor, clearAdmission, clearHold, holdFailure, loadAdmission, loadHold, saveHold, type StoredHold,
+  askingHold, type Attempt, attemptFor, bookedHold, clearAdmission, clearHold, holdFailure, loadAdmission, loadHold, saveHold,
+  type StoredHold, unaskedHold,
 } from "../lib/holding";
 import { formatPaise } from "../lib/money";
 import { groupRows } from "../lib/seats";
@@ -110,7 +113,7 @@ function Picker({ detail, owner, sample, refresh }: Props) {
         { token: bearer, key: attempt.current.key, admission });
       // a hold that was released must not be replayed by the next one
       attempt.current = null;
-      const stored: StoredHold = { ...answer, owner };
+      const stored: StoredHold = { ...answer, owner, showVersion: map.showVersion };
       saveHold(showId, stored);
       if (holdButton.current) burst(holdButton.current);
       dispatch({ type: "held", hold: stored });
@@ -164,6 +167,34 @@ function Picker({ detail, owner, sample, refresh }: Props) {
     } catch (cause) {
       if (failureOf(cause).code === "HOLD_NOT_FOUND") return forget();
       dispatch({ type: "say", text: BUSY });
+    }
+  };
+
+  /* The booking's key comes from the hold, so pressing again after silence or a reload cannot book twice. */
+  const proceed = async () => {
+    const current = room.hold!;
+    const bearer = await token();
+    if (!bearer) return signIn();
+    const version = current.showVersion ?? show.showVersion;
+    const asking = askingHold({ ...current, showVersion: version });
+    saveHold(showId, asking);
+    dispatch({ type: "working" });
+    try {
+      const booking = await createBooking(bearer, showId, version, current);
+      saveHold(showId, bookedHold(asking, booking.bookingId, booking.reservedUntil));
+      void navigate(`/checkout/${booking.bookingId}`, { viewTransition: true });
+    } catch (cause) {
+      const error = failureOf(cause);
+      if (error.status === 401) return signIn();
+      const failure = createFailure(error);
+      const next = failure.settled ? unaskedHold(asking) : asking;
+      saveHold(showId, next);
+      dispatch({ type: "extended", hold: next });
+      dispatch({ type: "say", text: failure.text });
+      if (failure.then === "refetch") {
+        refresh();
+        reload();
+      }
     }
   };
 
@@ -257,19 +288,30 @@ function Picker({ detail, owner, sample, refresh }: Props) {
             <span>Total</span>
             <RollingNumber text={formatPaise(total)} />
           </p>
-          {room.hold ? (
+          {room.hold?.bookingId ? (
+            <div className="next">
+              <Link to={`/checkout/${room.hold.bookingId}`} viewTransition className="button">Finish payment</Link>
+              <p>Your seats are reserved while you pay.</p>
+            </div>
+          ) : room.hold ? (
             <>
-              <Countdown until={Date.parse(room.hold.expiresAt)} total={HOLD_MS} label="Held for you" onDone={expired} />
+              {!room.hold.asked && (
+                <Countdown until={Date.parse(room.hold.expiresAt)} total={HOLD_MS} label="Held for you" onDone={expired} />
+              )}
               <div className="next">
-                <button type="button" className="button" disabled>Continue to payment</button>
-                <p>Payment is not open on this site yet.</p>
+                <button type="button" className="button" disabled={room.busy} onClick={proceed}>
+                  {room.busy ? "One moment" : "Continue to payment"}
+                </button>
+                {room.hold.asked && !room.busy && <p>Press again to see your booking. It will not book twice.</p>}
               </div>
-              <div className="pair">
-                {!room.hold.extended && (
-                  <button type="button" className="button quiet small" disabled={room.busy} onClick={extend}>Extend hold</button>
-                )}
-                <button type="button" className="button quiet small" disabled={room.busy} onClick={release}>Release seats</button>
-              </div>
+              {!room.hold.asked && (
+                <div className="pair">
+                  {!room.hold.extended && (
+                    <button type="button" className="button quiet small" disabled={room.busy} onClick={extend}>Extend hold</button>
+                  )}
+                  <button type="button" className="button quiet small" disabled={room.busy} onClick={release}>Release seats</button>
+                </div>
+              )}
             </>
           ) : (
             <Magnetic>

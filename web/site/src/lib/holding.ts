@@ -3,7 +3,17 @@ import type { ApiError } from "../api/http";
 import type { Hold } from "../api/seats";
 
 /** `owner` keeps one account's hold from showing to the next one in the same tab. */
-export type StoredHold = Hold & { owner: string; extended?: boolean };
+export type StoredHold = Hold & {
+  owner: string; extended?: boolean;
+  /** The version the hold was made against: the booking is asked for with the same one every time. */
+  showVersion?: number;
+  /** Booking was asked for and has not answered for certain. */
+  asked?: boolean;
+  /** While `asked`, `expiresAt` is stretched and this is the hold's own. */
+  heldUntil?: string;
+  /** The booking these seats went to. */
+  bookingId?: string;
+};
 export interface Admission { admissionToken: string; expiresAt: string; owner: string }
 
 const holdKey = (showId: string) => `seatflow.hold.${showId}`;
@@ -29,6 +39,28 @@ export function loadHold(showId: string, owner: string, now = Date.now(), store:
     return null;
   }
   return hold;
+}
+
+/** Booking's reservation window. An asked or booked hold is remembered this long, not only for the hold's own time. */
+const RESERVED_MS = 10 * 60_000;
+
+/** Saved before Booking is asked: the answer may never come, and the same hold has to ask again. */
+export const askingHold = (hold: StoredHold, now = Date.now()): StoredHold => ({
+  ...hold, asked: true, heldUntil: hold.heldUntil ?? hold.expiresAt, expiresAt: new Date(now + RESERVED_MS).toISOString(),
+});
+
+export function unaskedHold({ heldUntil, ...hold }: StoredHold): StoredHold {
+  return { ...hold, asked: false, expiresAt: heldUntil ?? hold.expiresAt };
+}
+
+export function bookedHold({ heldUntil, ...hold }: StoredHold, bookingId: string, reservedUntil: string | null): StoredHold {
+  void heldUntil;
+  return { ...hold, asked: false, bookingId, expiresAt: reservedUntil ?? hold.expiresAt };
+}
+
+/** A booking that is over lets the seat page start again. */
+export function clearBooked(showId: string, bookingId: string, store: Storage = sessionStorage) {
+  if (read<StoredHold>(holdKey(showId), store)?.bookingId === bookingId) clearHold(showId, store);
 }
 
 export const saveAdmission = (showId: string, a: Admission, now = Date.now(), store: Storage = sessionStorage) =>

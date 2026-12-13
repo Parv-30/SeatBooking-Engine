@@ -40,3 +40,10 @@ test("an answer ends the asking", () => {
   expect(roomReducer(asking, { type: "failed", text: "no", settled: true }).pending).toEqual([]);
   expect(roomReducer(held, { type: "gone", text: "Your hold ran out." })).toMatchObject({ hold: null, selected: [] });
 });
+
+test("seats that went to a booking say so", () => {
+  const hold = {
+    holdId: "h", expiresAt: "x", seatIds: ["B1"], fencing: { generation: 1, counter: 1 }, owner: "u", bookingId: "b",
+  };
+  expect(pick(emptyRoom(hold), "B2").note?.text).toBe("These seats are reserved for your booking.");
+});

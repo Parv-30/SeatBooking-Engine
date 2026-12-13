@@ -129,6 +129,13 @@ Under the dev server only: if nothing answers at the gateway's address, the page
 - Refusals are sentences in the order rail, never a dialog.
 - A show in high demand is entered through the waiting room.
 
+## Paying
+
+- The receipt carries the film's colour across its head, lists each seat in its tier's shape and ends in a torn edge. It feeds in from the top; the till slides in beside it.
+- The card fields are plain inputs with `autocomplete="cc-*"`, no names and no React state.
+- Silence is never a failure: an unanswered booking or payment says so and offers to send the same request again. Only an answer from Booking says a payment did not go through, and then it says nothing was charged.
+- One booking takes one payment. There is no second card after a decline; the way on is "Choose seats again".
+
 ## Attribution and images
 
 Any page showing TMDB data shows the string the Catalog API returns in `attribution` in the footer: "This product uses the TMDB API but is not endorsed or certified by TMDB." A movie without a poster gets a generated typographic poster (title in the display face over large flat shapes in a hue derived from the title). No stock photos, no hand-drawn SVG illustrations.
