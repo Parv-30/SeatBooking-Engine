@@ -102,6 +102,13 @@ func first(vs ...string) string {
 	return ""
 }
 
+// redisAddr is REDIS_ADDR, else the loopback port the stack publishes (REDIS_HOST_PORT, from the environment or
+// the env file), so a second stack's env file is enough to compare against its own Redis.
+func redisAddr(env map[string]string) string {
+	port := first(os.Getenv("REDIS_HOST_PORT"), env["REDIS_HOST_PORT"], "6379")
+	return first(os.Getenv("REDIS_ADDR"), env["REDIS_ADDR"], "127.0.0.1:"+port)
+}
+
 // pgURL builds a connection URL for user from the environment / .env defaults
 // of the local Compose stack. extra is merged into the query string.
 func pgURL(env map[string]string, user, password string, extra map[string]string) string {

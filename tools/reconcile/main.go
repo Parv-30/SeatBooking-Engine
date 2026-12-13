@@ -94,7 +94,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	defer pool.Close()
 	rdb := redis.NewClient(&redis.Options{
-		Addr:        first(os.Getenv("REDIS_ADDR"), "127.0.0.1:6379"),
+		Addr:        redisAddr(env),
 		Password:    first(os.Getenv("REDIS_PASSWORD"), env["REDIS_PASSWORD"]),
 		DialTimeout: 3 * time.Second,
 	})
