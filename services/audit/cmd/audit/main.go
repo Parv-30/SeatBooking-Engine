@@ -1,9 +1,14 @@
 // Command audit is the Audit Service: it consumes every event topic into insert-only hash chains, one per
-// (producer, aggregateId), and records a GAP for a sequence number that never arrives.
+// (producer, aggregateId), records a GAP for a sequence number that never arrives, signs checkpoints of the
+// chain heads into a file outside the database and verifies the trail against them.
+//
+// Besides serving: -healthcheck; -verify (exit 0 clean, 1 breaks, one JSON line each, 2 could not run);
+// -checkpoint (sign the chains that moved, now).
 package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +32,7 @@ import (
 	"seatflow/services/audit/internal/consume"
 	"seatflow/services/audit/internal/db"
 	"seatflow/services/audit/internal/store"
+	"seatflow/services/audit/internal/verify"
 )
 
 const (
@@ -48,6 +54,9 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 {
+		os.Exit(command(os.Args[1:]))
+	}
 	log := logx.New("audit")
 	cfg, err := config.Load()
 	if err == nil {
@@ -59,11 +68,73 @@ func main() {
 	}
 }
 
+// command runs -verify or -checkpoint beside the running service and returns the exit code.
+func command(args []string) int {
+	code, err := runCommand(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "audit:", err)
+		return 2
+	}
+	return code
+}
+
+func runCommand(args []string) (int, error) {
+	if len(args) != 1 || (args[0] != "-verify" && args[0] != "-checkpoint") {
+		return 0, errors.New("usage: audit [-healthcheck | -verify | -checkpoint]")
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return 0, err
+	}
+	key, err := cfg.SigningKey()
+	if err != nil {
+		return 0, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), verifyTimeout)
+	defer cancel()
+	pool, err := db.Open(ctx, cfg.DBURL, 2)
+	if err != nil {
+		return 0, err
+	}
+	defer pool.Close()
+
+	if args[0] == "-checkpoint" {
+		n, err := verify.WriteCheckpoint(ctx, pool, cfg.CheckpointFile, key)
+		if err != nil {
+			return 0, err
+		}
+		fmt.Fprintf(os.Stderr, "checkpoint: %d chain heads signed\n", n)
+		return 0, nil
+	}
+	breaks, err := verify.All(ctx, pool, cfg.CheckpointFile, publicKey(key))
+	if err != nil {
+		return 0, err
+	}
+	out := json.NewEncoder(os.Stdout)
+	for _, b := range breaks {
+		if err := out.Encode(b); err != nil {
+			return 0, err
+		}
+	}
+	if len(breaks) > 0 {
+		return 1, nil
+	}
+	fmt.Fprintln(os.Stderr, "audit trail verified: no breaks")
+	return 0, nil
+}
+
+func publicKey(key ed25519.PrivateKey) ed25519.PublicKey {
+	pub, _ := key.Public().(ed25519.PublicKey) // always this type
+	return pub
+}
+
 type metrics struct {
 	registry *prometheus.Registry
 	appended *prometheus.CounterVec
 	pending  prometheus.Gauge
 	dlq      prometheus.Counter
+	breaks   prometheus.Gauge
+	verified prometheus.Gauge
 }
 
 func newMetrics() metrics {
@@ -75,8 +146,12 @@ func newMetrics() metrics {
 			Help: "Events buffered behind a missing sequence number."}),
 		dlq: prometheus.NewCounter(prometheus.CounterOpts{Name: "audit_consumer_dlq_total",
 			Help: "Messages that could not be recorded and were dead-lettered."}),
+		breaks: prometheus.NewGauge(prometheus.GaugeOpts{Name: "audit_chain_breaks",
+			Help: "Breaks found by the last verification of the audit trail."}),
+		verified: prometheus.NewGauge(prometheus.GaugeOpts{Name: "audit_last_verify_success_timestamp_seconds",
+			Help: "When a verification last ran to the end, whatever it found."}),
 	}
-	m.registry.MustRegister(m.appended, m.pending, m.dlq)
+	m.registry.MustRegister(m.appended, m.pending, m.dlq, m.breaks, m.verified)
 	// Every kind exists from the start, so increase() sees the first gap.
 	for _, k := range []chain.Kind{chain.EVENT, chain.GAP, chain.LATE, chain.CONFLICT} {
 		m.appended.WithLabelValues(string(k))
@@ -93,6 +168,11 @@ func (m metrics) count(rows []store.Appended) {
 func serve(log *slog.Logger, cfg config.Config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
+
+	key, err := cfg.SigningKey()
+	if err != nil {
+		return err
+	}
 
 	if cfg.RunMigrations {
 		if cfg.MigrateDBURL == "" {
@@ -138,6 +218,10 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	}()
 	wg.Add(1)
 	go func() { defer wg.Done(); sweep(ctx, log, st, m, cfg) }()
+	wg.Add(1)
+	go func() { defer wg.Done(); verifyLoop(ctx, log, pool, m, cfg, publicKey(key)) }()
+	wg.Add(1)
+	go func() { defer wg.Done(); checkpointLoop(ctx, log, pool, cfg, key) }()
 
 	srv := &http.Server{Addr: cfg.ListenAddr, Handler: handler(pool, m.registry),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
@@ -157,6 +241,8 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	defer scancel()
 	shutErr := srv.Shutdown(sctx)
 	wg.Wait()
+	// One more, now that nothing is appended any longer.
+	checkpoint(context.Background(), log, pool, cfg, key)
 	if consumerErr != nil {
 		return consumerErr
 	}
@@ -192,6 +278,59 @@ func sweep(ctx context.Context, log *slog.Logger, st *store.Store, m metrics, cf
 			log.Warn("pending count failed", "error", err.Error())
 		}
 		cancel()
+	}
+}
+
+const (
+	verifyTimeout     = 2 * time.Minute
+	checkpointTimeout = 30 * time.Second
+)
+
+// verifyLoop verifies the whole trail at start-up and then every VerifyInterval.
+func verifyLoop(ctx context.Context, log *slog.Logger, pool *pgxpool.Pool, m metrics, cfg config.Config, pub ed25519.PublicKey) {
+	t := time.NewTicker(cfg.VerifyInterval)
+	defer t.Stop()
+	for {
+		vctx, cancel := context.WithTimeout(ctx, verifyTimeout)
+		breaks, err := verify.All(vctx, pool, cfg.CheckpointFile, pub)
+		cancel()
+		switch {
+		case err == nil:
+			m.breaks.Set(float64(len(breaks)))
+			m.verified.SetToCurrentTime()
+			for _, b := range breaks {
+				log.Error("audit chain does not verify", "alert", "audit_chain_broken", "producer", b.Producer,
+					"aggregateId", b.AggregateID, "chainIndex", b.ChainIndex, "reason", b.Reason)
+			}
+		case ctx.Err() == nil:
+			log.Error("audit verification could not run", "error", err.Error())
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func checkpointLoop(ctx context.Context, log *slog.Logger, pool *pgxpool.Pool, cfg config.Config, key ed25519.PrivateKey) {
+	t := time.NewTicker(cfg.CheckpointInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			checkpoint(ctx, log, pool, cfg, key)
+		}
+	}
+}
+
+func checkpoint(ctx context.Context, log *slog.Logger, pool *pgxpool.Pool, cfg config.Config, key ed25519.PrivateKey) {
+	cctx, cancel := context.WithTimeout(ctx, checkpointTimeout)
+	defer cancel()
+	if _, err := verify.WriteCheckpoint(cctx, pool, cfg.CheckpointFile, key); err != nil && ctx.Err() == nil {
+		log.Error("audit checkpoint could not be written", "error", err.Error())
 	}
 }
 

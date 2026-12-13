@@ -253,6 +253,8 @@ services:
       AUDIT_DB_URL: postgres://audit_app:${AUDIT_APP_PASSWORD:?AUDIT_APP_PASSWORD must be set}@postgres:5432/${POSTGRES_DB}
       AUDIT_MIGRATE_DB_URL: postgres://audit_owner:${AUDIT_OWNER_PASSWORD:?AUDIT_OWNER_PASSWORD must be set}@postgres:5432/${POSTGRES_DB}
       AUDIT_RUN_MIGRATIONS: "1"
+      # Signs the checkpoints of the chain heads (Ed25519, base64); make env generates it.
+      AUDIT_CHECKPOINT_KEY_B64: ${AUDIT_CHECKPOINT_KEY_B64:?AUDIT_CHECKPOINT_KEY_B64 must be set (make env)}
       KAFKA_BROKERS: kafka:19092
       KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_HOST_PORT:-8080}/realms/seatflow
       KEYCLOAK_JWKS_URL: http://keycloak:8080/realms/seatflow/protocol/openid-connect/certs

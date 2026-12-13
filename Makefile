@@ -20,7 +20,7 @@ RACE ?= -race
 GO_MODULES := libs/events libs/platform services/seat services/waiting-room services/audit loadtest tools/reconcile tools/devkeys
 APP_SERVICES := seat waiting-room booking payment notification audit
 
-.PHONY: test-e2e e2e-run e2e-env e2e-guard help env up up-ledger down reset ps logs smoke smoke-ledger seed-dev-users test test-go test-int test-java lint schema-compat loadtest reconcile
+.PHONY: test-e2e e2e-run e2e-env e2e-guard help env up up-ledger down reset ps logs smoke smoke-ledger audit-demo seed-dev-users test test-go test-int test-java lint schema-compat loadtest reconcile
 
 help: ## list targets
 > @grep -E '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-18s %s\n", $$1, $$2}'
@@ -33,6 +33,7 @@ env: ## create deploy/compose/.env (or SEATFLOW_ENV_FILE) if missing; add genera
 >  if [ "$$p" = 0 ] && [ "$$b" = 0 ]; then go run tools/devkeys/main.go >> "$$f"; \
 >  elif [ "$$p" = 0 ] || [ "$$b" = 0 ]; then echo "ERROR: $$f has only one of ADMISSION_PRIVATE_KEY_B64 / ADMISSION_PUBLIC_KEY_B64; delete both lines and re-run make env" >&2; exit 1; fi; \
 >  grep -q '^TICKET_KEYS_JSON_B64=' "$$f" || go run tools/devkeys/main.go -ticket >> "$$f"; \
+>  grep -q '^AUDIT_CHECKPOINT_KEY_B64=' "$$f" || go run tools/devkeys/main.go -audit >> "$$f"; \
 >  grep -q '^SVC_CLIENT_SECRET=' "$$f" || echo 'SVC_CLIENT_SECRET=change-me-dev-only-svc-secret' >> "$$f"; \
 >  for s in booking payment notification; do v="$${s^^}_CLIENT_SECRET"; \
 >    grep -q "^$$v=" "$$f" || echo "$$v=change-me-dev-only-$$s-client-secret" >> "$$f"; done; \
@@ -89,6 +90,9 @@ smoke: env ## run infrastructure and service checks against the running stack
 smoke-ledger: env ## payment provider checks against the running core + ledger stack (make up-ledger first)
 > bash tools/checks/ledger.sh
 
+audit-demo: env ## show that a hand-edited audit row is caught (make up and make smoke first); HOLD=seconds keeps the edit
+> bash tools/demo/audit-tamper.sh
+
 test: test-go test-java ## run unit tests in every module
 test-go:
 > set -e; for m in $(GO_MODULES); do test -f $$m/go.mod || continue; echo "== $$m"; (cd $$m && go test $(RACE) ./...); done
@@ -106,7 +110,7 @@ test-java:
 
 lint: env ## gofmt, go vet, shell syntax and compose validation
 > set -e; for m in $(GO_MODULES); do test -f $$m/go.mod || continue; echo "== $$m"; (cd $$m && go vet ./... && test -z "$$(gofmt -l .)"); done
-> bash -n tools/lib.sh tools/checks/*.sh tools/keycloak/*.sh tools/schema-compat.sh deploy/compose/ledger-postgres/init/*.sh
+> bash -n tools/lib.sh tools/checks/*.sh tools/demo/*.sh tools/keycloak/*.sh tools/schema-compat.sh deploy/compose/ledger-postgres/init/*.sh
 > $(COMPOSE) --profile core --profile tools config -q
 > $(COMPOSE) --profile core --profile ledger config -q
 # The rendered config holds secrets: it is only piped into grep, never printed.

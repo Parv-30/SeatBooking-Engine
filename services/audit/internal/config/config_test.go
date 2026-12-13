@@ -1,6 +1,9 @@
 package config
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"strings"
 	"testing"
 	"time"
@@ -33,5 +36,21 @@ func TestInvalidDuration(t *testing.T) {
 		"AUDIT_GAP_TIMEOUT": "-1s"}))
 	if err == nil || !strings.Contains(err.Error(), "AUDIT_GAP_TIMEOUT") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestSigningKey(t *testing.T) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Config{CheckpointKeyB64: base64.StdEncoding.EncodeToString(priv)}.SigningKey()
+	if err != nil || !got.Equal(priv) {
+		t.Fatalf("got %v", err)
+	}
+	for _, bad := range []string{"", "not base64!", base64.StdEncoding.EncodeToString(priv[:32])} {
+		if _, err := (Config{CheckpointKeyB64: bad}).SigningKey(); err == nil || !strings.Contains(err.Error(), "AUDIT_CHECKPOINT_KEY_B64") {
+			t.Fatalf("%d byte value accepted: %v", len(bad), err)
+		}
 	}
 }

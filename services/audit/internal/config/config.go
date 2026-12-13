@@ -2,6 +2,8 @@
 package config
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -9,8 +11,8 @@ import (
 	"time"
 )
 
-// Config is the full runtime configuration of the Audit Service. The verifier, checkpoint and Keycloak
-// settings are read now but not yet used: there is no verifier or admin API yet.
+// Config is the full runtime configuration of the Audit Service. The Keycloak settings are read now but not
+// yet used: there is no admin API yet.
 type Config struct {
 	ListenAddr    string
 	DBURL         string // app role (audit_app)
@@ -23,11 +25,22 @@ type Config struct {
 	VerifyInterval     time.Duration // AUDIT_VERIFY_INTERVAL
 	CheckpointInterval time.Duration // AUDIT_CHECKPOINT_INTERVAL
 	CheckpointFile     string        // AUDIT_CHECKPOINT_FILE
-	CheckpointKeyB64   string        // AUDIT_CHECKPOINT_KEY_B64
+	CheckpointKeyB64   string        // AUDIT_CHECKPOINT_KEY_B64, see SigningKey
 
 	KeycloakIssuer   string
 	KeycloakJWKSURL  string
 	KeycloakAudience string
+}
+
+// SigningKey decodes the Ed25519 private key that signs checkpoints (tools/devkeys -audit). Its public
+// half verifies them. The value is never part of an error.
+func (c Config) SigningKey() (ed25519.PrivateKey, error) {
+	raw, err := base64.StdEncoding.DecodeString(c.CheckpointKeyB64)
+	if err != nil || len(raw) != ed25519.PrivateKeySize {
+		return nil, fmt.Errorf("AUDIT_CHECKPOINT_KEY_B64 must be a base64 Ed25519 private key of %d bytes (make env generates one)",
+			ed25519.PrivateKeySize)
+	}
+	return ed25519.PrivateKey(raw), nil
 }
 
 // Load reads configuration from the process environment.

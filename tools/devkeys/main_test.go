@@ -78,3 +78,18 @@ func TestTicketRingsDiffer(t *testing.T) {
 		t.Fatal("two runs produced the same key")
 	}
 }
+
+func TestAuditKey(t *testing.T) {
+	var b bytes.Buffer
+	if err := printAuditKey(&b); err != nil {
+		t.Fatal(err)
+	}
+	out := strings.TrimSpace(b.String())
+	if strings.Contains(out, "\n") || !strings.HasPrefix(out, "AUDIT_CHECKPOINT_KEY_B64=") {
+		t.Fatal("want exactly one AUDIT_CHECKPOINT_KEY_B64= line")
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(out, "AUDIT_CHECKPOINT_KEY_B64="))
+	if err != nil || len(raw) != ed25519.PrivateKeySize {
+		t.Fatalf("want %d key bytes, got %d (%v)", ed25519.PrivateKeySize, len(raw), err)
+	}
+}
