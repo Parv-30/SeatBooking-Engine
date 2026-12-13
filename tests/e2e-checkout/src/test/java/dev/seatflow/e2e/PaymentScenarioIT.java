@@ -14,12 +14,12 @@ class PaymentScenarioIT {
 
     @Test
     void decline() {
-        failsAndFreesTheSeat("e2e-decline", Stack.CARD_DECLINE);
+        failsAndFreesTheSeat("e2e-decline", Stack.CARD_DECLINE, "DECLINED");
     }
 
     @Test
     void insufficientFunds() {
-        failsAndFreesTheSeat("e2e-insufficient", Stack.CARD_INSUFFICIENT);
+        failsAndFreesTheSeat("e2e-insufficient", Stack.CARD_INSUFFICIENT, "INSUFFICIENT_FUNDS");
     }
 
     /** The capture happens, its answer is lost: the outcome is unknown until the provider finds it. */
@@ -29,6 +29,8 @@ class PaymentScenarioIT {
         String bookingId = reserved(customer, "e2e-timeout-applied");
         STACK.pay(customer, bookingId, Stack.CARD_CAPTURE_TIMEOUT_APPLIED);
         STACK.await(customer, bookingId, "CONFIRMED", Duration.ofMinutes(4));
+        // the lost answer did happen: without this a card that simply works would pass too
+        assertThat(STACK.paymentEvents(bookingId)).contains("PaymentOutcomeUnknown", "PaymentSettled");
         assertThat(STACK.seatRows(bookingId)).singleElement().asString().contains(":CONFIRMED:");
         JsonNode charge = STACK.providerPayment(bookingId);
         assertThat(charge.path("status").asText()).isEqualTo("succeeded");
@@ -58,11 +60,13 @@ class PaymentScenarioIT {
         return bookingId;
     }
 
-    private static void failsAndFreesTheSeat(String show, String card) {
+    private static void failsAndFreesTheSeat(String show, String card, String failureCode) {
         String customer = STACK.customerToken("customer1");
         String bookingId = reserved(customer, show);
         STACK.pay(customer, bookingId, card);
         assertFailedAndFree(customer, show, bookingId, Duration.ofSeconds(60));
+        assertThat(STACK.providerPayment(bookingId).path("failureCode").asText()).isEqualTo(failureCode);
+        assertThat(STACK.payment(bookingId).text("failureCode")).isEqualTo(failureCode);
     }
 
     private static void assertFailedAndFree(String customer, String show, String bookingId, Duration within) {

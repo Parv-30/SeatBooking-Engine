@@ -3,8 +3,10 @@ package dev.seatflow.e2e;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -13,9 +15,11 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -25,9 +29,10 @@ import org.junit.jupiter.api.TestFactory;
 
 /**
  * Replays every fixture of {@code tests/contracts/{seat,provider}} against the real Seat and Ledger provider and
- * compares the status, the listed headers, {@code code} and the field names (D8). Ids, hold and fencing values and
- * ownership versions are replaced with the ones obtained here; state that ordinary calls cannot produce is arranged
- * with SQL as {@code tests/contracts/README.md} describes. A fixture that is neither replayed nor listed in
+ * compares the status, the listed headers, {@code code} and the field names (D8). The request sent is the fixture's
+ * own (method, path, headers and body); only its example ids, its {@code "<any>"} values and Seat's ownership
+ * versions are replaced with the ones obtained here. State that ordinary calls cannot produce is arranged with SQL as
+ * {@code tests/contracts/README.md} describes. A fixture that is neither replayed nor listed in
  * {@link #NOT_REPLAYED} fails the run.
  */
 class ContractParityIT {
@@ -44,19 +49,12 @@ class ContractParityIT {
     private static final List<String> FIXED_VALUES = List.of("code", "status", "failureCode", "attention",
             "alreadyConfirmed", "amountMinor", "currency", "type");
 
-    /** One replay: arranges the state, sends the fixture's request (with ids substituted) and returns the answer. */
+    /** One replay: arranges the state, sends the fixture's request and returns the answer. */
     private interface Replay {
         Stack.Response run(Fixture fixture) throws Exception;
     }
 
     private record Fixture(String name, JsonNode request, JsonNode response) {
-        String method() {
-            return request.path("method").asText();
-        }
-
-        ObjectNode body() {
-            return request.path("body").deepCopy();
-        }
     }
 
     @TestFactory
@@ -77,10 +75,18 @@ class ContractParityIT {
         assertThat(files).as("every fixture is replayed or listed as not replayed, and nothing is listed twice")
                 .containsExactlyInAnyOrderElementsOf(expected);
         return replays.entrySet().stream().map(e -> DynamicTest.dynamicTest(e.getKey(), () -> {
-            JsonNode json = Stack.JSON.readTree(contracts.resolve(e.getKey() + ".json").toFile());
-            Fixture fixture = new Fixture(e.getKey(), json.path("request"), json.path("response"));
+            Fixture fixture = fixture(e.getKey());
             compare(fixture, e.getValue().run(fixture));
         }));
+    }
+
+    private static Fixture fixture(String name) {
+        try {
+            JsonNode json = Stack.JSON.readTree(STACK.root.resolve("tests/contracts/" + name + ".json").toFile());
+            return new Fixture(name, json.path("request"), json.path("response"));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     private static void compare(Fixture fixture, Stack.Response actual) {
@@ -118,6 +124,89 @@ class ContractParityIT {
         return out;
     }
 
+    // ---------------------------------------------------------------- the fixture's request
+
+    /** The example ids the fixtures use; a replay maps them to the ones it obtained. */
+    private static final String BOOKING = "b0000000-0000-4000-8000-000000000001";
+    private static final String PAYMENT = "9a000000-0000-4000-8000-000000000001";
+    private static final String REFUND = "5c000000-0000-4000-8000-000000000001";
+    private static final String EVENT = "6f1c2f3a-0000-4000-8000-000000000001";
+    private static final String SHOW = "show-contract-1";
+    private static final String CARD_TOKEN = "tok_0123456789abcdef";
+
+    private record Prepared(String method, String url, Map<String, String> headers, JsonNode body) {
+        Stack.Response send() {
+            return STACK.http(method, url, null, body, headers);
+        }
+    }
+
+    /**
+     * The fixture's request with {@code ids} (example to real) substituted in its path, headers and body strings, and
+     * every {@code "<any>"} body field filled from {@code any} by field name. A value left unfilled fails the replay.
+     * {@code "<any>"} credentials become the caller of that API, {@code "<any>"} idempotency keys a new one.
+     */
+    private static Prepared prepare(Fixture f, Map<String, String> ids, Map<String, Object> any) {
+        boolean seat = f.name().startsWith("seat/");
+        Map<String, String> headers = new LinkedHashMap<>();
+        f.request().path("headers").properties().forEach(h -> {
+            String value = h.getValue().asText();
+            if ("<any>".equals(value)) {
+                value = switch (h.getKey()) {
+                    case "Authorization" -> "Bearer "
+                            + (seat ? STACK.bookingClientToken() : STACK.env("PROVIDER_API_KEY"));
+                    case "Idempotency-Key" -> uuid();
+                    default -> throw new AssertionError("no value for header " + h.getKey() + " of " + f.name());
+                };
+            }
+            headers.put(h.getKey(), substitute(value, ids));
+        });
+        JsonNode body = f.request().path("body");
+        return new Prepared(f.request().path("method").asText(),
+                (seat ? STACK.seatUrl() : STACK.providerUrl()) + substitute(f.request().path("path").asText(), ids),
+                headers, body.isNull() || body.isMissingNode() ? null : fill(f, body, "", ids, any));
+    }
+
+    /** A provider fixture's request. */
+    private static Stack.Response send(Fixture f, Map<String, String> ids) {
+        return prepare(f, ids, anyValues(ids)).send();
+    }
+
+    /** The {@code "<any>"} fields every provider request shares. */
+    private static Map<String, Object> anyValues(Map<String, String> ids) {
+        return Map.of("captureBy", Instant.now().plus(Duration.ofMinutes(10)).toString(),
+                "correlationId", "contract-" + ids.getOrDefault(BOOKING, "replay"),
+                "causationId", "contract", "traceId", "contract");
+    }
+
+    private static String substitute(String value, Map<String, String> ids) {
+        for (Map.Entry<String, String> id : ids.entrySet()) {
+            value = value.replace(id.getKey(), id.getValue());
+        }
+        return value;
+    }
+
+    private static JsonNode fill(Fixture f, JsonNode node, String name, Map<String, String> ids,
+            Map<String, Object> any) {
+        if (node.isObject()) {
+            ObjectNode out = Stack.JSON.createObjectNode();
+            node.properties().forEach(e -> out.set(e.getKey(), fill(f, e.getValue(), e.getKey(), ids, any)));
+            return out;
+        }
+        if (node.isArray()) {
+            ArrayNode out = Stack.JSON.createArrayNode();
+            node.forEach(element -> out.add(fill(f, element, name, ids, any)));
+            return out;
+        }
+        if (!node.isTextual()) {
+            return node;
+        }
+        if ("<any>".equals(node.asText())) {
+            assertThat(any).as("a value for %s of %s", name, f.name()).containsKey(name);
+            return Stack.JSON.valueToTree(any.get(name));
+        }
+        return Stack.JSON.valueToTree(substitute(node.asText(), ids));
+    }
+
     // ---------------------------------------------------------------- Seat
 
     /** A show of its own, two seats held by a customer, and the booking id the replay reserves for. */
@@ -125,29 +214,28 @@ class ContractParityIT {
         final String show = "contract-" + UUID.randomUUID();
         final String user = STACK.customerToken("customer1");
         final String bookingId = UUID.randomUUID().toString();
-        Stack.Hold hold;
+        final Map<String, String> ids = Map.of(BOOKING, bookingId, SHOW, show);
+        final Stack.Hold hold;
 
         Held() {
             STACK.seedShow(show, 20);
             hold = STACK.hold(user, show, List.of("A1", "A2"));
         }
 
-        ObjectNode reserveBody(Fixture fixture) {
-            ObjectNode body = fixture.body();
-            body.put("bookingId", bookingId).put("showId", show).put("holdId", hold.holdId())
-                    .put("userId", Stack.subject(user))
-                    .put("deadline", Instant.now().plus(Duration.ofMinutes(10)).toString());
-            body.putObject("fencing").put("generation", hold.generation()).put("counter", hold.counter());
-            return body;
+        /** What the reserve fixtures leave open: the caller, their hold and a live deadline. */
+        Map<String, Object> holdValues() {
+            return new LinkedHashMap<>(Map.of("holdId", hold.holdId(), "userId", Stack.subject(user),
+                    "generation", hold.generation(), "counter", hold.counter(),
+                    "deadline", Instant.now().plus(Duration.ofMinutes(10)).toString()));
         }
 
-        Stack.Response reserve(Object body) {
-            return STACK.http("POST", STACK.seatUrl() + "/internal/v1/reservations", STACK.bookingClientToken(), body);
+        Stack.Response reserve(Fixture reserveFixture) {
+            return prepare(reserveFixture, ids, holdValues()).send();
         }
 
-        /** Reserves and returns the {@code ownershipVersions} object. */
-        Map<String, Long> reserved(Fixture fixture) {
-            Stack.Response response = reserve(standardBody());
+        /** Arranges a reservation with the reserve-ok fixture; returns its {@code ownershipVersions}. */
+        Map<String, Long> reserved() {
+            Stack.Response response = reserve(fixture("seat/reserve-ok"));
             assertThat(response.status()).as("arrange reserve: %s", response).isEqualTo(200);
             Map<String, Long> versions = new LinkedHashMap<>();
             response.body().path("seats").forEach(s -> versions.put(s.path("seatId").asText(),
@@ -155,55 +243,54 @@ class ContractParityIT {
             return versions;
         }
 
-        private Map<String, Object> standardBody() {
-            return Map.of("bookingId", bookingId, "showId", show, "holdId", hold.holdId(),
-                    "userId", Stack.subject(user), "showVersion", 1,
-                    "fencing", Map.of("generation", hold.generation(), "counter", hold.counter()),
-                    "deadline", Instant.now().plus(Duration.ofMinutes(10)).toString());
+        /** The fixture's confirm or release, with its example versions replaced by the obtained ones. */
+        Stack.Response withVersions(Fixture f, Map<String, Long> versions) {
+            Prepared request = prepare(f, ids, Map.of());
+            ObjectNode named = (ObjectNode) request.body().path("ownershipVersions");
+            Set<String> seats = new HashSet<>();
+            named.properties().forEach(seat -> seats.add(seat.getKey()));
+            assertThat(seats).as("seats of %s", f.name()).isEqualTo(versions.keySet());
+            versions.forEach(named::put);
+            return request.send();
         }
 
-        Stack.Response confirm(Map<String, Long> versions) {
-            return STACK.http("POST", STACK.seatUrl() + "/internal/v1/reservations/" + bookingId + "/confirm",
-                    STACK.bookingClientToken(), Map.of("ownershipVersions", versions));
-        }
-
-        Stack.Response release(Map<String, Long> versions, String reason) {
-            return STACK.http("DELETE", STACK.seatUrl() + "/internal/v1/reservations/" + bookingId,
-                    STACK.bookingClientToken(), Map.of("ownershipVersions", versions, "reason", reason));
+        /** The fixture's confirm or release as written: for the answers to versions Seat never issued. */
+        Stack.Response asWritten(Fixture f) {
+            return prepare(f, ids, Map.of()).send();
         }
     }
 
     private static void seat(Map<String, Replay> replays) {
-        replays.put("seat/reserve-ok", f -> {
-            Held held = new Held();
-            return held.reserve(held.reserveBody(f));
-        });
+        replays.put("seat/reserve-ok", f -> new Held().reserve(f));
         replays.put("seat/reserve-booking-conflict", f -> {
             Held held = new Held();
-            held.reserved(f);
-            held.hold = STACK.hold(STACK.customerToken("customer2"), held.show, List.of("A3"));
-            ObjectNode body = held.reserveBody(f);
-            body.put("userId", Stack.subject(STACK.customerToken("customer2")));
-            return held.reserve(body);
+            held.reserved();
+            String other = STACK.customerToken("customer2");
+            Stack.Hold second = STACK.hold(other, held.show, List.of("A3"));
+            Map<String, Object> values = held.holdValues();
+            values.put("holdId", second.holdId());
+            values.put("counter", second.counter());
+            values.put("userId", Stack.subject(other));
+            return prepare(f, held.ids, values).send();
         });
         replays.put("seat/reserve-db-unavailable", f -> {
             Held held = new Held();
             STACK.sql("REVOKE SELECT ON seat.seat_booking FROM seat_app");
             try {
-                return held.reserve(held.reserveBody(f));
+                return held.reserve(f);
             } finally {
                 STACK.sql("GRANT SELECT ON seat.seat_booking TO seat_app");
             }
         });
         replays.put("seat/reserve-expired", f -> {
             Held held = new Held();
-            held.reserved(f);
+            held.reserved();
             // the flag keeps the sweeper off the overdue rows until the replay has been answered
             STACK.sql("INSERT INTO seat.booking_hold_flag (booking_id, payment_unknown) VALUES (?, true)",
                     held.bookingId);
             STACK.sql("UPDATE seat.seat_booking SET reserved_until = now() - interval '1 second' WHERE booking_id = ?",
                     held.bookingId);
-            return held.reserve(held.reserveBody(f));
+            return held.reserve(f);
         });
         replays.put("seat/reserve-generation-recovering", f -> {
             Held held = new Held();
@@ -211,7 +298,7 @@ class ContractParityIT {
             try {
                 Stack.Response[] last = new Stack.Response[1];
                 Stack.waitFor(Duration.ofSeconds(30), () -> "GENERATION_RECOVERING, last: " + last[0], () -> {
-                    last[0] = held.reserve(held.reserveBody(f));
+                    last[0] = held.reserve(f);
                     return "GENERATION_RECOVERING".equals(last[0].text("code"));
                 });
                 return last[0];
@@ -224,20 +311,20 @@ class ContractParityIT {
         });
         replays.put("seat/reserve-hold-invalid", f -> {
             Held held = new Held();
-            ObjectNode body = held.reserveBody(f);
-            body.put("holdId", UUID.randomUUID().toString());
-            return held.reserve(body);
+            Map<String, Object> values = held.holdValues();
+            values.put("holdId", uuid()); // no such hold
+            return prepare(f, held.ids, values).send();
         });
         replays.put("seat/reserve-in-progress", f -> {
             Held held = new Held();
-            ObjectNode body = held.reserveBody(f);
+            Prepared request = prepare(f, held.ids, held.holdValues());
             CompletableFuture<Stack.Response> first;
             Stack.Response second;
             try (Connection lock = STACK.db()) {
                 lock(lock, "SELECT 1 FROM seat.show_state WHERE show_id = '" + held.show + "' FOR UPDATE");
-                first = CompletableFuture.supplyAsync(() -> held.reserve(body));
+                first = CompletableFuture.supplyAsync(request::send);
                 Stack.pause(Duration.ofMillis(800));
-                second = held.reserve(body);
+                second = request.send();
                 lock.rollback();
             }
             assertThat(first.join().status()).as("the first attempt").isEqualTo(200);
@@ -246,61 +333,59 @@ class ContractParityIT {
         replays.put("seat/reserve-not-bookable", f -> {
             Held held = new Held();
             STACK.sql("UPDATE seat.show_state SET status = 'CLOSED' WHERE show_id = ?", held.show);
-            return held.reserve(held.reserveBody(f));
+            return held.reserve(f);
         });
         replays.put("seat/reserve-seat-conflict", f -> {
             Held held = new Held();
             STACK.sql("INSERT INTO seat.seat_booking (show_id, seat_id, booking_id, ownership_version, status, "
                     + "reserved_until) VALUES (?, 'A1', ?, nextval('seat.ownership_seq'), 'PENDING_PAYMENT', "
-                    + "now() + interval '1 minute')", held.show, UUID.randomUUID().toString());
-            return held.reserve(held.reserveBody(f));
+                    + "now() + interval '1 minute')", held.show, uuid());
+            return held.reserve(f);
         });
         replays.put("seat/reserve-show-not-found", f -> {
             Held held = new Held();
             STACK.sql("DELETE FROM seat.show_layout WHERE show_id = ?", held.show);
             STACK.sql("DELETE FROM seat.show_state WHERE show_id = ?", held.show);
-            return held.reserve(held.reserveBody(f));
+            return held.reserve(f);
         });
         replays.put("seat/reserve-version-mismatch", f -> {
             Held held = new Held();
-            ObjectNode body = held.reserveBody(f);
-            body.put("showVersion", 2);
-            return held.reserve(body);
+            // the show has moved on since the hold was taken
+            STACK.sql("UPDATE seat.show_state SET show_version = 2 WHERE show_id = ?", held.show);
+            return held.reserve(f);
         });
         replays.put("seat/confirm-ok", f -> {
             Held held = new Held();
-            return held.confirm(held.reserved(f));
+            return held.withVersions(f, held.reserved());
         });
         replays.put("seat/confirm-already", f -> {
             Held held = new Held();
-            Map<String, Long> versions = held.reserved(f);
-            assertThat(held.confirm(versions).status()).isEqualTo(200);
-            return held.confirm(versions);
+            Map<String, Long> versions = held.reserved();
+            assertThat(held.withVersions(f, versions).status()).isEqualTo(200);
+            return held.withVersions(f, versions);
         });
-        replays.put("seat/confirm-lost", f -> {
-            Held held = new Held();
-            return held.confirm(Map.of("A1", 101L, "A2", 102L));
-        });
+        replays.put("seat/confirm-lost", f -> new Held().asWritten(f));
         replays.put("seat/release-ok", f -> {
             Held held = new Held();
-            return held.release(held.reserved(f), "CANCELLED");
+            return held.withVersions(f, held.reserved());
         });
         replays.put("seat/release-already", f -> {
             Held held = new Held();
-            Map<String, Long> versions = held.reserved(f);
-            assertThat(held.release(versions, "CANCELLED").status()).isEqualTo(200);
-            return held.release(versions, "CANCELLED");
+            Map<String, Long> versions = held.reserved();
+            assertThat(held.withVersions(f, versions).status()).isEqualTo(200);
+            return held.withVersions(f, versions);
         });
         replays.put("seat/release-confirmed", f -> {
             Held held = new Held();
-            Map<String, Long> versions = held.reserved(f);
-            assertThat(held.confirm(versions).status()).isEqualTo(200);
-            return held.release(versions, "PAYMENT_FAILED");
+            Map<String, Long> versions = held.reserved();
+            assertThat(held.withVersions(fixture("seat/confirm-ok"), versions).status()).isEqualTo(200);
+            return held.withVersions(f, versions);
         });
         replays.put("seat/release-stale", f -> {
             Held held = new Held();
-            held.reserved(f);
-            return held.release(Map.of("A1", 1L, "A2", 2L), "CANCELLED");
+            // the fixture's versions 1 and 2 must not be the ones of this reservation
+            assertThat(held.reserved().values()).doesNotContain(1L, 2L);
+            return held.asWritten(f);
         });
     }
 
@@ -322,7 +407,7 @@ class ContractParityIT {
                         "causationId", "contract", "traceId", "contract"));
     }
 
-    /** POST /v1/payments of 45000 with the given test card. */
+    /** Arranges a payment of 45000 with the given test card. */
     private static Stack.Response create(String reference, String card) {
         return STACK.provider("POST", "/v1/payments", charge(reference, 45_000, STACK.tokenize(card)),
                 key("booking:" + reference + ":charge"));
@@ -334,14 +419,12 @@ class ContractParityIT {
         return response.text("paymentId");
     }
 
-    private static Map<String, Object> refundBody(String reference, long amount) {
-        return Map.of("reference", "refund:" + reference, "amountMinor", amount,
-                "metadata", Map.of("bookingId", reference, "correlationId", "contract-" + reference,
-                        "causationId", "contract", "traceId", "contract"));
-    }
-
-    private static Stack.Response refund(String paymentId, String reference, long amount) {
-        return STACK.provider("POST", "/v1/payments/" + paymentId + "/refunds", refundBody(reference, amount),
+    /** Arranges a refund of 33750 under the reference and key the refund fixtures use. */
+    private static Stack.Response refund(String paymentId, String reference) {
+        return STACK.provider("POST", "/v1/payments/" + paymentId + "/refunds",
+                Map.of("reference", "refund:" + reference, "amountMinor", 33_750,
+                        "metadata", Map.of("bookingId", reference, "correlationId", "contract-" + reference,
+                                "causationId", "contract", "traceId", "contract")),
                 key("refund:" + reference));
     }
 
@@ -360,185 +443,132 @@ class ContractParityIT {
         }
     }
 
-    /** The request body of the fixture with this replay's reference, a fresh token and a live deadline. */
-    private static ObjectNode createBody(Fixture f, String reference, String cardToken) {
-        ObjectNode body = f.body();
-        body.put("reference", reference);
-        if (cardToken != null) {
-            ((ObjectNode) body.path("method")).put("cardToken", cardToken);
-        }
-        if ("<any>".equals(body.path("captureBy").asText())) {
-            body.put("captureBy", Instant.now().plus(Duration.ofMinutes(10)).toString());
-        }
-        ((ObjectNode) body.path("metadata")).put("bookingId", reference).put("correlationId", "contract-" + reference)
-                .put("causationId", "contract").put("traceId", "contract");
-        return body;
-    }
-
-    private static Stack.Response postCreate(Fixture f, String reference, String cardToken, String idempotencyKey) {
-        return STACK.provider("POST", "/v1/payments", createBody(f, reference, cardToken), key(idempotencyKey));
+    /** A new booking id and a new card token in place of a create fixture's. */
+    private static Map<String, String> createIds(String reference, String card) {
+        return Map.of(BOOKING, reference, CARD_TOKEN, STACK.tokenize(card));
     }
 
     /** A refund the card network refused: status FAILED. */
-    private static String[] failedRefund() {
+    private static String failedRefund() {
         String reference = uuid();
         Stack.Response paid = create(reference, Stack.CARD_REFUND_DECLINE);
         assertThat(paid.text("status")).as("arrange: %s", paid).isEqualTo("succeeded");
-        Stack.Response refund = refund(paid.text("paymentId"), reference, 33_750);
-        String id = refund.text("refundId");
+        String id = refund(paid.text("paymentId"), reference).text("refundId");
         Stack.waitFor(Duration.ofSeconds(60), "the refund to fail", () -> "failed".equals(
                 STACK.provider("GET", "/v1/refunds/" + id, null, Map.of()).text("status")));
-        return new String[] {id, reference};
+        return id;
     }
 
     private static String[] succeededRefund() {
         String reference = uuid();
-        Stack.Response refund = refund(succeeded(reference), reference, 33_750);
+        Stack.Response refund = refund(succeeded(reference), reference);
         assertThat(refund.text("status")).as("arrange a refund: %s", refund).isEqualTo("succeeded");
         return new String[] {refund.text("refundId"), reference};
     }
 
+    /** The fixture's refund request against a payment made with {@code card}. */
+    private static Stack.Response refundFixture(Fixture f, String card) {
+        String reference = uuid();
+        Stack.Response paid = create(reference, card);
+        assertThat(paid.status()).as("arrange: %s", paid).isEqualTo(201);
+        return send(f, Map.of(BOOKING, reference, PAYMENT, paid.text("paymentId")));
+    }
+
+    private static Prepared refundRequest(Fixture f) {
+        String reference = uuid();
+        Map<String, String> ids = Map.of(BOOKING, reference, PAYMENT, succeeded(reference));
+        return prepare(f, ids, anyValues(ids));
+    }
+
     private static void provider(Map<String, Replay> replays) {
-        replays.put("provider/by-reference-not-found", f -> STACK.provider("GET",
-                "/v1/payments/by-reference/" + uuid(), null, Map.of()));
-        replays.put("provider/create-bad-key", f -> {
-            String reference = uuid();
-            return STACK.http("POST", STACK.providerUrl() + "/v1/payments", "invalid",
-                    createBody(f, reference, null), key("booking:" + reference + ":charge"));
-        });
-        replays.put("provider/create-capture-deadline-passed", f -> {
-            String reference = uuid();
-            return postCreate(f, reference, STACK.tokenize(Stack.CARD_OK), "booking:" + reference + ":charge");
-        });
-        replays.put("provider/create-failed", f -> {
-            String reference = uuid();
-            return postCreate(f, reference, STACK.tokenize(Stack.CARD_DECLINE), "booking:" + reference + ":charge");
-        });
+        replays.put("provider/by-reference-not-found", f -> send(f, Map.of(BOOKING, uuid())));
+        replays.put("provider/create-bad-key", f -> send(f, Map.of(BOOKING, uuid())));
+        replays.put("provider/create-capture-deadline-passed", f -> send(f, createIds(uuid(), Stack.CARD_OK)));
+        replays.put("provider/create-failed", f -> send(f, createIds(uuid(), Stack.CARD_DECLINE)));
         replays.put("provider/create-idempotency-conflict", f -> {
             String reference = uuid();
             succeeded(reference);
-            return postCreate(f, reference, STACK.tokenize(Stack.CARD_OK), "booking:" + reference + ":charge");
+            return send(f, createIds(reference, Stack.CARD_OK));
         });
-        replays.put("provider/create-invalid-token", f -> {
-            String reference = uuid();
-            return postCreate(f, reference, null, "booking:" + reference + ":charge");
-        });
-        replays.put("provider/create-processing", f -> {
-            String reference = uuid();
-            return postCreate(f, reference, STACK.tokenize(Stack.CARD_CAPTURE_TIMEOUT_NOT_APPLIED),
-                    "booking:" + reference + ":charge");
-        });
+        replays.put("provider/create-invalid-token", f -> send(f, Map.of(BOOKING, uuid())));
+        replays.put("provider/create-processing",
+                f -> send(f, createIds(uuid(), Stack.CARD_CAPTURE_TIMEOUT_NOT_APPLIED)));
         replays.put("provider/create-reference-already-used", f -> {
             String reference = uuid();
             succeeded(reference);
-            return postCreate(f, reference, STACK.tokenize(Stack.CARD_OK), "contract-other-" + reference);
+            Map<String, String> ids = new LinkedHashMap<>(createIds(reference, Stack.CARD_OK));
+            ids.put("contract-other-key", "contract-other-" + reference);
+            return send(f, ids);
         });
         replays.put("provider/create-reference-tombstoned", f -> {
             String reference = uuid();
             STACK.provider("POST", "/v1/payments/by-reference/" + reference + "/resolve", null,
                     key("resolve:" + reference));
-            return postCreate(f, reference, STACK.tokenize(Stack.CARD_OK), "booking:" + reference + ":charge");
+            return send(f, createIds(reference, Stack.CARD_OK));
         });
         replays.put("provider/create-replay", f -> {
             String reference = uuid();
             succeeded(reference);
-            return postCreate(f, reference, STACK.tokenize(Stack.CARD_OK), "booking:" + reference + ":charge");
+            return send(f, createIds(reference, Stack.CARD_OK));
         });
-        replays.put("provider/create-succeeded", f -> {
-            String reference = uuid();
-            return postCreate(f, reference, STACK.tokenize(Stack.CARD_OK), "booking:" + reference + ":charge");
-        });
-        replays.put("provider/refund-by-reference-not-found", f -> STACK.provider("GET",
-                "/v1/refunds/by-reference/refund:" + uuid(), null, Map.of()));
+        replays.put("provider/create-succeeded", f -> send(f, createIds(uuid(), Stack.CARD_OK)));
+        replays.put("provider/refund-by-reference-not-found", f -> send(f, Map.of(BOOKING, uuid())));
         replays.put("provider/refund-create", f -> {
-            String reference = uuid();
-            String paymentId = succeeded(reference);
-            return withoutCardNetwork(() -> refund(paymentId, reference, 33_750));
+            Prepared request = refundRequest(f);
+            return withoutCardNetwork(request::send);
         });
         replays.put("provider/refund-replay", f -> {
-            String reference = uuid();
-            String paymentId = succeeded(reference);
+            Prepared request = refundRequest(f);
             return withoutCardNetwork(() -> {
-                assertThat(refund(paymentId, reference, 33_750).status()).isEqualTo(201);
-                return refund(paymentId, reference, 33_750);
+                assertThat(request.send().status()).isEqualTo(201);
+                return request.send();
             });
         });
-        replays.put("provider/refund-exceeds", f -> {
-            String reference = uuid();
-            return refund(succeeded(reference), reference, 45_001);
-        });
+        replays.put("provider/refund-exceeds", f -> refundFixture(f, Stack.CARD_OK));
         replays.put("provider/refund-idempotency-conflict", f -> {
             String reference = uuid();
             String paymentId = succeeded(reference);
-            assertThat(refund(paymentId, reference, 33_750).status()).isEqualTo(201);
-            return refund(paymentId, reference, 33_751);
+            assertThat(refund(paymentId, reference).status()).isEqualTo(201);
+            return send(f, Map.of(BOOKING, reference, PAYMENT, paymentId));
         });
-        replays.put("provider/refund-not-succeeded", f -> {
-            String reference = uuid();
-            Stack.Response declined = create(reference, Stack.CARD_DECLINE);
-            return refund(declined.text("paymentId"), reference, 33_750);
-        });
-        replays.put("provider/refund-retry", f -> {
-            String id = failedRefund()[0];
-            return STACK.provider("POST", "/v1/refunds/" + id + "/retry", null, key("retry:" + id));
-        });
-        replays.put("provider/refund-status-failed", f -> STACK.provider("GET",
-                "/v1/refunds/" + failedRefund()[0], null, Map.of()));
+        replays.put("provider/refund-not-succeeded", f -> refundFixture(f, Stack.CARD_DECLINE));
+        replays.put("provider/refund-retry", f -> send(f, Map.of(REFUND, failedRefund())));
+        replays.put("provider/refund-status-failed", f -> send(f, Map.of(REFUND, failedRefund())));
         replays.put("provider/refund-status-attention", f -> {
-            String id = failedRefund()[0];
+            String id = failedRefund();
             STACK.ledgerSql("UPDATE provider_refund SET status = 'ESCALATED', failure_code = NULL WHERE refund_id = '"
                     + UUID.fromString(id) + "'");
-            return STACK.provider("GET", "/v1/refunds/" + id, null, Map.of());
+            return send(f, Map.of(REFUND, id));
         });
-        replays.put("provider/refund-status-by-id", f -> STACK.provider("GET",
-                "/v1/refunds/" + succeededRefund()[0], null, Map.of()));
-        replays.put("provider/refund-status-by-reference", f -> STACK.provider("GET",
-                "/v1/refunds/by-reference/refund:" + succeededRefund()[1], null, Map.of()));
-        replays.put("provider/status-by-id", f -> STACK.provider("GET", "/v1/payments/" + succeeded(uuid()), null,
-                Map.of()));
+        replays.put("provider/refund-status-by-id", f -> send(f, Map.of(REFUND, succeededRefund()[0])));
+        replays.put("provider/refund-status-by-reference", f -> send(f, Map.of(BOOKING, succeededRefund()[1])));
+        replays.put("provider/status-by-id", f -> send(f, Map.of(PAYMENT, succeeded(uuid()))));
         replays.put("provider/status-by-reference", f -> {
             String reference = uuid();
             succeeded(reference);
-            return STACK.provider("GET", "/v1/payments/by-reference/" + reference, null, Map.of());
+            return send(f, Map.of(BOOKING, reference));
         });
-        replays.put("provider/status-attention", f -> {
-            String paymentId = escalatedVoid();
-            return STACK.provider("GET", "/v1/payments/" + paymentId, null, Map.of());
-        });
-        replays.put("provider/retry-void-accepted", f -> {
-            String paymentId = escalatedVoid();
-            return STACK.provider("POST", "/v1/payments/" + paymentId + "/retry-void", f.body(),
-                    key("retry-void:" + paymentId));
-        });
-        replays.put("provider/retry-void-not-escalated", f -> {
-            String paymentId = succeeded(uuid());
-            return STACK.provider("POST", "/v1/payments/" + paymentId + "/retry-void", f.body(),
-                    key("retry-void:" + paymentId));
-        });
+        replays.put("provider/status-attention", f -> send(f, Map.of(PAYMENT, escalatedVoid())));
+        replays.put("provider/retry-void-accepted", f -> send(f, Map.of(PAYMENT, escalatedVoid())));
+        replays.put("provider/retry-void-not-escalated", f -> send(f, Map.of(PAYMENT, succeeded(uuid()))));
         replays.put("provider/resolve-failed", f -> {
             String reference = uuid();
             assertThat(create(reference, Stack.CARD_CAPTURE_TIMEOUT_NOT_APPLIED).text("status"))
                     .isEqualTo("processing");
-            return STACK.provider("POST", "/v1/payments/by-reference/" + reference + "/resolve", null,
-                    key("resolve:" + reference));
+            return send(f, Map.of(BOOKING, reference));
         });
-        replays.put("provider/resolve-tombstoned", f -> {
-            String reference = uuid();
-            return STACK.provider("POST", "/v1/payments/by-reference/" + reference + "/resolve", null,
-                    key("resolve:" + reference));
-        });
-        replays.put("provider/report-integrity", f -> STACK.provider("GET", "/v1/reports/integrity?fresh=true", null,
-                Map.of()));
+        replays.put("provider/resolve-tombstoned", f -> send(f, Map.of(BOOKING, uuid())));
+        replays.put("provider/report-integrity", f -> send(f, Map.of()));
         replays.put("provider/report-transactions", f -> {
             succeeded(uuid());
             succeeded(uuid());
             Stack.pause(Duration.ofSeconds(6)); // postings younger than 5 s are withheld
-            return STACK.provider("GET", "/v1/reports/transactions?limit=1", null, Map.of());
+            return send(f, Map.of());
         });
         replays.put("provider/webhook-redeliver", f -> {
             succeeded(uuid());
             String event = STACK.ledgerSql("SELECT id FROM webhook_event ORDER BY created_at DESC LIMIT 1");
-            return STACK.provider("POST", "/v1/webhook-events/" + event + "/redeliver", null, key("redeliver:" + event));
+            return send(f, Map.of(EVENT, event));
         });
     }
 

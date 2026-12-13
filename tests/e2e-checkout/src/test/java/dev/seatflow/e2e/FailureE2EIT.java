@@ -56,14 +56,16 @@ class FailureE2EIT {
     void sweeperDoesNotExpireInFlight() {
         String customer = customer("e2e-flag-lead");
         String bookingId = reserved(customer, "e2e-flag-lead", "A1");
+        // the control: a reservation of the same show with no payment, so no flag, falling due at the same moment
+        String unflagged = reserved(STACK.customerToken("customer2"), "e2e-flag-lead", "A2");
         STACK.compose("stop", "ledger-service"); // the payment is requested and stays without an outcome
         STACK.pay(customer, bookingId, Stack.CARD_OK);
 
         // the end of the reservation is brought forward: inside the 45 s flag lead now
         STACK.sql("UPDATE booking.booking SET reserved_until = now() + interval '40 seconds' "
                 + "WHERE booking_id = ?::uuid", bookingId);
-        STACK.sql("UPDATE seat.seat_booking SET reserved_until = now() + interval '40 seconds' WHERE booking_id = ?",
-                bookingId);
+        STACK.sql("UPDATE seat.seat_booking SET reserved_until = now() + interval '40 seconds' "
+                + "WHERE booking_id IN (?, ?)", bookingId, unflagged);
         STACK.await(customer, bookingId, "PAYMENT_UNKNOWN", Duration.ofSeconds(20));
         Stack.waitFor(Duration.ofSeconds(20), "Seat to record the flag", () -> List.of("t").equals(STACK.column(
                 "SELECT payment_unknown FROM seat.booking_hold_flag WHERE booking_id = ?", bookingId)));
@@ -72,6 +74,7 @@ class FailureE2EIT {
         Stack.waitFor(Duration.ofSeconds(60), "the reservation to be overdue", () -> List.of("t").equals(STACK.column(
                 "SELECT bool_and(reserved_until < now() - interval '11 seconds') FROM seat.seat_booking "
                         + "WHERE booking_id = ?", bookingId)));
+        assertThat(STACK.seatRows(unflagged)).as("the sweeper ran: the unflagged reservation is gone").isEmpty();
         assertThat(STACK.seatRows(bookingId)).singleElement().asString().startsWith("A1:PENDING_PAYMENT:");
         assertThat(STACK.holdResponse(STACK.customerToken("customer2"), "e2e-flag-lead", List.of("A1")).status())
                 .isEqualTo(409);
@@ -231,8 +234,11 @@ class FailureE2EIT {
                 .getFirst();
         STACK.sql("DELETE FROM seat.seat_booking WHERE booking_id = ?", bookingId);
         String keys = "{" + show + "}:";
-        STACK.compose("exec", "-T", "-e", "REDISCLI_AUTH=" + STACK.env("REDIS_PASSWORD"), "redis", "redis-cli", "DEL",
+        // the password stays inside the container: never in the arguments, which failure messages print
+        String deleted = STACK.compose("exec", "-T", "redis", "sh", "-c",
+                "REDISCLI_AUTH=$REDIS_PASSWORD exec redis-cli DEL $0 $@",
                 "hold:" + keys + seat, "uhold:" + keys + Stack.subject(customer), "holdrec:" + keys + holdId);
+        assertThat(deleted.strip()).as("the reservation's three keys").isEqualTo("3");
     }
 
     private static String bookingId(Stack.Hold hold) {

@@ -46,6 +46,8 @@ class CheckoutE2EIT {
         assertThat(charge.path("status").asText()).isEqualTo("succeeded");
         assertThat(charge.path("amountMinor").asLong()).isEqualTo(40_000);
         assertThat(STACK.payment(bookingId).text("status")).isEqualTo("SETTLED");
+        // the control for PaymentScenarioIT.timeoutApplied: a card that simply works is never an unknown outcome
+        assertThat(STACK.paymentEvents(bookingId)).contains("PaymentSettled").doesNotContain("PaymentOutcomeUnknown");
 
         STACK.awaitMails(bookingId, 1);
         JsonNode mail = STACK.mails(bookingId).getFirst();

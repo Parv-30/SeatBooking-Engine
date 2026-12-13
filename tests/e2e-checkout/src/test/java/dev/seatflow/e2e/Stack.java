@@ -432,6 +432,11 @@ final class Stack {
         return http(method, providerUrl() + path, env("PROVIDER_API_KEY"), body, headers);
     }
 
+    /** The types of the events Payment has published about the booking. */
+    List<String> paymentEvents(String bookingId) {
+        return column("SELECT body->>'type' FROM payment.outbox WHERE body->'payload'->>'bookingId' = ?", bookingId);
+    }
+
     /** The provider's own record of the booking's charge. */
     JsonNode providerPayment(String bookingId) {
         Response response = provider("GET", "/v1/payments/by-reference/" + bookingId, null, Map.of());

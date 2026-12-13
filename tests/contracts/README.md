@@ -48,6 +48,7 @@ Seat:
 |---|---|
 | `reserve-seat-conflict` | a Postgres row of another booking for a seat the caller still holds in Redis |
 | `reserve-not-bookable` | the show is closed after the hold was taken |
+| `reserve-version-mismatch` | `show_state.show_version` moves on after the hold was taken |
 | `reserve-show-not-found` | a hold exists but the `show_state` row does not; an unknown `showId` alone answers `HOLD_INVALID` |
 | `reserve-expired` | a replay of a reservation past `reservedUntil` that the sweeper has not removed yet |
 | `reserve-in-progress` | lock the `show_state` row `FOR UPDATE` in psql, send a first reserve (it blocks, for at most 5 s), send the second, then release the lock |
