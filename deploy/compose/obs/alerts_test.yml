@@ -1,0 +1,54 @@
+# promtool unit tests for alerts.yml (make test-alerts).
+rule_files: [alerts.yml]
+evaluation_interval: 1m
+tests:
+  # Each alert stays quiet while healthy and fires once its condition holds.
+  - interval: 1m
+    input_series:
+      - { series: 'audit_chain_breaks{job="audit"}', values: '0 0 1 1 1' }
+      - { series: 'seat_double_booking_prevented_total{job="seat"}', values: '0 0 1 1 1' }
+      - { series: 'saga_stuck_current{job="booking",step="CONFIRM_SEATS"}', values: '0 1 1 1 1 1 1 1 1' }
+    alert_rule_test:
+      - { eval_time: 1m, alertname: AuditChainBroken, exp_alerts: [] }
+      - { eval_time: 1m, alertname: DoubleBookingAttempt, exp_alerts: [] }
+      - eval_time: 3m
+        alertname: AuditChainBroken
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations: { summary: "Audit trail has a break, a gap or a conflict, or has not been verified for 15 minutes" }
+      - eval_time: 3m
+        alertname: DoubleBookingAttempt
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations: { summary: "The seat_booking key refused a second owner: the Redis hold layer let two through" }
+      - { eval_time: 3m, alertname: StuckBookings, exp_alerts: [] }
+      - eval_time: 7m
+        alertname: StuckBookings
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations: { summary: "Bookings have a saga step past its recovery deadline" }
+  # A recorded gap fires AuditChainBroken even though no chain is broken.
+  - interval: 1m
+    input_series:
+      - { series: 'audit_chain_breaks{job="audit"}', values: '0x5' }
+      - { series: 'audit_events_appended_total{job="audit",kind="EVENT"}', values: '0+5x5' }
+      - { series: 'audit_events_appended_total{job="audit",kind="GAP"}', values: '0 0 1 1 1 1' }
+    alert_rule_test:
+      - { eval_time: 1m, alertname: AuditChainBroken, exp_alerts: [] }
+      - eval_time: 3m
+        alertname: AuditChainBroken
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations: { summary: "Audit trail has a break, a gap or a conflict, or has not been verified for 15 minutes" }
+  # So does a verifier that has not finished a run for more than 15 minutes.
+  - interval: 1m
+    input_series:
+      - { series: 'audit_chain_breaks{job="audit"}', values: '0x20' }
+      - { series: 'audit_last_verify_success_timestamp_seconds{job="audit"}', values: '60x20' }
+    alert_rule_test:
+      - { eval_time: 15m, alertname: AuditChainBroken, exp_alerts: [] }
+      - eval_time: 17m
+        alertname: AuditChainBroken
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations: { summary: "Audit trail has a break, a gap or a conflict, or has not been verified for 15 minutes" }

@@ -1,1 +1,21 @@
-groups: []
+# The three alerts. They show in Prometheus and Grafana; there is no Alertmanager. Tested by alerts_test.yml
+# (make test-alerts). max and sum drop the service labels, so each alert carries only its severity.
+groups:
+  - name: seatflow
+    rules:
+      - alert: AuditChainBroken
+        expr: >
+          max(audit_chain_breaks) > 0
+          or sum(increase(audit_events_appended_total{kind=~"GAP|CONFLICT"}[15m])) > 0
+          or time() - max(audit_last_verify_success_timestamp_seconds) > 900
+        labels: { severity: critical }
+        annotations: { summary: "Audit trail has a break, a gap or a conflict, or has not been verified for 15 minutes" }
+      - alert: DoubleBookingAttempt
+        expr: sum(increase(seat_double_booking_prevented_total[5m])) > 0
+        labels: { severity: critical }
+        annotations: { summary: "The seat_booking key refused a second owner: the Redis hold layer let two through" }
+      - alert: StuckBookings
+        expr: sum(saga_stuck_current) > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "Bookings have a saga step past its recovery deadline" }

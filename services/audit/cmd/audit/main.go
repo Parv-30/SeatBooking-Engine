@@ -135,17 +135,24 @@ func publicKey(key ed25519.PrivateKey) ed25519.PublicKey {
 type metrics struct {
 	registry *prometheus.Registry
 	appended *prometheus.CounterVec
+	business *prometheus.CounterVec
 	pending  prometheus.Gauge
 	dlq      prometheus.Counter
 	breaks   prometheus.Gauge
 	verified prometheus.Gauge
 }
 
+// panelTypes are the event types the dashboard's business panels count.
+var panelTypes = []string{"BookingCreated", "BookingConfirmed", "BookingFailed", "BookingExpired",
+	"PaymentSettled", "PaymentFailed", "BookingCancelled", "RefundSettled"}
+
 func newMetrics() metrics {
 	m := metrics{
 		registry: prometheus.NewRegistry(),
 		appended: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "audit_events_appended_total",
 			Help: "Rows appended to the audit chains."}, []string{"kind"}),
+		business: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "audit_business_events_total",
+			Help: "Business events recorded, by event type."}, []string{"type"}),
 		pending: prometheus.NewGauge(prometheus.GaugeOpts{Name: "audit_pending_events",
 			Help: "Events buffered behind a missing sequence number."}),
 		dlq: prometheus.NewCounter(prometheus.CounterOpts{Name: "audit_consumer_dlq_total",
@@ -155,10 +162,13 @@ func newMetrics() metrics {
 		verified: prometheus.NewGauge(prometheus.GaugeOpts{Name: "audit_last_verify_success_timestamp_seconds",
 			Help: "When a verification last ran to the end, whatever it found."}),
 	}
-	m.registry.MustRegister(m.appended, m.pending, m.dlq, m.breaks, m.verified)
+	m.registry.MustRegister(m.appended, m.business, m.pending, m.dlq, m.breaks, m.verified)
 	// Every kind exists from the start, so increase() sees the first gap.
 	for _, k := range []chain.Kind{chain.EVENT, chain.GAP, chain.LATE, chain.CONFLICT} {
 		m.appended.WithLabelValues(string(k))
+	}
+	for _, t := range panelTypes {
+		m.business.WithLabelValues(t)
 	}
 	return m
 }
@@ -166,6 +176,9 @@ func newMetrics() metrics {
 func (m metrics) count(rows []store.Appended) {
 	for _, a := range rows {
 		m.appended.WithLabelValues(string(a.Kind)).Inc()
+		if a.Kind == chain.EVENT {
+			m.business.WithLabelValues(a.Type).Inc()
+		}
 	}
 }
 

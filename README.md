@@ -24,6 +24,8 @@ the payment provider and bank. Everything runs free on one 16 GB machine with Do
 - [Booking states](#booking-states)
 - [When things go wrong](#when-things-go-wrong)
 - [Refund policy](#refund-policy)
+- [Audit trail](#audit-trail)
+- [Observability](#observability)
 - [API](#api)
 - [What is built and what is not](#what-is-built-and-what-is-not)
 - [Testing](#testing)
@@ -42,7 +44,7 @@ the payment provider and bank. Everything runs free on one 16 GB machine with Do
 | A webhook is forged, duplicated or lost | Webhooks are signed and deduplicated. A lost one is recovered by reading the posted record from the provider. |
 | A service crashes halfway through | Saga steps live in the database with leases and retry times. Another replica picks them up. |
 | An event is published but the database change rolled back, or the reverse | Transactional outbox: the change and the event commit together. Consumers record each `eventId` in the same transaction as their work. |
-| A customer double-clicks "Book" or "Pay" | Every mutating call takes an idempotency key. One booking, one payment. |
+| A customer double-clicks "Book" or "Pay" | Booking and paying take an idempotency key. One booking, one payment. |
 
 ## Architecture
 
@@ -60,6 +62,7 @@ flowchart LR
   Booking <--> Kafka
   Payment <--> Kafka
   Kafka --> Notification["Notification (Java)"]
+  Kafka --> Audit["Audit (Go)"]
   Notification --> Mail["MailHog"]
 ```
 
@@ -70,13 +73,14 @@ flowchart LR
 | Booking | Java | the booking state machine, checkout and cancel sagas, signed tickets, recovery sweeps |
 | Payment | Java | payments, refunds, the refund policy, the provider client and webhook receiver |
 | Notification | Java | ticket and notice email |
+| Audit | Go | hash-chained, insert-only record of every event, chain verifier, admin search |
 | Ledger | Java | double-entry money records, card capture, refunds, webhooks |
 
 Each service has its own database schema and database role and never reads another's tables. The Ledger has its own
 Postgres and its own network: SeatFlow reaches it only through its public API, as it would a real provider. No SeatFlow
 service ever sees a card number.
 
-Planned services (Gateway, Catalog, Audit) are in [What is built and what is not](#what-is-built-and-what-is-not).
+Planned services (Gateway, Catalog) are in [What is built and what is not](#what-is-built-and-what-is-not).
 
 ## How a booking works
 
@@ -170,9 +174,54 @@ policy is copied onto each booking when it is made, so a later policy change nev
 Cancellation saves the decision, frees the seats at once, and runs the refund on its own: a slow refund never keeps a
 seat off sale.
 
+## Audit trail
+
+Every event of every service lands in one trail that shows whether it was edited afterwards.
+
+- One hash chain per `(producer, aggregate)`: `hash = SHA-256(previous hash + canonical event)`, appended in the
+  producer's sequence order, not arrival order. A sequence number that never arrives becomes an explicit `GAP` row.
+- The service's database role can only `SELECT` and `INSERT`.
+- A verifier re-checks every chain each minute. The chain heads are signed (Ed25519) into a file outside the database.
+- Admins search by booking, show, user or correlation id, or read a booking's timeline. Customer ids are always masked,
+  and every search is itself recorded in the trail before any result is returned.
+
+`make audit-demo` shows it: it edits one row by hand as the schema owner, the verifier reports the broken hash, and the
+row is restored. What it does not catch (rows newer than the last signed checkpoint rewritten with their hashes, a
+rollback of database and checkpoint file together) is listed in [project rules](docs/project-rules.md).
+
+Hold events (`SeatHeld`, `SeatHoldReleased`) are best effort: under load Seat may drop them rather than slow the hold
+path, and `seat_hold_events_lost_total` counts them.
+
+One hot-show spike was run with the audit service on (1,000 virtual users, one 500-seat show, about 90 seconds, one laptop,
+observability off): all 1,119 events Seat wrote reached the trail, with no `GAP` row, no lost hold event and nothing left
+buffered. That is a small event volume (most requests lose the race and write nothing), so it says little about the audit
+service under heavy load.
+
+## Observability
+
+`make up-obs` adds Prometheus, Grafana, Loki, Tempo and an OpenTelemetry Collector to the core stack. One trace id links
+the request's spans, its log lines in every service and its audit rows.
+
+Grafana (`127.0.0.1:3000`, user `admin`, password `GRAFANA_ADMIN_PASSWORD` in `.env`) has one dashboard,
+**Seat contention** ([source](deploy/compose/obs/grafana/dashboards/seat-contention.json)): hold rate by outcome,
+conflict ratio, hold p50/p95/p99 against the 150 ms target, double bookings prevented, connection pools, waiting room,
+and business counts taken from the audit trail.
+
+Three alerts, visible in Prometheus and Grafana (there is no Alertmanager, so nothing is sent anywhere):
+
+| Alert | Fires when |
+|---|---|
+| `AuditChainBroken` | a chain does not verify, a gap or conflict was recorded, or nothing has been verified for 15 minutes |
+| `DoubleBookingAttempt` | the database refused a second owner for a seat, which the Redis holds should make impossible |
+| `StuckBookings` | a checkout step has been past its recovery deadline for 5 minutes |
+
+The rules have promtool tests (`make test-alerts`), and each alert was also made to fire once on a running stack. If the
+audit service itself is down, `AuditChainBroken` stays silent, because there is nothing to scrape. The stack needs about
+1.2 GB more memory; do not run it during a load test.
+
 ## API
 
-Customer endpoints need a Keycloak access token. Mutating calls take an `Idempotency-Key` header.
+Customer endpoints need a Keycloak access token. Booking, payment, cancel and admin calls take an `Idempotency-Key` header.
 
 **Seat** (`:8090`)
 
@@ -201,6 +250,13 @@ Customer endpoints need a Keycloak access token. Mutating calls take an `Idempot
 | `GET /v1/bookings/{id}/cancellation-quote` | what a cancellation would refund now |
 | `POST /v1/bookings/{id}/cancel` | cancel at the quoted amount |
 
+**Audit** (`:8096`, role `admin`)
+
+| Method and path | Purpose |
+|---|---|
+| `GET /admin/v1/audit/events` | search by one of `bookingId`, `showId`, `userId`, `correlationId` |
+| `GET /admin/v1/audit/bookings/{id}/timeline` | everything that happened to one booking |
+
 Internal endpoints (`/internal/**`) accept only service tokens, and the reservation, payment, notification-context and
 lease-revocation routes only the one client that is meant to call them. `/admin/**` needs the `admin` role. Every service
 validates tokens and ownership itself.
@@ -216,16 +272,32 @@ validates tokens and ownership itself.
 | Booking: checkout, tickets, cancellation, recovery sweeps | built |
 | Notification: ticket and notice email | built |
 | Reconciliation of money against bookings and seats | built (`make reconcile MONEY=1`) |
-| End-to-end and failure tests of the whole checkout | built (`make test-e2e`); not run in CI |
-| Load test of the whole checkout | script written (`loadtest/checkout.js`); not yet run, no results |
-| Audit service (hash-chained trail), logs and traces | planned |
+| End-to-end and failure tests of the whole checkout | built (`make test-e2e`); run in CI on `main` |
+| Audit service: hash-chained trail, signed checkpoints, admin search | built |
+| Logs, traces, metrics, one dashboard and three alerts | built (`make up-obs`) |
+| Load test of the whole checkout | run at 50 and 500 VUs ([results](loadtest/results/2026-12-13-checkout.md)) |
 | Catalog and movie data | planned; prices come from a fixture file until then |
 | Customer website, admin console, Gateway | planned |
 | Kubernetes and the final 10,000-user load test | planned |
 
-**What has not been proven yet.** The checkout has not been load tested. The headline target, zero double-bookings
-under a 10,000-user spike on one 500-seat show with p99 hold latency under 150 ms, has not been measured. No load
-results are published until a real run exists.
+**Load results** (one run each, the whole stack and k6 on one laptop;
+[details](loadtest/results/2026-12-13-checkout.md)):
+
+| 500-seat hot show | 50 users | 500 users |
+|---|---|---|
+| Confirmed bookings (seats sold) | 50 (76) | 376 (498); 124 users found no free seat |
+| Hold p95 / p99 | 17 / 22 ms | 103 / **170 ms** (target 150 ms missed) |
+| Pay to confirmed, p95 / p99 | 7.7 / 8.2 s | 39.8 / 40.4 s |
+| 5xx | 0 | 0 |
+| Seat and money reconciliation discrepancies | 0 | 0 |
+
+Confirmation slows under load most likely because one Payment replica charges cards one at a time (about 6 per second
+here).
+
+**What has been measured, and what has not.** The checkout was run at 50 and 500 virtual users on one laptop: no seat
+was sold twice and both reconciliations were clean, but hold p99 was 170 ms at 500 users, over the 150 ms target. A later
+hold-and-reserve spike without payments (1,000 users, one run) had hold p99 at 120 ms and no server errors. The
+headline target, zero double-bookings under a 10,000-user spike on one 500-seat show, has not been measured.
 
 ## Testing
 
@@ -235,12 +307,24 @@ results are published until a real run exists.
   takeover, duplicate and reordered events, and database and broker outages.
 - **Provider failure suite:** kills Ledger containers on purpose and checks the money afterwards.
 - **End to end:** checkout, cancellation, payment scenarios, crashes and contract replay on a throwaway Compose
-  stack, followed by both reconciliations.
+  stack, followed by both reconciliations. The booking timeline of the audit service is read back, and the whole trail is
+  verified after the checkout cases.
 - **Contracts:** event schemas are checked for backward compatibility, and Go and Java read the same fixtures.
 
 CI runs on every push to `main` and on pull requests: Go vet, race tests and govulncheck, Java `mvn verify`, the Ledger
-build and secret check, schema compatibility, Trivy over the repository and all seven images, and a smoke job that
-starts the stack in Compose. OWASP dependency-check runs when the `NVD_API_KEY` secret is set.
+build and secret check, schema compatibility, the alert rule tests, Trivy over the repository and all eight images, and a
+smoke job that starts the stack in Compose. Pushes to `main` also run the end-to-end suite. OWASP dependency-check runs when the `NVD_API_KEY` secret is set.
+
+Last full local run (2026-12-13, Windows, throwaway Compose projects), before the audit work, all passing:
+
+| Check | Result |
+|---|---|
+| `mvn verify` (services and libraries) | 1,078 tests |
+| `mvn verify` (Ledger) | 721 tests |
+| `make test`, `make test-int`, `make lint` | pass |
+| `make smoke`, `make smoke-ledger` | 193 and 22 checks |
+| `make test-e2e` | 14 scenarios, 50 contract fixtures, 0 reconciliation discrepancies |
+| Provider failure suite | 9 scenarios, 191 checks |
 
 ## Running it
 
@@ -251,6 +335,10 @@ make up            # infrastructure and the services (builds the images)
 make up-ledger     # the same plus the payment provider
 make smoke         # infrastructure and service checks
 make smoke-ledger  # provider checks
+make up-obs        # core plus observability, tracing on
+make smoke-obs     # scrapes, logs, traces, dashboard and alert rules
+make audit-demo    # a hand-edited audit row gets caught
+make test-alerts   # promtool tests of the three alerts
 make test          # unit tests (add RACE= on Windows without a C compiler)
 make test-int      # integration tests (pauses the services meanwhile)
 make test-e2e      # end-to-end tests on a throwaway stack (project sf-e2e, about 8 GB)
@@ -263,6 +351,8 @@ make reset         # stop and delete all data
 |---|---|
 | Seat, Waiting Room | `127.0.0.1:8090`, `:8091` |
 | Booking, Payment, Notification | `127.0.0.1:8092`, `:8093`, `:8094` |
+| Audit admin API | `127.0.0.1:8096` |
+| Grafana, Prometheus (`make up-obs`) | `127.0.0.1:3000`, `:9090` |
 | Keycloak (realm `seatflow`) | `localhost:8080` |
 | Card tokenization (the only public provider route) | `127.0.0.1:8095` |
 | Sent mail (MailHog) | `127.0.0.1:8025` |
@@ -285,10 +375,10 @@ Notes:
 ## Repository layout
 
 ```
-services/   booking, payment, notification (Java), seat, waiting-room (Go), ledger (payment provider)
+services/   booking, payment, notification (Java), seat, waiting-room, audit (Go), ledger (payment provider)
 libs/       events (schemas and Go/Java bindings), platform (outbox, inbox, security, logging)
-deploy/     Docker Compose
-tools/      smoke checks, key generation, reconciliation
+deploy/     Docker Compose, observability configuration
+tools/      smoke checks, key generation, reconciliation, audit tamper demo
 loadtest/   k6 scripts and invariant checks
 tests/      shared HTTP contract fixtures, end-to-end module
 docs/       design spec, RFCs, plans, deferred scope

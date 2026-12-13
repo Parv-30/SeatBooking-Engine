@@ -26,4 +26,11 @@ assert_succeeds "loki has the request log" wait_for 30 loki_has "$cid" "$cid"
 assert_succeeds "loki finds the log by trace id" wait_for 30 loki_has "$tid" "$cid"
 assert_succeeds "tempo has the trace" wait_for 30 gq -o /dev/null "$TEMPO/traces/$tid"
 
+dashboard_listed() { gq "$GRAFANA_URL/api/search?query=Seat%20contention" | grep -q '"title":"Seat contention"'; }
+assert_succeeds "grafana has the Seat contention dashboard" wait_for 30 dashboard_listed
+rules="$(curl -fsS -m 10 "$PROMETHEUS_URL/api/v1/rules" | js '
+  const d = JSON.parse(require("fs").readFileSync(0,"utf8"));
+  process.stdout.write(d.data.groups.flatMap(g => g.rules.map(r => r.name)).sort().join(","));')"
+assert_eq "prometheus has exactly the three alert rules" "AuditChainBroken,DoubleBookingAttempt,StuckBookings" "$rules"
+
 finish

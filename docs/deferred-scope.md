@@ -29,6 +29,13 @@ Decided by the owner on 2026-12-13. A resume project, not a production system.
 | 14 | SLO burn, dead-letter growth and consumer lag alerts; Alertmanager and notifications | Three alerts (audit chain broken, double-booking attempt, stuck bookings), shown in Prometheus and Grafana | Alertmanager with a receiver and more rules |
 | 15 | Checkpoint storage away from the machine | A signed file in a Docker volume outside the database | Copy checkpoints to separate, write-once storage; rotate the signing key |
 
+Gaps noted while building sub-project 4, not yet decided by the owner:
+
+| # | Gap | What we do instead | To close it |
+|---|---|---|---|
+| 16 | An alert for a service being down (with the audit service down, its alert has nothing to scrape and stays silent) | Compose restarts the container; Prometheus shows the failed scrape | An `up == 0` rule |
+| 17 | Dashboard screenshot in the repository | The dashboard is provisioned from its JSON file | Capture one during a demo run |
+
 ## Suggested, not decided (still in the plan)
 
 - Real movie data from TMDB (sub-project 5)

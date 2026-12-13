@@ -20,7 +20,7 @@ RACE ?= -race
 GO_MODULES := libs/events libs/platform services/seat services/waiting-room services/audit loadtest tools/reconcile tools/devkeys
 APP_SERVICES := seat waiting-room booking payment notification audit
 
-.PHONY: test-e2e e2e-run e2e-env e2e-guard help env up up-ledger up-obs smoke-obs down reset ps logs smoke smoke-ledger audit-demo seed-dev-users test test-go test-int test-java lint schema-compat loadtest reconcile
+.PHONY: test-e2e e2e-run e2e-env e2e-guard help env up up-ledger up-obs smoke-obs down reset ps logs smoke smoke-ledger audit-demo seed-dev-users test test-go test-int test-java lint test-alerts schema-compat loadtest reconcile
 
 help: ## list targets
 > @grep -E '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-18s %s\n", $$1, $$2}'
@@ -98,6 +98,11 @@ smoke-obs: env ## observability checks against the running stack (make up-obs fi
 smoke-ledger: env ## payment provider checks against the running core + ledger stack (make up-ledger first)
 > bash tools/checks/ledger.sh
 
+# The pinned Prometheus image of the obs profile also carries promtool.
+PROMTOOL_IMAGE = $(shell sed -n 's/^ *image: \(prom\/prometheus:.*\)$$/\1/p' deploy/compose/docker-compose.yml)
+test-alerts: ## promtool unit tests of the three alert rules (needs Docker)
+> MSYS_NO_PATHCONV=1 docker run --rm -v "$(CURDIR)/deploy/compose/obs:/r:ro" -w /r --entrypoint promtool $(PROMTOOL_IMAGE) test rules alerts_test.yml
+
 audit-demo: env ## show that a hand-edited audit row is caught (make up and make smoke first); HOLD=seconds keeps the edit
 > bash tools/demo/audit-tamper.sh
 
@@ -129,6 +134,7 @@ lint: env ## gofmt, go vet, shell syntax and compose validation
 > $(COMPOSE) -f deploy/compose/docker-compose.loadtest.yml --profile core config -q
 > $(COMPOSE) -f deploy/compose/docker-compose.reconcile.yml --profile core --profile ledger config -q
 > $(COMPOSE) -f deploy/compose/docker-compose.e2e.yml --profile core --profile ledger config -q
+> if docker info > /dev/null 2>&1; then $(MAKE) --no-print-directory test-alerts; else echo "Docker not available: alert rule tests skipped"; fi
 
 test-e2e: ## end-to-end and contract tests plus reconcile on a throwaway stack (project sf-e2e); needs Docker, ~8 GB
 > @case "$(E2E_PROJECT)" in sf-e2e*) ;; *) echo "E2E_PROJECT must start with sf-e2e: test-e2e deletes that project's volumes" >&2; exit 1 ;; esac
@@ -148,6 +154,7 @@ e2e-env: e2e-guard env
 >  MAILHOG_HOST_PORT=18025 AUDIT_HOST_PORT=18096 SIM_PUBLIC_HOST_PORT=18095 RECONCILE_LEDGER_HOST_PORT=18097; do \
 >  grep -q "^$${kv%%=*}=" "$$f" || echo "$$kv" >> "$$f"; done
 
+# "//audit" below: Git Bash would rewrite "/audit" into a Windows path; in the container both name the same file.
 # Run through test-e2e only. The checkout flows are reconciled before the contract replay, which leaves provider
 # charges that no booking owns (and SQL-arranged states) that reconciliation must report.
 e2e-run: e2e-env
@@ -155,6 +162,7 @@ e2e-run: e2e-env
 > $(COMPOSE) --profile core --profile ledger down -v --remove-orphans
 > $(MAKE) --no-print-directory up-ledger
 > mvn -B $(MAVEN_ARGS) -Pe2e -pl tests/e2e-checkout -am verify "-Dit.test=!ContractParityIT" -Dfailsafe.failIfNoSpecifiedTests=false
+> $(COMPOSE) --profile core --profile ledger exec -T audit //audit -verify
 > $(MAKE) --no-print-directory reconcile
 > $(MAKE) --no-print-directory reconcile MONEY=1
 > mvn -B $(MAVEN_ARGS) -Pe2e -pl tests/e2e-checkout -am verify -Dit.test=ContractParityIT   # no matching class is a failure

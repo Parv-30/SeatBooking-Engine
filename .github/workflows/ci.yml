@@ -194,6 +194,8 @@ jobs:
             services/booking/pom.xml
             services/payment/pom.xml
             services/notification/pom.xml
+      - name: alert rule tests (promtool)
+        run: make test-alerts
       # make env (a dependency of up-ledger) also generates the Ledger's random dev secrets.
       - name: start the core and ledger profiles (builds the eight service images)
         run: make up-ledger
