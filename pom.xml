@@ -30,6 +30,16 @@
     <module>services/notification</module>
   </modules>
 
+  <profiles>
+    <!-- End-to-end tests against a running stack (make test-e2e); never part of a plain mvn verify. -->
+    <profile>
+      <id>e2e</id>
+      <modules>
+        <module>tests/e2e-checkout</module>
+      </modules>
+    </profile>
+  </profiles>
+
   <properties>
     <java.version>21</java.version>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
