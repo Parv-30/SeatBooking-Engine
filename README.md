@@ -53,6 +53,9 @@ flowchart LR
   Browser --> WR["Waiting Room (Go)"]
   Browser --> Seat["Seat (Go)"]
   Browser --> Booking["Booking (Java)"]
+  Browser --> Catalog["Catalog (Java)"]
+  Booking --> Catalog
+  Catalog <--> Kafka
   Booking --> Seat
   Booking --> Payment["Payment (Java)"]
   Payment -- "API key" --> Ledger["Ledger: payment provider"]
@@ -68,6 +71,7 @@ flowchart LR
 
 | Service | Language | Owns |
 |---|---|---|
+| Catalog | Java | movies (TMDB), venues, shows, prices, public browse and search |
 | Waiting Room | Go | the queue for hot shows and the admission tokens |
 | Seat | Go | holds, fencing, seat ownership in Postgres, the live seat feed (WebSocket) |
 | Booking | Java | the booking state machine, checkout and cancel sagas, signed tickets, recovery sweeps |
@@ -80,7 +84,16 @@ Each service has its own database schema and database role and never reads anoth
 Postgres and its own network: SeatFlow reaches it only through its public API, as it would a real provider. No SeatFlow
 service ever sees a card number.
 
-Planned services (Gateway, Catalog) are in [What is built and what is not](#what-is-built-and-what-is-not).
+The planned Gateway is in [What is built and what is not](#what-is-built-and-what-is-not).
+
+### Movie data
+
+This product uses the TMDB API but is not endorsed or certified by TMDB.
+
+Catalog imports movies from [TMDB](https://www.themoviedb.org) when `TMDB_API_KEY` (the "API Read Access Token") is set
+in `deploy/compose/.env`. Without it the movies are made up, so everything runs without an account. Venues, screens and
+shows are always generated (`make seed` does it at once). A website that shows this data must show the sentence above
+and the TMDB logo.
 
 ## How a booking works
 
@@ -276,7 +289,7 @@ validates tokens and ownership itself.
 | Audit service: hash-chained trail, signed checkpoints, admin search | built |
 | Logs, traces, metrics, one dashboard and three alerts | built (`make up-obs`) |
 | Load test of the whole checkout | run at 50 and 500 VUs ([results](loadtest/results/2026-12-13-checkout.md)) |
-| Catalog and movie data | planned; prices come from a fixture file until then |
+| Catalog: movie import, generated shows, browse and search, prices for Booking | built |
 | Customer website, admin console, Gateway | planned |
 | Kubernetes and the final 10,000-user load test | planned |
 
@@ -312,7 +325,7 @@ headline target, zero double-bookings under a 10,000-user spike on one 500-seat 
 - **Contracts:** event schemas are checked for backward compatibility, and Go and Java read the same fixtures.
 
 CI runs on every push to `main` and on pull requests: Go vet, race tests and govulncheck, Java `mvn verify`, the Ledger
-build and secret check, schema compatibility, the alert rule tests, Trivy over the repository and all eight images, and a
+build and secret check, schema compatibility, the alert rule tests, Trivy over the repository and all nine images, and a
 smoke job that starts the stack in Compose. Pushes to `main` also run the end-to-end suite. OWASP dependency-check runs when the `NVD_API_KEY` secret is set.
 
 Last full local run (2026-12-13, Windows, throwaway Compose projects), before the audit work, all passing:
@@ -341,6 +354,7 @@ make audit-demo    # a hand-edited audit row gets caught
 make test-alerts   # promtool tests of the three alerts
 make test          # unit tests (add RACE= on Windows without a C compiler)
 make test-int      # integration tests (pauses the services meanwhile)
+make seed          # create missing shows now and send them to Seat again
 make test-e2e      # end-to-end tests on a throwaway stack (project sf-e2e, about 8 GB)
 make reconcile     # seat invariants; MONEY=1 for money against bookings
 make down          # stop and keep data
@@ -352,6 +366,7 @@ make reset         # stop and delete all data
 | Seat, Waiting Room | `127.0.0.1:8090`, `:8091` |
 | Booking, Payment, Notification | `127.0.0.1:8092`, `:8093`, `:8094` |
 | Audit admin API | `127.0.0.1:8096` |
+| Catalog (browse and search, no login) | `127.0.0.1:8098` |
 | Grafana, Prometheus (`make up-obs`) | `127.0.0.1:3000`, `:9090` |
 | Keycloak (realm `seatflow`) | `localhost:8080` |
 | Card tokenization (the only public provider route) | `127.0.0.1:8095` |
@@ -375,7 +390,7 @@ Notes:
 ## Repository layout
 
 ```
-services/   booking, payment, notification (Java), seat, waiting-room, audit (Go), ledger (payment provider)
+services/   booking, payment, notification, catalog (Java), seat, waiting-room, audit (Go), ledger (payment provider)
 libs/       events (schemas and Go/Java bindings), platform (outbox, inbox, security, logging)
 deploy/     Docker Compose, observability configuration
 tools/      smoke checks, key generation, reconciliation, audit tamper demo

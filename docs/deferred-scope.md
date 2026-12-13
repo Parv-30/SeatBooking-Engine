@@ -36,9 +36,21 @@ Gaps noted while building sub-project 4, not yet decided by the owner:
 | 16 | An alert for a service being down (with the audit service down, its alert has nothing to scrape and stays silent) | Compose restarts the container; Prometheus shows the failed scrape | An `up == 0` rule |
 | 17 | Dashboard screenshot in the repository | The dashboard is provisioned from its JSON file | Capture one during a demo run |
 
+## Cut from sub-project 5 (catalog)
+
+| # | Cut | What we do instead | To bring it back later |
+|---|---|---|---|
+| 18 | Admin screens and APIs to create or edit venues, screens and shows | `seed-plan.json` and the hourly seeder | Admin APIs with the admin console (sub-project 7) |
+| 19 | Editing or cancelling a show on sale (see also 6) | Shows are insert-only, `show_version` stays 1, Catalog never publishes `ShowCancelled` | As in row 6 |
+| 20 | A separate search read model or search engine | Queries over the Catalog tables, full-text on the title only | A read table or OpenSearch if search gets slow |
+| 21 | Closing a show in Seat at the booking cutoff | Booking refuses it (`SHOW_CHANGED`); Seat still accepts a hold, which expires | Publish `CLOSED` with a new version at the cutoff |
+| 22 | Removing past shows and old TMDB rows | They stay; `make reset` clears them. TMDB allows caching for six months | A purge job |
+| 23 | Hosting posters | The browser loads them from TMDB's image host | Download and serve them |
+| 24 | Caching browse answers for when search is down | None | A short-lived cache in the gateway or the site |
+| 25 | Show name, venue and time in the mails | Unchanged mails | Notification reads them from Catalog |
+
 ## Suggested, not decided (still in the plan)
 
-- Real movie data from TMDB (sub-project 5)
 - A smaller website and admin console (sub-projects 6 and 7)
 - Fewer failure tests in the final stage (sub-project 8)
 
