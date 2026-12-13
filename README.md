@@ -42,7 +42,7 @@ the payment provider and bank. Everything runs free on one 16 GB machine with Do
 | A webhook is forged, duplicated or lost | Webhooks are signed and deduplicated. A lost one is recovered by reading the posted record from the provider. |
 | A service crashes halfway through | Saga steps live in the database with leases and retry times. Another replica picks them up. |
 | An event is published but the database change rolled back, or the reverse | Transactional outbox: the change and the event commit together. Consumers record each `eventId` in the same transaction as their work. |
-| A customer double-clicks "Book" or "Pay" | Every mutating call takes an idempotency key. One booking, one payment. |
+| A customer double-clicks "Book" or "Pay" | Booking and paying take an idempotency key. One booking, one payment. |
 
 ## Architecture
 
@@ -172,7 +172,7 @@ seat off sale.
 
 ## API
 
-Customer endpoints need a Keycloak access token. Mutating calls take an `Idempotency-Key` header.
+Customer endpoints need a Keycloak access token. Booking, payment, cancel and admin calls take an `Idempotency-Key` header.
 
 **Seat** (`:8090`)
 
