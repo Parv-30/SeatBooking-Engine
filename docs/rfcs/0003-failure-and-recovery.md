@@ -88,7 +88,7 @@ Principles that every cell must respect: Postgres is the final authority on seat
 
 One row per row of RFC 0002 section 12. The test names there were written before the code; the names here are the ones that exist.
 
-**Count (75 rows: 19 X, 43 F, 7 W, 6 M): 67 covered, 8 partial (F14, F22, F25, F27, F31, F42, F44, W5), 0 with no test.**
+**Count (75 rows: 19 X, 43 F, 7 W, 6 M): 68 covered, 7 partial (F14, F22, F25, F27, F31, F44, W5), 0 with no test.**
 
 What "covered" means here:
 
@@ -177,7 +177,7 @@ Path prefixes (the class name is the file name, plus `.java`):
 | F38 | Refund request rejected by Payment: escalated row, alert, admin retry | covered | `PY` `RefundRejectedIT.aPolicyRefundOverTheRemainingCapIsRejectedAndReservesOnlyWhatFits`, `RefundEscalationIT.aRetryOfARowRejectedAtCreationPaysThePaymentsOwnAmountNotTheRequestedOne`; alert: `BK` `InboxIT.thePaymentConsumer` | |
 | F39 | Refund request event never processed: obligation sweep re-issues it | covered | `BK` `RefundObligationSweepIT.aLostRefundRequestOfACancellationIsIssuedAgain`, `.aLostBookingCompensatingIsIssuedAgainWhilePaymentHasNoRefund` | |
 | F41 | Release keeps failing after B17: stays `CANCELLATION_PENDING`, retried, alerted; refund proceeds | covered | `BK` `CancelReleaseIT.alertsWhilePending` | |
-| F42 | Internal endpoint called by the wrong service: `403` | **partial** | `PY` `InternalCallerAllowListIT.onlyTheBookingClientMayCall`, `.theReadEndpointIsAllowListedToo`; `BK` `NotificationContextIT.onlyTheNotificationServiceMayReadIt` | Seat's `/internal/v1/reservations` and the Waiting Room's internal revoke route check only role `service`, not `azp`: any service client is accepted. Its tests refuse a customer token only |
+| F42 | Internal endpoint called by the wrong service: `403` | covered | `PY` `InternalCallerAllowListIT.onlyTheBookingClientMayCall`, `.theReadEndpointIsAllowListedToo`; `BK` `NotificationContextIT.onlyTheNotificationServiceMayReadIt`; `ST` `api/router_test.go` `TestReservationRoutesAllowOnlyListedCallers`; `services/waiting-room/internal/api/router_test.go` `TestRevokeRouteAllowsOnlyListedCallers` | Seat and the Waiting Room check role `service` and `azp` (`SEAT_RESERVATION_CALLERS`, `WAITING_ROOM_REVOKE_CALLERS`, default `seatflow-booking`) |
 | F43 | Admin request refused or failed: `admin.actions` event; duplicate: idempotent replay | covered | `PY` `AdminAuditIT.aSupportTokenGets403AndOneDeniedEventAndNothingChanges`, `.retryingASettledRefundIs409AndOneFailedEvent`, `AdminIdempotencyIT.theSameKeyTwiceRetriesOnceAndReplaysTheSameAnswerWithTheSameProviderKey`; `PF` `admin/AdminGuardIT.anApiExceptionRollsBackAndIsAuditedOnce` | |
 | F44 | Posted amount or currency wrong: never confirmed; exactly the posted amount refunded, seats released, alert | **partial** | `PY` `MismatchedPostingIT.refundsExactlyPosted` (below and above), `.neverConfirms`; `BK` `PaymentResultsIT.b16ForAWrongAmountAWrongCurrencyAForcedRefundAndAMismatchNeverConfirms`, `ReleaseCrashIT.eachDecision` (B16) | No test asserts the alert for a mismatch |
 | F45 | Webhook shows a wrong amount: the status query decides; unreachable: retried, no refund | covered | `PY` `MismatchedPostingIT.queryDecides`, `.anInconclusiveQueryIsNeverAMismatch` | |
