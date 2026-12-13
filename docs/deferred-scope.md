@@ -15,6 +15,20 @@ Decided by the owner on 2026-12-07 to keep the project a finishable size. Anythi
 | 7 | Standalone Ledger load test and the revenue-account sharding decision | The Ledger is exercised by the end-to-end load run | Load test the provider alone; shard the revenue account by booking reference if it is a bottleneck |
 | 8 | Network failure tests for sub-project 3 (Toxiproxy) | The Ledger failure tests and each service's integration tests stay | Add Redis loss, Kafka outage, payment timeout and crash-mid-checkout cases in sub-project 8 |
 
+## Cut from sub-project 4 (audit and observability)
+
+Decided by the owner on 2026-12-13. A resume project, not a production system.
+
+| # | Cut | What we do instead | To bring it back later |
+|---|---|---|---|
+| 9 | Unmasking personal data in the audit API | Customer ids are always masked | An admin-only unmask endpoint that writes its own audit record |
+| 10 | Audit search by seat, time range or event type | Search by booking, show, user and correlation id, plus the booking timeline | Indexes on the columns and more filters |
+| 11 | Dead-letter replay | Dead-letter topics are inspected with the Kafka tools | Admin console (sub-project 7), replay with the original `eventId` |
+| 12 | Admin console screens for audit | The admin query API only | Sub-project 7 |
+| 13 | Business, Saga health and Infrastructure dashboards | One dashboard on seat contention with a few business panels | Add dashboards from the same metrics |
+| 14 | SLO burn, dead-letter growth and consumer lag alerts; Alertmanager and notifications | Three alerts (audit chain broken, double-booking attempt, stuck bookings), shown in Prometheus and Grafana | Alertmanager with a receiver and more rules |
+| 15 | Checkpoint storage away from the machine | A signed file in a Docker volume outside the database | Copy checkpoints to separate, write-once storage; rotate the signing key |
+
 ## Suggested, not decided (still in the plan)
 
 - Real movie data from TMDB (sub-project 5)
