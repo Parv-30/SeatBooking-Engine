@@ -50,6 +50,9 @@ func (s *Store) Receive(ctx context.Context, consumer, topic string, raw []byte)
 	if env.AggregateSeq < 1 {
 		return Result{}, fmt.Errorf("%w: aggregateSeq %d", ErrInvalid, env.AggregateSeq)
 	}
+	if env.Producer == accessProducer {
+		return Result{}, fmt.Errorf("%w: producer %s is reserved", ErrInvalid, accessProducer)
+	}
 	id, err := uuid.Parse(env.EventID)
 	if err != nil {
 		return Result{}, fmt.Errorf("%w: eventId", ErrInvalid)

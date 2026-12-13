@@ -11,8 +11,8 @@ import (
 	"time"
 )
 
-// Config is the full runtime configuration of the Audit Service. The Keycloak settings are read now but not
-// yet used: there is no admin API yet.
+// Config is the full runtime configuration of the Audit Service. The Keycloak settings are for the admin
+// API; the service does not start without them, -verify and -checkpoint do not need them.
 type Config struct {
 	ListenAddr    string
 	DBURL         string // app role (audit_app)

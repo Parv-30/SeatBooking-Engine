@@ -1,6 +1,7 @@
 // Command audit is the Audit Service: it consumes every event topic into insert-only hash chains, one per
 // (producer, aggregateId), records a GAP for a sequence number that never arrives, signs checkpoints of the
-// chain heads into a file outside the database and verifies the trail against them.
+// chain heads into a file outside the database and verifies the trail against them. Admins read it
+// through /admin/v1/audit; each of those requests is recorded in the trail itself.
 //
 // Besides serving: -healthcheck; -verify (exit 0 clean, 1 breaks, one JSON line each, 2 could not run);
 // -checkpoint (sign the chains that moved, now).
@@ -25,8 +26,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/twmb/franz-go/pkg/kgo"
 
+	"seatflow/libs/platform/authn"
 	"seatflow/libs/platform/healthcheck"
 	"seatflow/libs/platform/logx"
+	"seatflow/services/audit/internal/api"
 	"seatflow/services/audit/internal/chain"
 	"seatflow/services/audit/internal/config"
 	"seatflow/services/audit/internal/consume"
@@ -173,6 +176,10 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	if err != nil {
 		return err
 	}
+	verifier, err := authn.New(authn.Config{Issuer: cfg.KeycloakIssuer, JWKSURL: cfg.KeycloakJWKSURL, Audience: cfg.KeycloakAudience})
+	if err != nil {
+		return err
+	}
 
 	if cfg.RunMigrations {
 		if cfg.MigrateDBURL == "" {
@@ -223,7 +230,8 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	wg.Add(1)
 	go func() { defer wg.Done(); checkpointLoop(ctx, log, pool, cfg, key) }()
 
-	srv := &http.Server{Addr: cfg.ListenAddr, Handler: handler(pool, m.registry),
+	admin := api.NewRouter(st, verifier.Middleware(), log) // no role here: the router records refusals
+	srv := &http.Server{Addr: cfg.ListenAddr, Handler: handler(pool, m.registry, admin),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	errc := make(chan error, 1)
 	go func() {
@@ -334,8 +342,8 @@ func checkpoint(ctx context.Context, log *slog.Logger, pool *pgxpool.Pool, cfg c
 	}
 }
 
-// handler serves /healthz, /readyz (Postgres only) and /metrics.
-func handler(pool *pgxpool.Pool, registry *prometheus.Registry) http.Handler {
+// handler serves /healthz, /readyz (Postgres only), /metrics and the admin API.
+func handler(pool *pgxpool.Pool, registry *prometheus.Registry, admin http.Handler) http.Handler {
 	status := func(w http.ResponseWriter, code int, s string) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(code)
@@ -353,5 +361,6 @@ func handler(pool *pgxpool.Pool, registry *prometheus.Registry) http.Handler {
 		status(w, http.StatusOK, "ready")
 	})
 	mux.Handle("GET /metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
+	mux.Handle("/admin/", admin)
 	return mux
 }
