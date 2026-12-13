@@ -3,17 +3,24 @@ SHELL := bash
 .DEFAULT_GOAL := help
 
 # SEATFLOW_PROJECT, SEATFLOW_ENV_FILE and SEATFLOW_COMPOSE_OVERRIDE select a second stack, as in tools/lib.sh.
-# Every target that uses $(COMPOSE) follows them, so none can fall back to the default project by accident.
+# Every target that uses $(COMPOSE) follows them, but each on its own: whatever is left unset keeps its default, so
+# set all three (e.g. `reset` with only SEATFLOW_ENV_FILE still acts on project seatflow).
 COMPOSE = docker compose -f deploy/compose/docker-compose.yml $(if $(SEATFLOW_COMPOSE_OVERRIDE),-f "$(SEATFLOW_COMPOSE_OVERRIDE)") $(if $(SEATFLOW_PROJECT),-p "$(SEATFLOW_PROJECT)") $(if $(SEATFLOW_ENV_FILE),--env-file "$(SEATFLOW_ENV_FILE)")
 ENV_PATH = $(or $(SEATFLOW_ENV_FILE),deploy/compose/.env)
 # make test-e2e: its own throwaway project, env file and override, never the default stack
 E2E_PROJECT ?= sf-e2e
 E2E_ENV ?= $(CURDIR)/.tmp/e2e.env
+# Compose and reconcile prefer these over the env file, so an exported one could point test-e2e at another stack.
+E2E_CLEAR := POSTGRES_HOST POSTGRES_HOST_PORT POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD REDIS_ADDR REDIS_HOST_PORT \
+  REDIS_PASSWORD KAFKA_HOST_PORT KEYCLOAK_HOST_PORT SEAT_HOST_PORT WAITING_ROOM_HOST_PORT BOOKING_HOST_PORT \
+  PAYMENT_HOST_PORT NOTIFICATION_HOST_PORT MAILHOG_HOST_PORT SIM_PUBLIC_HOST_PORT RECONCILE_LEDGER_HOST_PORT \
+  SEAT_DB_URL SEAT_APP_PASSWORD RECONCILE_DB_URL RECONCILE_DB_PASSWORD PROVIDER_API_URL PROVIDER_API_KEY \
+  RESERVE_HARD_CAP
 RACE ?= -race
 GO_MODULES := libs/events libs/platform services/seat services/waiting-room loadtest tools/reconcile tools/devkeys
 APP_SERVICES := seat waiting-room booking payment notification
 
-.PHONY: test-e2e e2e-run e2e-env help env up up-ledger down reset ps logs smoke smoke-ledger seed-dev-users test test-go test-int test-java lint schema-compat loadtest reconcile
+.PHONY: test-e2e e2e-run e2e-env e2e-guard help env up up-ledger down reset ps logs smoke smoke-ledger seed-dev-users test test-go test-int test-java lint schema-compat loadtest reconcile
 
 help: ## list targets
 > @grep -E '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-18s %s\n", $$1, $$2}'
@@ -111,10 +118,17 @@ lint: env ## gofmt, go vet, shell syntax and compose validation
 
 test-e2e: ## end-to-end and contract tests plus reconcile on a throwaway stack (project sf-e2e); needs Docker, ~8 GB
 > @case "$(E2E_PROJECT)" in sf-e2e*) ;; *) echo "E2E_PROJECT must start with sf-e2e: test-e2e deletes that project's volumes" >&2; exit 1 ;; esac
-> $(MAKE) --no-print-directory e2e-run "SEATFLOW_PROJECT=$(E2E_PROJECT)" "SEATFLOW_ENV_FILE=$(E2E_ENV)" "SEATFLOW_COMPOSE_OVERRIDE=deploy/compose/docker-compose.e2e.yml"
+> @:$(if $(strip $(foreach v,$(E2E_CLEAR),$(findstring command line,$(origin $(v))))),$(error test-e2e takes its settings from E2E_ENV only; do not pass any of: $(E2E_CLEAR)))
+> env $(addprefix -u ,$(E2E_CLEAR)) $(MAKE) --no-print-directory e2e-run "SEATFLOW_PROJECT=$(E2E_PROJECT)" "SEATFLOW_ENV_FILE=$(E2E_ENV)" "SEATFLOW_COMPOSE_OVERRIDE=deploy/compose/docker-compose.e2e.yml"
+
+# Before anything writes to the env file: only an sf-e2e project, and never the default stack's env file.
+e2e-guard:
+> @case "$(SEATFLOW_PROJECT)" in sf-e2e*) ;; *) echo "run make test-e2e" >&2; exit 1 ;; esac
+> @f="$(ENV_PATH)"; case "$${f##*/}" in *e2e*.env) ;; *) echo "E2E_ENV must be a file named like *e2e*.env, not $$f" >&2; exit 1 ;; esac; \
+>  if [ "$$f" -ef deploy/compose/.env ]; then echo "E2E_ENV must not be deploy/compose/.env" >&2; exit 1; fi
 
 # The e2e env file is a normal env file plus its own host ports, so it can sit beside the default stack.
-e2e-env: env
+e2e-env: e2e-guard env
 > @f="$(ENV_PATH)"; for kv in POSTGRES_HOST_PORT=15432 REDIS_HOST_PORT=16379 KAFKA_HOST_PORT=19094 KEYCLOAK_HOST_PORT=18080 \
 >  SEAT_HOST_PORT=18090 WAITING_ROOM_HOST_PORT=18091 BOOKING_HOST_PORT=18092 PAYMENT_HOST_PORT=18093 NOTIFICATION_HOST_PORT=18094 \
 >  MAILHOG_HOST_PORT=18025 SIM_PUBLIC_HOST_PORT=18095 RECONCILE_LEDGER_HOST_PORT=18097; do \
@@ -123,14 +137,13 @@ e2e-env: env
 # Run through test-e2e only. The checkout flows are reconciled before the contract replay, which leaves provider
 # charges that no booking owns (and SQL-arranged states) that reconciliation must report.
 e2e-run: e2e-env
-> @case "$(SEATFLOW_PROJECT)" in sf-e2e*) ;; *) echo "run make test-e2e" >&2; exit 1 ;; esac
 > @$(COMPOSE) --profile core --profile ledger config | grep -x "name: $(SEATFLOW_PROJECT)" > /dev/null || { echo "Compose did not resolve project $(SEATFLOW_PROJECT); stopping" >&2; exit 1; }
 > $(COMPOSE) --profile core --profile ledger down -v --remove-orphans
 > $(MAKE) --no-print-directory up-ledger
 > mvn -B $(MAVEN_ARGS) -Pe2e -pl tests/e2e-checkout -am verify "-Dit.test=!ContractParityIT" -Dfailsafe.failIfNoSpecifiedTests=false
 > $(MAKE) --no-print-directory reconcile
 > $(MAKE) --no-print-directory reconcile MONEY=1
-> mvn -B $(MAVEN_ARGS) -Pe2e -pl tests/e2e-checkout -am verify -Dit.test=ContractParityIT -Dfailsafe.failIfNoSpecifiedTests=false
+> mvn -B $(MAVEN_ARGS) -Pe2e -pl tests/e2e-checkout -am verify -Dit.test=ContractParityIT   # no matching class is a failure
 
 schema-compat: ## fail on backward-incompatible event schema changes (BASE=origin/main)
 > bash tools/schema-compat.sh $(or $(BASE),origin/main)
