@@ -241,7 +241,7 @@ func serve(log *slog.Logger, cfg config.Config) error {
 	wg.Add(1)
 	go func() { defer wg.Done(); checkpointLoop(ctx, log, pool, cfg, key) }()
 
-	admin := api.NewRouter(st, verifier.Middleware(), log) // no role here: the router records refusals
+	admin := api.NewRouter(st, verifier.Middleware(), log, cfg.GrafanaBaseURL) // no role here: the router records refusals
 	srv := &http.Server{Addr: cfg.ListenAddr, Handler: tracing.Handler(handler(pool, m.registry, admin)),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	errc := make(chan error, 1)

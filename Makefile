@@ -13,14 +13,14 @@ E2E_ENV ?= $(CURDIR)/.tmp/e2e.env
 # Compose and reconcile prefer these over the env file, so an exported one could point test-e2e at another stack.
 E2E_CLEAR := POSTGRES_HOST POSTGRES_HOST_PORT POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD REDIS_ADDR REDIS_HOST_PORT \
   REDIS_PASSWORD KAFKA_HOST_PORT KEYCLOAK_HOST_PORT SEAT_HOST_PORT WAITING_ROOM_HOST_PORT BOOKING_HOST_PORT \
-  PAYMENT_HOST_PORT NOTIFICATION_HOST_PORT AUDIT_HOST_PORT MAILHOG_HOST_PORT SIM_PUBLIC_HOST_PORT RECONCILE_LEDGER_HOST_PORT \
+  PAYMENT_HOST_PORT NOTIFICATION_HOST_PORT AUDIT_HOST_PORT MAILHOG_HOST_PORT GRAFANA_HOST_PORT PROMETHEUS_HOST_PORT SIM_PUBLIC_HOST_PORT RECONCILE_LEDGER_HOST_PORT \
   SEAT_DB_URL SEAT_APP_PASSWORD RECONCILE_DB_URL RECONCILE_DB_PASSWORD PROVIDER_API_URL PROVIDER_API_KEY \
   RESERVE_HARD_CAP
 RACE ?= -race
 GO_MODULES := libs/events libs/platform services/seat services/waiting-room services/audit loadtest tools/reconcile tools/devkeys
 APP_SERVICES := seat waiting-room booking payment notification audit
 
-.PHONY: test-e2e e2e-run e2e-env e2e-guard help env up up-ledger down reset ps logs smoke smoke-ledger audit-demo seed-dev-users test test-go test-int test-java lint schema-compat loadtest reconcile
+.PHONY: test-e2e e2e-run e2e-env e2e-guard help env up up-ledger up-obs smoke-obs down reset ps logs smoke smoke-ledger audit-demo seed-dev-users test test-go test-int test-java lint schema-compat loadtest reconcile
 
 help: ## list targets
 > @grep -E '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-18s %s\n", $$1, $$2}'
@@ -46,7 +46,7 @@ env: ## create deploy/compose/.env (or SEATFLOW_ENV_FILE) if missing; add genera
 >  hex() { openssl rand -hex "$$1" | tr -d '\r\n'; }; \
 >  pair() { if has $$1; then add $$2 "$$(val $$1)"; elif has $$2; then add $$1 "$$(val $$2)"; \
 >    else x="$$(hex 32)"; add $$1 "$$3$$x"; add $$2 "$$3$$x"; fi; }; \
->  for v in LEDGER_DB_OWNER_PASSWORD LEDGER_DB_APP_PASSWORD LEDGER_DB_SUPERUSER_PASSWORD SIM_DB_PASSWORD SIM_SERVICE_KEY; do \
+>  for v in GRAFANA_ADMIN_PASSWORD LEDGER_DB_OWNER_PASSWORD LEDGER_DB_APP_PASSWORD LEDGER_DB_SUPERUSER_PASSWORD SIM_DB_PASSWORD SIM_SERVICE_KEY; do \
 >    has $$v || { x="$$(hex 32)"; add $$v "$$x"; }; done; \
 >  pair PROVIDER_API_KEY LEDGER_MERCHANT_SECRET_KEYS sk_test_k1_; \
 >  pair LEDGER_WEBHOOK_SECRETS PROVIDER_WEBHOOK_SECRETS whsec_; \
@@ -60,20 +60,25 @@ up-ledger: env ## core plus the ledger profile (the payment provider), then dev 
 > $(COMPOSE) --profile core --profile ledger up -d --build --wait
 > bash tools/keycloak/seed-dev-users.sh
 
+up-obs: env ## core plus observability (tracing on); add --profile ledger by hand only if memory allows
+> OTEL_ENDPOINT=http://otel-collector:4318 OTEL_JAVA_ENABLED=true GRAFANA_BASE_URL=http://localhost:$${GRAFANA_HOST_PORT:-3000} \
+>   $(COMPOSE) --profile core --profile obs up -d --build --wait
+> bash tools/keycloak/seed-dev-users.sh
+
 seed-dev-users: ## create dev users customer1/customer2/admin1/support1 in Keycloak
 > bash tools/keycloak/seed-dev-users.sh
 
 down: env ## stop the stack (data volumes are kept)
-> $(COMPOSE) --profile core --profile ledger down
+> $(COMPOSE) --profile core --profile ledger --profile obs down
 
 reset: env ## stop the stack and DELETE all data volumes
-> $(COMPOSE) --profile core --profile ledger down -v
+> $(COMPOSE) --profile core --profile ledger --profile obs down -v
 
 ps: env ## show container status
-> $(COMPOSE) --profile core --profile ledger ps
+> $(COMPOSE) --profile core --profile ledger --profile obs ps
 
 logs: env ## follow logs (use SVC=name for one service)
-> $(COMPOSE) --profile core --profile ledger logs -f $(SVC)
+> $(COMPOSE) --profile core --profile ledger --profile obs logs -f $(SVC)
 
 smoke: env ## run infrastructure and service checks against the running stack
 > bash tools/checks/postgres.sh
@@ -86,6 +91,9 @@ smoke: env ## run infrastructure and service checks against the running stack
 > bash tools/checks/payment.sh
 > bash tools/checks/notification.sh
 > bash tools/checks/audit.sh
+
+smoke-obs: env ## observability checks against the running stack (make up-obs first)
+> bash tools/checks/obs.sh
 
 smoke-ledger: env ## payment provider checks against the running core + ledger stack (make up-ledger first)
 > bash tools/checks/ledger.sh
@@ -113,6 +121,7 @@ lint: env ## gofmt, go vet, shell syntax and compose validation
 > bash -n tools/lib.sh tools/checks/*.sh tools/demo/*.sh tools/keycloak/*.sh tools/schema-compat.sh deploy/compose/ledger-postgres/init/*.sh
 > $(COMPOSE) --profile core --profile tools config -q
 > $(COMPOSE) --profile core --profile ledger config -q
+> $(COMPOSE) --profile core --profile obs config -q
 # The rendered config holds secrets: it is only piped into grep, never printed.
 > $(COMPOSE) --profile core --profile ledger config --services | grep -x ledger-service > /dev/null
 > $(COMPOSE) --profile core --profile ledger config | grep -E '^ +LEDGER_API_LEGACY_ENABLED: "false"$$' > /dev/null

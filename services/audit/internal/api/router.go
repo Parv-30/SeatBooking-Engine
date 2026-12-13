@@ -39,9 +39,9 @@ var (
 )
 
 // NewRouter serves the admin API. auth must authenticate without requiring a role: the role is checked
-// here, so that a refusal is recorded too.
-func NewRouter(st Store, auth func(http.Handler) http.Handler, log *slog.Logger) http.Handler {
-	a := &router{store: st, log: log}
+// here, so that a refusal is recorded too. grafanaURL, when set, gives every item trace and log links.
+func NewRouter(st Store, auth func(http.Handler) http.Handler, log *slog.Logger, grafanaURL string) http.Handler {
+	a := &router{store: st, log: log, grafanaURL: grafanaURL}
 	mux := http.NewServeMux()
 	mux.Handle("GET /admin/v1/audit/events", auth(http.HandlerFunc(a.search)))
 	mux.Handle("GET /admin/v1/audit/bookings/{bookingId}/timeline", auth(http.HandlerFunc(a.timeline)))
@@ -53,8 +53,9 @@ func NewRouter(st Store, auth func(http.Handler) http.Handler, log *slog.Logger)
 }
 
 type router struct {
-	store Store
-	log   *slog.Logger
+	store      Store
+	log        *slog.Logger
+	grafanaURL string
 }
 
 // refusal is a request that is answered without results.
@@ -75,7 +76,7 @@ func (a *router) search(w http.ResponseWriter, r *http.Request) {
 		body := struct {
 			Items       []Item `json:"items"`
 			NextAfterID int64  `json:"nextAfterId,omitempty"` // only when there may be more
-		}{Items: MaskAll(rows)}
+		}{Items: withLinks(a.grafanaURL, MaskAll(rows))}
 		if len(rows) > 0 && len(rows) == filter.Limit {
 			body.NextAfterID = rows[len(rows)-1].ID
 		}
@@ -100,7 +101,7 @@ func (a *router) timeline(w http.ResponseWriter, r *http.Request) {
 		return len(rows), struct {
 			BookingID string `json:"bookingId"`
 			Items     []Item `json:"items"`
-		}{bookingID, MaskAll(rows)}, nil
+		}{bookingID, withLinks(a.grafanaURL, MaskAll(rows))}, nil
 	})
 }
 

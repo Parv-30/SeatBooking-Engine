@@ -30,6 +30,8 @@ type Config struct {
 	KeycloakIssuer   string
 	KeycloakJWKSURL  string
 	KeycloakAudience string
+
+	GrafanaBaseURL string // GRAFANA_BASE_URL: empty (no profile obs) means no links in API answers
 }
 
 // SigningKey decodes the Ed25519 private key that signs checkpoints (tools/devkeys -audit). Its public
@@ -91,6 +93,7 @@ func LoadFrom(get func(string) string) (Config, error) {
 		KeycloakIssuer:     opt("KEYCLOAK_ISSUER", ""),
 		KeycloakJWKSURL:    opt("KEYCLOAK_JWKS_URL", ""),
 		KeycloakAudience:   opt("KEYCLOAK_AUDIENCE", "seatflow-api"),
+		GrafanaBaseURL:     opt("GRAFANA_BASE_URL", ""),
 	}
 	for _, b := range strings.Split(req("KAFKA_BROKERS"), ",") {
 		if b = strings.TrimSpace(b); b != "" {

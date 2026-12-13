@@ -30,6 +30,7 @@ type Item struct {
 	CausationID   string          `json:"causationId,omitempty"`
 	TraceID       string          `json:"traceId,omitempty"`
 	Payload       json.RawMessage `json:"payload,omitempty"`
+	Links         *Links          `json:"links,omitempty"` // only with GRAFANA_BASE_URL
 }
 
 // Mask shows one row with its customer identifiers masked.

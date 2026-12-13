@@ -74,7 +74,7 @@ func newHarness(t *testing.T) harness {
 	t.Helper()
 	v, sign := authntest.New(t)
 	f := &fake{rows: []store.Row{secretRow()}}
-	return harness{api.NewRouter(f, v.Middleware(), slog.New(slog.NewJSONHandler(io.Discard, nil))), f, sign}
+	return harness{api.NewRouter(f, v.Middleware(), slog.New(slog.NewJSONHandler(io.Discard, nil)), ""), f, sign}
 }
 
 func (h harness) do(method, path, role string) *httptest.ResponseRecorder {
