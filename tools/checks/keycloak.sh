@@ -102,4 +102,16 @@ case "$no_pkce" in *invalid_request*) ok "authorization without PKCE is rejected
 with_pkce="$(curl -s -o /dev/null -w '%{http_code}' "$AUTH_URL?$base&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256")"
 assert_eq "authorization with PKCE S256 is accepted" "200" "$with_pkce"
 
+# Sign-up (set up by tools/keycloak/seed-dev-users.sh). A self-registered account is a customer; a throwaway
+# user created through the admin API joins the default group the same way and stands in for the form.
+registration="$(curl -s -o /dev/null -w '%{http_code}' "$REALM_URL/protocol/openid-connect/registrations?$base&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256")"
+assert_eq "the registration page is served" "200" "$registration"
+newbie="smoke-$(uuid)"
+kcadm create users -r seatflow -s "username=$newbie" -s enabled=true -s emailVerified=true \
+  -s "email=$newbie@seatflow.local" -s firstName=New -s lastName=User >/dev/null 2>&1
+kcadm set-password -r seatflow --username "$newbie" --new-password "$DEV_USER_PASSWORD" >/dev/null 2>&1
+has_role "a new account" "$(access_token_for "$newbie")" customer
+newbie_id="$(kcadm get users -r seatflow -q username="$newbie" --fields id --format csv --noquotes | tr -d '\r')"
+kcadm delete "users/$newbie_id" -r seatflow >/dev/null 2>&1
+
 finish
