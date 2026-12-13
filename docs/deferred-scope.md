@@ -61,3 +61,4 @@ Gaps noted while building sub-project 4, not yet decided by the owner:
 ## Wanted by the owner before the project is finished
 
 - Send ticket emails to real addresses. Today all mail goes to MailHog, a local fake inbox. Needs a free SMTP provider, SMTP login and TLS in Notification, and credentials kept only in `deploy/compose/.env`. MailHog stays the default for development and tests. Do it at the end, with sub-project 8.
+- Email verification on website sign-up. Off for now (local demo); add it together with real ticket email, which gives the SMTP setup it needs.
