@@ -1,0 +1,16 @@
+# Single binary, local storage, 24 h of traces.
+server: { http_listen_port: 3200 }
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc: { endpoint: 0.0.0.0:4317 }
+ingester: { max_block_duration: 5m }
+compactor:
+  compaction: { block_retention: 24h }
+storage:
+  trace:
+    backend: local
+    wal: { path: /var/tempo/wal }
+    local: { path: /var/tempo/blocks }
+usage_report: { reporting_enabled: false }

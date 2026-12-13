@@ -17,9 +17,12 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"seatflow/libs/platform/authn"
 	"seatflow/services/seat/internal/api"
 	"seatflow/services/seat/internal/hold"
+	"seatflow/services/seat/internal/metrics"
 	"seatflow/services/seat/internal/reserve"
 )
 
@@ -217,4 +220,26 @@ func TestReservationsEndpoint(t *testing.T) {
 			t.Fatal("rows written while failing closed")
 		}
 	})
+}
+
+func TestReserveOutcomesAreCounted(t *testing.T) {
+	f := newFX(t, 4)
+	env := newJWTEnv(t)
+	h := f.router(env, f.svc)
+	svcTok := env.token(t, "service")
+	expect := func(outcome string, status int, b map[string]any) {
+		t.Helper()
+		c := metrics.ReserveRequests.WithLabelValues(outcome)
+		before := testutil.ToFloat64(c)
+		if rec := post(h, svcTok, b); rec.Code != status {
+			t.Fatalf("%s: %d %s", outcome, rec.Code, rec.Body)
+		}
+		if testutil.ToFloat64(c) != before+1 {
+			t.Errorf("%s not counted", outcome)
+		}
+	}
+	expect("rejected", 400, map[string]any{})
+	f.insertOwned("A3", "someone-else", "PENDING_PAYMENT", 10)
+	expect("conflict", 409, body(f, f.mustHold("u1", "A3"), newBooking()))
+	expect("reserved", 200, body(f, f.mustHold("u2", "A1"), newBooking()))
 }

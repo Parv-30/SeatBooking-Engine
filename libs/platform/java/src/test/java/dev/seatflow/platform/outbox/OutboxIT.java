@@ -7,6 +7,11 @@ import dev.seatflow.events.Actor;
 import dev.seatflow.events.Envelope;
 import dev.seatflow.events.EnvelopeValidator;
 import dev.seatflow.platform.testsupport.MessagingSupport;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanContext;
+import io.opentelemetry.api.trace.TraceFlags;
+import io.opentelemetry.api.trace.TraceState;
+import io.opentelemetry.context.Scope;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -102,6 +107,22 @@ class OutboxIT {
         assertThat(envelope.causationId()).isEqualTo("cause-1");
         assertThat(envelope.traceId()).isEqualTo("4bf92f3577b34da6a3ce929d0e0e4736");
         assertThat(envelope.payload().get("bookingId").asText()).isEqualTo("bk-1");
+    }
+
+    @Test
+    void storesTheTraceparentOfTheSpanThatOwnsTheEvent() {
+        String traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+        var span = SpanContext.create(traceId, "00f067aa0ba902b7", TraceFlags.getSampled(), TraceState.getDefault());
+        MDC.put("traceId", traceId);
+        try (Scope ignored = Span.wrap(span).makeCurrent()) {
+            add(draft("bk-traced"));
+        }
+        add(draft("bk-untraced"));
+
+        String sql = "SELECT traceparent FROM outbox WHERE aggregate_id = ?";
+        assertThat(jdbc.queryForObject(sql, String.class, "bk-traced"))
+                .isEqualTo("00-" + traceId + "-00f067aa0ba902b7-01");
+        assertThat(jdbc.queryForObject(sql, String.class, "bk-untraced")).isNull();
     }
 
     @Test

@@ -1,0 +1,41 @@
+# Traces in from the services (OTLP) to Tempo; logs read from Docker's JSON log files to Loki.
+receivers:
+  otlp:
+    protocols:
+      http: { endpoint: 0.0.0.0:4318 }
+      grpc: { endpoint: 0.0.0.0:4317 }
+  filelog:
+    include: [/var/lib/docker/containers/*/*-json.log]
+    include_file_path: false
+    start_at: end
+    operators:
+      # {"log": "...", "time": "..."}
+      - type: json_parser
+        id: docker
+        timestamp: { parse_from: attributes.time, layout_type: gotime, layout: "2006-01-02T15:04:05.999999999Z07:00" }
+      - { type: filter, expr: 'not (attributes.log matches "^[{]")' } # keep JSON lines only
+      - { type: json_parser, parse_from: attributes.log }
+      - { type: filter, expr: 'attributes.service == nil' } # only SeatFlow services log "service"
+      - { type: move, from: attributes.log, to: body }
+      - { type: move, from: attributes.service, to: 'resource["service.name"]' }
+
+processors:
+  memory_limiter: { check_interval: 1s, limit_mib: 150 }
+  batch: {}
+  # Background polls (outbox relay every 200 ms, sweeps, send workers) and the health and metrics probes would
+  # bury the request traces: a database call with no parent span, and the probe endpoints, are dropped.
+  filter/noise:
+    error_mode: ignore
+    traces:
+      span:
+        - 'parent_span_id.string == "0000000000000000" and attributes["db.system"] != nil'
+        - 'IsMatch(attributes["url.path"], "^/(actuator|healthz|readyz|metrics)")'
+
+exporters:
+  otlp/tempo: { endpoint: "tempo:4317", tls: { insecure: true } }
+  otlphttp/loki: { endpoint: "http://loki:3100/otlp" }
+
+service:
+  pipelines:
+    traces: { receivers: [otlp], processors: [memory_limiter, filter/noise, batch], exporters: [otlp/tempo] }
+    logs: { receivers: [filelog], processors: [memory_limiter, batch], exporters: [otlphttp/loki] }

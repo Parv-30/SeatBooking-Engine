@@ -15,6 +15,8 @@ import (
 
 	"seatflow/libs/events"
 	"seatflow/libs/platform/envx"
+	"seatflow/libs/platform/logx"
+	"seatflow/libs/platform/tracing"
 	"seatflow/services/seat/internal/db/dbtest"
 	"seatflow/services/seat/internal/outbox"
 )
@@ -312,4 +314,54 @@ func TestAddBatchPreparationDoesNotBlockOtherWriters(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*), count(DISTINCT aggregate_seq) FROM outbox`).Scan(&n, &distinct); err != nil || n != 2005 || distinct != 2005 {
 		t.Fatalf("rows %d distinct seq %d (%v): sequences must be unique and gapless", n, distinct, err)
 	}
+}
+
+func TestAddStoresTheTraceparentOfTheEnvelopesTrace(t *testing.T) {
+	pool := dbtest.Pool(t)
+	w := outbox.New()
+	const (
+		traceA = "4bf92f3577b34da6a3ce929d0e0e4736"
+		spanA  = "00-" + traceA + "-00f067aa0ba902b7-01"
+		spanB  = "00-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01"
+	)
+	inTrace := logx.With(context.Background(), traceA, "corr")
+	envelope := func(ctx context.Context, agg string) events.Envelope {
+		e, err := envx.New("seat", "SeatsConfirmed", agg, 0, envx.Actor{ID: "u1", Role: "customer"}, ctx, payload())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	stored := func(agg string, want string) {
+		t.Helper()
+		var got *string
+		if err := pool.QueryRow(context.Background(), `SELECT traceparent FROM outbox WHERE aggregate_id=$1`, agg).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if (want == "" && got != nil) || (want != "" && (got == nil || *got != want)) {
+			t.Fatalf("%s: traceparent %v, want %q", agg, got, want)
+		}
+	}
+	inTx := func(f func(tx pgx.Tx) error) {
+		t.Helper()
+		if err := pgx.BeginFunc(context.Background(), pool, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct{ agg, span, want string }{{"same", spanA, spanA}, {"none", "", ""}, {"other", spanB, ""}} {
+		ctx := tracing.Extract(inTrace, c.span)
+		inTx(func(tx pgx.Tx) error { return w.Add(ctx, tx, envelope(ctx, c.agg), "seat.events", c.agg) })
+		stored(c.agg, c.want)
+	}
+	// The batch writer has no request context: the captured value travels with the item.
+	inTx(func(tx pgx.Tx) error {
+		return w.AddBatch(context.Background(), tx, []outbox.BatchItem{
+			{Env: envelope(inTrace, "batch-same"), Topic: "seat.events", Key: "k", Traceparent: spanA},
+			{Env: envelope(inTrace, "batch-other"), Topic: "seat.events", Key: "k", Traceparent: spanB},
+			{Env: envelope(inTrace, "batch-none"), Topic: "seat.events", Key: "k"},
+		})
+	})
+	stored("batch-same", spanA)
+	stored("batch-other", "")
+	stored("batch-none", "")
 }

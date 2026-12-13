@@ -1,5 +1,11 @@
 name: seatflow
 
+# The SeatFlow services write Docker JSON log files, which the obs collector reads. Docker Desktop may default
+# to the "local" driver, whose files it cannot read.
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "20m", max-file: "3" }
+
 services:
   postgres:
     image: postgres:16.4
@@ -31,7 +37,7 @@ services:
       - pgdata:/var/lib/postgresql/data
       - ./postgres/init:/docker-entrypoint-initdb.d:ro
     # Connections (RFC 0002 section 14.2): Seat 40 + 20 per replica, Keycloak capped at 20, Booking 20,
-    # Payment 20, Notification 5: the default max_connections=100 is too tight.
+    # Payment 20, Notification 5, Audit 10: the default max_connections=100 is too tight.
     command: ["postgres", "-c", "max_connections=200"]
     mem_limit: 768m
     healthcheck:
@@ -151,6 +157,7 @@ services:
   # Seat Service (Go, distroless). Migrates as seat_owner on start, then runs as seat_app.
   # Healthcheck: the binary probes its own /readyz (-healthcheck); the image has no shell or curl.
   seat:
+    logging: *logging
     build:
       context: ../..
       dockerfile: services/seat/Dockerfile
@@ -186,6 +193,9 @@ services:
       FEED_MAX_SOCKETS: ${FEED_MAX_SOCKETS:-20000}
       FEED_MAX_SOCKETS_PER_USER: ${FEED_MAX_SOCKETS_PER_USER:-5}
       FEED_ALLOWED_ORIGINS: ${FEED_ALLOWED_ORIGINS:-}
+      # Tracing: no exporter unless OTEL_ENDPOINT is set (profile obs).
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_ENDPOINT:-}
+      OTEL_TRACES_SAMPLER_ARG: ${OTEL_SAMPLE_RATIO:-1}
     ports:
       - "127.0.0.1:${SEAT_HOST_PORT:-8090}:8080"
     mem_limit: 256m
@@ -199,6 +209,7 @@ services:
 
   # Waiting Room (Go, distroless). Holds the admission PRIVATE key; Seat only gets the public key.
   waiting-room:
+    logging: *logging
     build:
       context: ../..
       dockerfile: services/waiting-room/Dockerfile
@@ -220,6 +231,9 @@ services:
       ADMIT_PER_SEC: ${ADMIT_PER_SEC:-50}
       JOIN_RATE_PER_SEC: ${JOIN_RATE_PER_SEC:-2}
       REDIS_POOL_SIZE: ${WAITING_ROOM_REDIS_POOL_SIZE:-100}
+      # Tracing: no exporter unless OTEL_ENDPOINT is set (profile obs).
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_ENDPOINT:-}
+      OTEL_TRACES_SAMPLER_ARG: ${OTEL_SAMPLE_RATIO:-1}
     ports:
       - "127.0.0.1:${WAITING_ROOM_HOST_PORT:-8091}:8080"
     mem_limit: 128m
@@ -231,9 +245,56 @@ services:
       retries: 20
       start_period: 3s
 
+  # Audit Service (Go, distroless). Migrates as audit_owner on start, then runs as audit_app, which can
+  # only SELECT and INSERT. auditdata keeps files that must live outside the database.
+  audit:
+    logging: *logging
+    build:
+      context: ../..
+      dockerfile: services/audit/Dockerfile
+    image: seatflow/audit:dev
+    profiles: ["core"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      keycloak:
+        condition: service_healthy
+    environment:
+      LISTEN_ADDR: ":8080"
+      AUDIT_DB_URL: postgres://audit_app:${AUDIT_APP_PASSWORD:?AUDIT_APP_PASSWORD must be set}@postgres:5432/${POSTGRES_DB}
+      AUDIT_MIGRATE_DB_URL: postgres://audit_owner:${AUDIT_OWNER_PASSWORD:?AUDIT_OWNER_PASSWORD must be set}@postgres:5432/${POSTGRES_DB}
+      AUDIT_RUN_MIGRATIONS: "1"
+      # Signs the checkpoints of the chain heads (Ed25519, base64); make env generates it.
+      AUDIT_CHECKPOINT_KEY_B64: ${AUDIT_CHECKPOINT_KEY_B64:?AUDIT_CHECKPOINT_KEY_B64 must be set (make env)}
+      KAFKA_BROKERS: kafka:19092
+      KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_HOST_PORT:-8080}/realms/seatflow
+      KEYCLOAK_JWKS_URL: http://keycloak:8080/realms/seatflow/protocol/openid-connect/certs
+      # Tracing: no exporter unless OTEL_ENDPOINT is set (profile obs).
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_ENDPOINT:-}
+      OTEL_TRACES_SAMPLER_ARG: ${OTEL_SAMPLE_RATIO:-1}
+      # Base of the trace and log links in the admin API answers; empty (profile obs off) means no links.
+      GRAFANA_BASE_URL: ${GRAFANA_BASE_URL:-}
+    ports:
+      - "127.0.0.1:${AUDIT_HOST_PORT:-8096}:8080"
+    volumes:
+      - auditdata:/var/lib/audit
+    mem_limit: 128m
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/audit", "-healthcheck"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+      start_period: 5s
+
   # Java services (booking, payment, notification). Flyway migrates as <svc>_owner on start, then the
   # service runs as <svc>_app.
   booking:
+    logging: *logging
     build:
       context: ../..
       dockerfile: services/booking/Dockerfile
@@ -266,7 +327,17 @@ services:
       SEAT_BASE_URL: http://seat:8080
       # Ticket signing key ring (base64 JSON, private keys inside): generated into .env by make env, never committed.
       TICKET_KEYS_JSON_B64: ${TICKET_KEYS_JSON_B64:?run make env to add the ticket signing keys}
-      JAVA_TOOL_OPTIONS: &java-tool-options "-XX:MaxRAMPercentage=60 -XX:+UseSerialGC -Xss512k"
+      # The OpenTelemetry agent is in the image and does nothing unless OTEL_JAVA_ENABLED=true.
+      <<: &java-otel
+        JAVA_TOOL_OPTIONS: "-javaagent:/app/otel.jar -XX:MaxRAMPercentage=60 -XX:+UseSerialGC -Xss512k"
+        OTEL_JAVAAGENT_ENABLED: ${OTEL_JAVA_ENABLED:-false}
+        OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_ENDPOINT:-}
+        OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+        OTEL_METRICS_EXPORTER: none
+        OTEL_LOGS_EXPORTER: none
+        # No span per @Scheduled tick: the sweeps' database calls are then parentless and the collector drops them.
+        OTEL_INSTRUMENTATION_SPRING_SCHEDULING_ENABLED: "false"
+      OTEL_SERVICE_NAME: booking
     ports:
       - "127.0.0.1:${BOOKING_HOST_PORT:-8092}:8080"
     mem_limit: 640m
@@ -281,6 +352,7 @@ services:
       start_period: 40s
 
   payment:
+    logging: *logging
     build:
       context: ../..
       dockerfile: services/payment/Dockerfile
@@ -306,7 +378,8 @@ services:
       PROVIDER_BASE_URL: http://ledger-service:8080
       PROVIDER_API_KEY: ${PROVIDER_API_KEY:?run make env to add the ledger secrets}
       PROVIDER_WEBHOOK_SECRETS: ${PROVIDER_WEBHOOK_SECRETS:?run make env to add the ledger secrets}
-      JAVA_TOOL_OPTIONS: *java-tool-options
+      <<: *java-otel
+      OTEL_SERVICE_NAME: payment
     # provider-edge reaches ledger-service only: no route to the card simulator or the ledger database.
     networks: [default, provider-edge]
     ports:
@@ -318,6 +391,7 @@ services:
     healthcheck: *java-healthcheck
 
   notification:
+    logging: *logging
     build:
       context: ../..
       dockerfile: services/notification/Dockerfile
@@ -340,10 +414,12 @@ services:
       SMTP_HOST: mailhog
       SMTP_PORT: "1025"
       MAIL_FROM: ${MAIL_FROM:-tickets@seatflow.local}
-      JAVA_TOOL_OPTIONS: *java-tool-options
+      <<: *java-otel
+      OTEL_SERVICE_NAME: notification
     ports:
       - "127.0.0.1:${NOTIFICATION_HOST_PORT:-8094}:8080"
-    mem_limit: 384m
+    # 384m left 20 MB free with the OpenTelemetry agent on.
+    mem_limit: 512m
     restart: unless-stopped
     # Longer than the 20 s shutdown phase plus the outbox relay finishing its batch.
     stop_grace_period: 45s
@@ -424,7 +500,7 @@ services:
       LEDGER_WEBHOOK_URL: http://payment:8080/v1/provider/webhooks
       LEDGER_GATEWAY_URL: http://gateway-simulator:8084
       LEDGER_GATEWAY_SERVICE_KEY: ${SIM_SERVICE_KEY:?run make env to add the ledger secrets}
-      JAVA_TOOL_OPTIONS: *java-tool-options
+      JAVA_TOOL_OPTIONS: &java-tool-options "-XX:MaxRAMPercentage=60 -XX:+UseSerialGC -Xss512k"
     networks: [provider, provider-edge]
     mem_limit: 512m
     restart: unless-stopped
@@ -481,6 +557,75 @@ services:
       retries: 20
       start_period: 40s
 
+  # ---- Profile "obs": logs, traces and metrics (make up-obs). Only Grafana and Prometheus are published.
+  # Never run it during a load test. Memory limits add up to 1.2 GB.
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.115.1@sha256:d2da12c4336a79758826700be9e21ecf4a9f7d945b7f8a58ba55ee3fa45427c8
+    profiles: ["obs"]
+    command: ["--config=/etc/otelcol/config.yaml"]
+    # root: Docker's container log files are readable by root only.
+    user: "0:0"
+    volumes:
+      - ./obs/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+    mem_limit: 192m
+    restart: unless-stopped
+
+  tempo:
+    image: grafana/tempo:2.6.1@sha256:ef4384fce6e8ad22b95b243d8fc165628cda655376fd50e7850536ad89d71d50
+    profiles: ["obs"]
+    command: ["-config.file=/etc/tempo.yaml"]
+    # root: the image has no directory of its own user for the data volume.
+    user: "0:0"
+    environment:
+      GOMEMLIMIT: 260MiB
+    volumes:
+      - ./obs/tempo.yaml:/etc/tempo.yaml:ro
+      - tempodata:/var/tempo
+    mem_limit: 320m
+    restart: unless-stopped
+
+  loki:
+    image: grafana/loki:3.3.4@sha256:bca9c442af71724aa96fd353bad9cda93b80c3ad5db299219822d64b0a53ff93
+    profiles: ["obs"]
+    command: ["-config.file=/etc/loki/local-config.yaml", "-reporting.enabled=false"]
+    volumes:
+      - lokidata:/loki
+    mem_limit: 256m
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v3.0.1@sha256:565ee86501224ebbb98fc10b332fa54440b100469924003359edf49cbce374bd
+    profiles: ["obs"]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=24h
+    volumes:
+      - ./obs/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./obs/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports:
+      - "127.0.0.1:${PROMETHEUS_HOST_PORT:-9090}:9090"
+    mem_limit: 192m
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.4.8@sha256:1e440d21d1967dc0a78f914cff15fa5c67af0cb2bde195df442ff4f5bcc64b51
+    profiles: ["obs"]
+    depends_on: [prometheus, loki, tempo]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?run make env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ./obs/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./obs/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:${GRAFANA_HOST_PORT:-3000}:3000"
+    mem_limit: 256m
+    restart: unless-stopped
+
 networks:
   default:
   # All ledger containers.
@@ -492,4 +637,7 @@ volumes:
   pgdata:
   redisdata:
   kafkadata:
+  auditdata:
   ledger-pgdata:
+  tempodata:
+  lokidata:

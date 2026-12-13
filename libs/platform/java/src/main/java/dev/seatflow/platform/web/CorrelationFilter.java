@@ -35,7 +35,11 @@ public class CorrelationFilter extends OncePerRequestFilter {
         if (correlationId == null || !SAFE_ID.matcher(correlationId).matches()) {
             correlationId = Ids.correlationId();
         }
-        String traceId = Ids.fromTraceparent(request.getHeader("traceparent"));
+        // The agent's span first: its trace is the one the backend stores, whatever the header said.
+        String traceId = Traces.currentTraceId();
+        if (traceId == null) {
+            traceId = Ids.fromTraceparent(request.getHeader("traceparent"));
+        }
         MDC.put(CORRELATION_ID, correlationId);
         MDC.put(TRACE_ID, traceId == null ? Ids.traceId() : traceId);
         response.setHeader(HEADER, correlationId);

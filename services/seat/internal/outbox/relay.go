@@ -12,6 +12,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"go.opentelemetry.io/otel/trace"
+
+	"seatflow/libs/platform/tracing"
 )
 
 // Producer is the subset of the Kafka client the relay needs.
@@ -112,6 +115,7 @@ type pending struct {
 	topic   string
 	key     string
 	body    []byte
+	parent  string // traceparent, "" when the row has none
 }
 
 // RunOnce relays one batch and returns the number of rows marked published.
@@ -126,7 +130,7 @@ func (r *Relay) RunOnce(ctx context.Context) (int, error) {
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 
 	rows, err := tx.Query(ctx,
-		`SELECT id, event_id::text, topic, key, body::text FROM outbox
+		`SELECT id, event_id::text, topic, key, body::text, coalesce(traceparent, '') FROM outbox
 		 WHERE published_at IS NULL ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED`, r.cfg.BatchSize)
 	if err != nil {
 		return 0, fmt.Errorf("relay: select: %w", err)
@@ -135,7 +139,7 @@ func (r *Relay) RunOnce(ctx context.Context) (int, error) {
 	for rows.Next() {
 		var p pending
 		var body string
-		if err := rows.Scan(&p.id, &p.eventID, &p.topic, &p.key, &body); err != nil {
+		if err := rows.Scan(&p.id, &p.eventID, &p.topic, &p.key, &body, &p.parent); err != nil {
 			rows.Close()
 			return 0, fmt.Errorf("relay: scan: %w", err)
 		}
@@ -151,15 +155,28 @@ func (r *Relay) RunOnce(ctx context.Context) (int, error) {
 	}
 
 	recs := make([]*kgo.Record, len(batch))
+	var spans []trace.Span
 	for i, p := range batch {
 		recs[i] = &kgo.Record{
 			Topic: p.topic, Key: []byte(p.key), Value: p.body,
 			Headers: []kgo.RecordHeader{{Key: "eventId", Value: []byte(p.eventID)}},
 		}
+		if p.parent == "" {
+			continue
+		}
+		// The publish span continues the request that wrote the row; consumers continue the publish span.
+		sctx, span := tracing.Start(tracing.Extract(ctx, p.parent), "publish "+p.topic, trace.SpanKindProducer)
+		spans = append(spans, span)
+		if tp := tracing.Traceparent(sctx); tp != "" {
+			recs[i].Headers = append(recs[i].Headers, kgo.RecordHeader{Key: "traceparent", Value: []byte(tp)})
+		}
 	}
 	pctx, pcancel := context.WithTimeout(ctx, r.cfg.ProduceTimeout)
 	results := r.prod.ProduceSync(pctx, recs...)
 	pcancel()
+	for _, span := range spans {
+		span.End()
+	}
 
 	// ProduceSync returns results in completion order, not batch order, so map
 	// each result back to its row through the record pointer. Only rows whose

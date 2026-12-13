@@ -13,14 +13,14 @@ E2E_ENV ?= $(CURDIR)/.tmp/e2e.env
 # Compose and reconcile prefer these over the env file, so an exported one could point test-e2e at another stack.
 E2E_CLEAR := POSTGRES_HOST POSTGRES_HOST_PORT POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD REDIS_ADDR REDIS_HOST_PORT \
   REDIS_PASSWORD KAFKA_HOST_PORT KEYCLOAK_HOST_PORT SEAT_HOST_PORT WAITING_ROOM_HOST_PORT BOOKING_HOST_PORT \
-  PAYMENT_HOST_PORT NOTIFICATION_HOST_PORT MAILHOG_HOST_PORT SIM_PUBLIC_HOST_PORT RECONCILE_LEDGER_HOST_PORT \
+  PAYMENT_HOST_PORT NOTIFICATION_HOST_PORT AUDIT_HOST_PORT MAILHOG_HOST_PORT GRAFANA_HOST_PORT PROMETHEUS_HOST_PORT SIM_PUBLIC_HOST_PORT RECONCILE_LEDGER_HOST_PORT \
   SEAT_DB_URL SEAT_APP_PASSWORD RECONCILE_DB_URL RECONCILE_DB_PASSWORD PROVIDER_API_URL PROVIDER_API_KEY \
   RESERVE_HARD_CAP
 RACE ?= -race
-GO_MODULES := libs/events libs/platform services/seat services/waiting-room loadtest tools/reconcile tools/devkeys
-APP_SERVICES := seat waiting-room booking payment notification
+GO_MODULES := libs/events libs/platform services/seat services/waiting-room services/audit loadtest tools/reconcile tools/devkeys
+APP_SERVICES := seat waiting-room booking payment notification audit
 
-.PHONY: test-e2e e2e-run e2e-env e2e-guard help env up up-ledger down reset ps logs smoke smoke-ledger seed-dev-users test test-go test-int test-java lint schema-compat loadtest reconcile
+.PHONY: test-e2e e2e-run e2e-env e2e-guard help env up up-ledger up-obs smoke-obs down reset ps logs smoke smoke-ledger audit-demo seed-dev-users test test-go test-int test-java lint test-alerts schema-compat loadtest reconcile
 
 help: ## list targets
 > @grep -E '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-18s %s\n", $$1, $$2}'
@@ -33,6 +33,7 @@ env: ## create deploy/compose/.env (or SEATFLOW_ENV_FILE) if missing; add genera
 >  if [ "$$p" = 0 ] && [ "$$b" = 0 ]; then go run tools/devkeys/main.go >> "$$f"; \
 >  elif [ "$$p" = 0 ] || [ "$$b" = 0 ]; then echo "ERROR: $$f has only one of ADMISSION_PRIVATE_KEY_B64 / ADMISSION_PUBLIC_KEY_B64; delete both lines and re-run make env" >&2; exit 1; fi; \
 >  grep -q '^TICKET_KEYS_JSON_B64=' "$$f" || go run tools/devkeys/main.go -ticket >> "$$f"; \
+>  grep -q '^AUDIT_CHECKPOINT_KEY_B64=' "$$f" || go run tools/devkeys/main.go -audit >> "$$f"; \
 >  grep -q '^SVC_CLIENT_SECRET=' "$$f" || echo 'SVC_CLIENT_SECRET=change-me-dev-only-svc-secret' >> "$$f"; \
 >  for s in booking payment notification; do v="$${s^^}_CLIENT_SECRET"; \
 >    grep -q "^$$v=" "$$f" || echo "$$v=change-me-dev-only-$$s-client-secret" >> "$$f"; done; \
@@ -45,7 +46,7 @@ env: ## create deploy/compose/.env (or SEATFLOW_ENV_FILE) if missing; add genera
 >  hex() { openssl rand -hex "$$1" | tr -d '\r\n'; }; \
 >  pair() { if has $$1; then add $$2 "$$(val $$1)"; elif has $$2; then add $$1 "$$(val $$2)"; \
 >    else x="$$(hex 32)"; add $$1 "$$3$$x"; add $$2 "$$3$$x"; fi; }; \
->  for v in LEDGER_DB_OWNER_PASSWORD LEDGER_DB_APP_PASSWORD LEDGER_DB_SUPERUSER_PASSWORD SIM_DB_PASSWORD SIM_SERVICE_KEY; do \
+>  for v in GRAFANA_ADMIN_PASSWORD LEDGER_DB_OWNER_PASSWORD LEDGER_DB_APP_PASSWORD LEDGER_DB_SUPERUSER_PASSWORD SIM_DB_PASSWORD SIM_SERVICE_KEY; do \
 >    has $$v || { x="$$(hex 32)"; add $$v "$$x"; }; done; \
 >  pair PROVIDER_API_KEY LEDGER_MERCHANT_SECRET_KEYS sk_test_k1_; \
 >  pair LEDGER_WEBHOOK_SECRETS PROVIDER_WEBHOOK_SECRETS whsec_; \
@@ -59,20 +60,25 @@ up-ledger: env ## core plus the ledger profile (the payment provider), then dev 
 > $(COMPOSE) --profile core --profile ledger up -d --build --wait
 > bash tools/keycloak/seed-dev-users.sh
 
+up-obs: env ## core plus observability (tracing on); add --profile ledger by hand only if memory allows
+> OTEL_ENDPOINT=http://otel-collector:4318 OTEL_JAVA_ENABLED=true GRAFANA_BASE_URL=http://localhost:$${GRAFANA_HOST_PORT:-3000} \
+>   $(COMPOSE) --profile core --profile obs up -d --build --wait
+> bash tools/keycloak/seed-dev-users.sh
+
 seed-dev-users: ## create dev users customer1/customer2/admin1/support1 in Keycloak
 > bash tools/keycloak/seed-dev-users.sh
 
 down: env ## stop the stack (data volumes are kept)
-> $(COMPOSE) --profile core --profile ledger down
+> $(COMPOSE) --profile core --profile ledger --profile obs down
 
 reset: env ## stop the stack and DELETE all data volumes
-> $(COMPOSE) --profile core --profile ledger down -v
+> $(COMPOSE) --profile core --profile ledger --profile obs down -v
 
 ps: env ## show container status
-> $(COMPOSE) --profile core --profile ledger ps
+> $(COMPOSE) --profile core --profile ledger --profile obs ps
 
 logs: env ## follow logs (use SVC=name for one service)
-> $(COMPOSE) --profile core --profile ledger logs -f $(SVC)
+> $(COMPOSE) --profile core --profile ledger --profile obs logs -f $(SVC)
 
 smoke: env ## run infrastructure and service checks against the running stack
 > bash tools/checks/postgres.sh
@@ -84,9 +90,21 @@ smoke: env ## run infrastructure and service checks against the running stack
 > bash tools/checks/booking.sh
 > bash tools/checks/payment.sh
 > bash tools/checks/notification.sh
+> bash tools/checks/audit.sh
+
+smoke-obs: env ## observability checks against the running stack (make up-obs first)
+> bash tools/checks/obs.sh
 
 smoke-ledger: env ## payment provider checks against the running core + ledger stack (make up-ledger first)
 > bash tools/checks/ledger.sh
+
+# The pinned Prometheus image of the obs profile also carries promtool.
+PROMTOOL_IMAGE = $(shell sed -n 's/^ *image: \(prom\/prometheus:.*\)$$/\1/p' deploy/compose/docker-compose.yml)
+test-alerts: ## promtool unit tests of the three alert rules (needs Docker)
+> MSYS_NO_PATHCONV=1 docker run --rm -v "$(CURDIR)/deploy/compose/obs:/r:ro" -w /r --entrypoint promtool $(PROMTOOL_IMAGE) test rules alerts_test.yml
+
+audit-demo: env ## show that a hand-edited audit row is caught (make up and make smoke first); HOLD=seconds keeps the edit
+> bash tools/demo/audit-tamper.sh
 
 test: test-go test-java ## run unit tests in every module
 test-go:
@@ -105,9 +123,10 @@ test-java:
 
 lint: env ## gofmt, go vet, shell syntax and compose validation
 > set -e; for m in $(GO_MODULES); do test -f $$m/go.mod || continue; echo "== $$m"; (cd $$m && go vet ./... && test -z "$$(gofmt -l .)"); done
-> bash -n tools/lib.sh tools/checks/*.sh tools/keycloak/*.sh tools/schema-compat.sh deploy/compose/ledger-postgres/init/*.sh
+> bash -n tools/lib.sh tools/checks/*.sh tools/demo/*.sh tools/keycloak/*.sh tools/schema-compat.sh deploy/compose/ledger-postgres/init/*.sh
 > $(COMPOSE) --profile core --profile tools config -q
 > $(COMPOSE) --profile core --profile ledger config -q
+> $(COMPOSE) --profile core --profile obs config -q
 # The rendered config holds secrets: it is only piped into grep, never printed.
 > $(COMPOSE) --profile core --profile ledger config --services | grep -x ledger-service > /dev/null
 > $(COMPOSE) --profile core --profile ledger config | grep -E '^ +LEDGER_API_LEGACY_ENABLED: "false"$$' > /dev/null
@@ -115,6 +134,7 @@ lint: env ## gofmt, go vet, shell syntax and compose validation
 > $(COMPOSE) -f deploy/compose/docker-compose.loadtest.yml --profile core config -q
 > $(COMPOSE) -f deploy/compose/docker-compose.reconcile.yml --profile core --profile ledger config -q
 > $(COMPOSE) -f deploy/compose/docker-compose.e2e.yml --profile core --profile ledger config -q
+> if docker info > /dev/null 2>&1; then $(MAKE) --no-print-directory test-alerts; else echo "Docker not available: alert rule tests skipped"; fi
 
 test-e2e: ## end-to-end and contract tests plus reconcile on a throwaway stack (project sf-e2e); needs Docker, ~8 GB
 > @case "$(E2E_PROJECT)" in sf-e2e*) ;; *) echo "E2E_PROJECT must start with sf-e2e: test-e2e deletes that project's volumes" >&2; exit 1 ;; esac
@@ -131,9 +151,10 @@ e2e-guard:
 e2e-env: e2e-guard env
 > @f="$(ENV_PATH)"; for kv in POSTGRES_HOST_PORT=15432 REDIS_HOST_PORT=16379 KAFKA_HOST_PORT=19094 KEYCLOAK_HOST_PORT=18080 \
 >  SEAT_HOST_PORT=18090 WAITING_ROOM_HOST_PORT=18091 BOOKING_HOST_PORT=18092 PAYMENT_HOST_PORT=18093 NOTIFICATION_HOST_PORT=18094 \
->  MAILHOG_HOST_PORT=18025 SIM_PUBLIC_HOST_PORT=18095 RECONCILE_LEDGER_HOST_PORT=18097; do \
+>  MAILHOG_HOST_PORT=18025 AUDIT_HOST_PORT=18096 SIM_PUBLIC_HOST_PORT=18095 RECONCILE_LEDGER_HOST_PORT=18097; do \
 >  grep -q "^$${kv%%=*}=" "$$f" || echo "$$kv" >> "$$f"; done
 
+# "//audit" below: Git Bash would rewrite "/audit" into a Windows path; in the container both name the same file.
 # Run through test-e2e only. The checkout flows are reconciled before the contract replay, which leaves provider
 # charges that no booking owns (and SQL-arranged states) that reconciliation must report.
 e2e-run: e2e-env
@@ -141,6 +162,7 @@ e2e-run: e2e-env
 > $(COMPOSE) --profile core --profile ledger down -v --remove-orphans
 > $(MAKE) --no-print-directory up-ledger
 > mvn -B $(MAVEN_ARGS) -Pe2e -pl tests/e2e-checkout -am verify "-Dit.test=!ContractParityIT" -Dfailsafe.failIfNoSpecifiedTests=false
+> $(COMPOSE) --profile core --profile ledger exec -T audit //audit -verify
 > $(MAKE) --no-print-directory reconcile
 > $(MAKE) --no-print-directory reconcile MONEY=1
 > mvn -B $(MAVEN_ARGS) -Pe2e -pl tests/e2e-checkout -am verify -Dit.test=ContractParityIT   # no matching class is a failure

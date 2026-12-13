@@ -11,9 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"seatflow/services/seat/internal/api"
 	"seatflow/services/seat/internal/hold"
 	"seatflow/services/seat/internal/layout"
+	"seatflow/services/seat/internal/metrics"
 	"seatflow/services/seat/internal/redisgate"
 )
 
@@ -961,4 +964,30 @@ func TestIdemKeyHasNoUserKeyCollision(t *testing.T) {
 	if strings.Contains(a, "{S}:a:") {
 		t.Fatal("raw user id must not appear in the key")
 	}
+}
+
+func TestHoldOutcomesAreCounted(t *testing.T) {
+	hs := newHarness(t)
+	count := func(outcome string) float64 { return testutil.ToFloat64(metrics.HoldRequests.WithLabelValues(outcome)) }
+	expect := func(outcome string, do func()) {
+		t.Helper()
+		before := count(outcome)
+		do()
+		if got := count(outcome); got != before+1 {
+			t.Errorf("%s: %v -> %v", outcome, before, got)
+		}
+	}
+	expect("held", func() { hs.post("show1", "u1", validBody()) })
+	expect("conflict", func() { hs.post("shut", "u2", validBody()) })
+	expect("rejected", func() { hs.post("show1", "u3", map[string]any{"seatIds": []string{}, "showVersion": 3}) })
+	expect("unavailable", func() {
+		hs.gen.ok.Store(false)
+		hs.post("show1", "u4", validBody())
+		hs.gen.ok.Store(true)
+	})
+	limited := hold.NewHandlers(nil, hold.NewUserLimiter(0.001, 1, nil))
+	h := router(t, hs.env, limited, nil)
+	req := func() { do(h, "POST", path("show1"), hs.env.token(t, "u5"), nil) }
+	req() // takes the only token; no Idempotency-Key, so the nil service is never reached
+	expect("throttled", req)
 }

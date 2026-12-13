@@ -1,7 +1,7 @@
 // Command devkeys prints fresh Ed25519 keys as KEY=value lines suitable for deploy/compose/.env. Dev only.
 //
 // Without flags it prints the admission-token key pair. With -ticket it prints the ticket signing key ring
-// (TICKET_KEYS_JSON_B64) instead.
+// (TICKET_KEYS_JSON_B64) instead, with -audit the audit checkpoint key (AUDIT_CHECKPOINT_KEY_B64).
 package main
 
 import (
@@ -28,11 +28,15 @@ type ticketRing struct {
 
 func main() {
 	ticket := flag.Bool("ticket", false, "print the ticket signing key ring (TICKET_KEYS_JSON_B64) instead of the admission keys")
+	audit := flag.Bool("audit", false, "print the audit checkpoint signing key (AUDIT_CHECKPOINT_KEY_B64) instead of the admission keys")
 	flag.Parse()
 	var err error
-	if *ticket {
+	switch {
+	case *ticket:
 		err = printTicketRing(os.Stdout)
-	} else {
+	case *audit:
+		err = printAuditKey(os.Stdout)
+	default:
 		err = printAdmission(os.Stdout)
 	}
 	if err != nil {
@@ -48,6 +52,16 @@ func printAdmission(w io.Writer) error {
 	}
 	fmt.Fprintf(w, "ADMISSION_PRIVATE_KEY_B64=%s\n", base64.StdEncoding.EncodeToString(priv))
 	fmt.Fprintf(w, "ADMISSION_PUBLIC_KEY_B64=%s\n", base64.StdEncoding.EncodeToString(pub))
+	return nil
+}
+
+// printAuditKey writes the private key only: the Audit Service derives the public half to verify.
+func printAuditKey(w io.Writer) error {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "AUDIT_CHECKPOINT_KEY_B64=%s\n", base64.StdEncoding.EncodeToString(priv))
 	return nil
 }
 

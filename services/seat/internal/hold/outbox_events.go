@@ -14,6 +14,8 @@ import (
 	"seatflow/libs/events"
 	"seatflow/libs/platform/envx"
 	"seatflow/libs/platform/logx"
+	"seatflow/libs/platform/tracing"
+	"seatflow/services/seat/internal/metrics"
 	"seatflow/services/seat/internal/outbox"
 )
 
@@ -56,6 +58,7 @@ type queued struct {
 	typ, showID, actorID string
 	payload              map[string]any
 	traceID, corrID      string
+	traceparent          string // of the request's span; "" without one
 	at                   time.Time
 }
 
@@ -121,14 +124,17 @@ func (a *AsyncEvents) SeatHoldReleased(ctx context.Context, e SeatHoldReleased) 
 func (a *AsyncEvents) enqueue(ctx context.Context, typ, showID, actorID string, payload map[string]any) {
 	if a.closed.Load() {
 		a.dropped.Add(1) // enqueued after the final drain: nobody will write it
+		metrics.HoldEventsLost.Inc()
 		return
 	}
 	trace, corr := logx.IDs(ctx)
-	item := queued{typ: typ, showID: showID, actorID: actorID, payload: payload, traceID: trace, corrID: corr, at: time.Now().UTC()}
+	item := queued{typ: typ, showID: showID, actorID: actorID, payload: payload, traceID: trace, corrID: corr,
+		traceparent: tracing.Traceparent(ctx), at: time.Now().UTC()}
 	select {
 	case a.q <- item:
 	default:
 		n := a.dropped.Add(1)
+		metrics.HoldEventsLost.Inc()
 		now := time.Now().UnixNano()
 		if last := a.lastWarn.Load(); now-last > int64(10*time.Second) && a.lastWarn.CompareAndSwap(last, now) {
 			a.cfg.Log.Warn("hold event queue full, dropping informational events", "droppedTotal", n, "capacity", a.cfg.Capacity)
@@ -203,6 +209,7 @@ func (a *AsyncEvents) drain(ctx context.Context) {
 	a.closed.Store(true)
 	if n := len(a.q); n > 0 {
 		a.failed.Add(int64(n))
+		metrics.HoldEventsLost.Add(float64(n))
 		a.cfg.Log.Warn("hold event queue not fully flushed at shutdown", "lost", n)
 	}
 }
@@ -212,6 +219,7 @@ func (a *AsyncEvents) write(ctx context.Context, batch []queued) {
 	defer cancel()
 	if err := a.flush(wctx, batch); err != nil {
 		a.failed.Add(int64(len(batch)))
+		metrics.HoldEventsLost.Add(float64(len(batch)))
 		a.cfg.Log.Warn("writing hold events failed, batch dropped", "events", len(batch), "error", err.Error())
 	}
 }
@@ -222,7 +230,7 @@ func writeBatch(ctx context.Context, pool *pgxpool.Pool, w *outbox.Writer, batch
 	// Sort by aggregate (show) so every writer takes the aggregate_seq row locks
 	// in the same order; stable, so events of one show keep their enqueue order.
 	batch = sortedByAggregate(batch)
-	envs := make([]events.Envelope, 0, len(batch))
+	items := make([]outbox.BatchItem, 0, len(batch))
 	for _, it := range batch {
 		env, err := envx.New(eventsProducer, it.typ, it.showID, 0, envx.Actor{ID: it.actorID, Role: "customer"},
 			logx.With(ctx, it.traceID, it.corrID), it.payload)
@@ -234,9 +242,9 @@ func writeBatch(ctx context.Context, pool *pgxpool.Pool, w *outbox.Writer, batch
 			slog.Default().Warn("skipping invalid hold event", "type", it.typ, "error", err.Error())
 			continue
 		}
-		envs = append(envs, env)
+		items = append(items, outbox.BatchItem{Env: env, Topic: eventsTopic, Key: env.AggregateID, Traceparent: it.traceparent})
 	}
-	if len(envs) == 0 {
+	if len(items) == 0 {
 		return nil
 	}
 	tx, err := pool.Begin(ctx)
@@ -244,10 +252,6 @@ func writeBatch(ctx context.Context, pool *pgxpool.Pool, w *outbox.Writer, batch
 		return fmt.Errorf("hold events: begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	items := make([]outbox.BatchItem, len(envs))
-	for i, env := range envs {
-		items[i] = outbox.BatchItem{Env: env, Topic: eventsTopic, Key: env.AggregateID}
-	}
 	// One sequence allocation per show and a single INSERT: the per-show
 	// aggregate_seq lock (shared with reserve/confirm/release) is held for a
 	// couple of round trips, not one per event.

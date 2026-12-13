@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -10,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"go.opentelemetry.io/otel/trace"
 )
 
 var hex32 = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -178,5 +181,21 @@ func TestWriteError(t *testing.T) {
 	}
 	if m["code"] != "SEAT_ALREADY_HELD" || m["message"] != "taken" || m["seatIds"] == nil {
 		t.Fatalf("%v", m)
+	}
+}
+
+func TestTraceIDComesFromTheActiveSpan(t *testing.T) {
+	sc := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: trace.TraceID{1, 2, 3}, SpanID: trace.SpanID{4}, TraceFlags: trace.FlagsSampled})
+	var got string
+	var buf bytes.Buffer
+	h := Middleware(newLog(&buf))(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got, _ = CorrelationFrom(r.Context())
+	}))
+	req := httptest.NewRequest("GET", "/", nil).WithContext(trace.ContextWithSpanContext(context.Background(), sc))
+	req.Header.Set("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if got != sc.TraceID().String() {
+		t.Fatalf("traceId %q", got)
 	}
 }

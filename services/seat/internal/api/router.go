@@ -11,6 +11,7 @@ import (
 	"seatflow/libs/platform/httpx"
 	"seatflow/services/seat/internal/feed"
 	"seatflow/services/seat/internal/hold"
+	"seatflow/services/seat/internal/metrics"
 	"seatflow/services/seat/internal/reserve"
 )
 
@@ -55,6 +56,7 @@ func New(d Deps) http.Handler {
 		mux.Handle("DELETE /internal/v1/reservations/{bookingId}", service(http.HandlerFunc(d.Reserve.Release)))
 	}
 
+	mux.Handle("GET /metrics", metrics.Handler()) // unauthenticated: counts only, the port is loopback
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok"}`))

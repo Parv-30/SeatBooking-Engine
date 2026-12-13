@@ -12,6 +12,7 @@ import dev.seatflow.events.InvalidEnvelopeException;
 import dev.seatflow.events.PayloadValidator;
 import dev.seatflow.platform.web.CorrelationFilter;
 import dev.seatflow.platform.web.Ids;
+import dev.seatflow.platform.web.Traces;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -95,9 +96,9 @@ public class OutboxWriter {
                 Long.class, producer, draft.aggregateId()));
         String body = serialize(withSeq(envelope, seq));
         jdbc.update(
-                "INSERT INTO outbox (event_id, topic, key, aggregate_id, aggregate_seq, body) "
-                        + "VALUES (?, ?, ?, ?, ?, ?::jsonb)",
-                eventId, topic, key, draft.aggregateId(), seq, body);
+                "INSERT INTO outbox (event_id, topic, key, aggregate_id, aggregate_seq, body, traceparent) "
+                        + "VALUES (?, ?, ?, ?, ?, ?::jsonb, ?)",
+                eventId, topic, key, draft.aggregateId(), seq, body, Traces.traceparent(envelope.traceId()));
         return eventId;
     }
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"seatflow/services/waiting-room/internal/metrics"
 	"seatflow/services/waiting-room/internal/queue"
 )
 
@@ -270,6 +271,7 @@ func (s *Scheduler) tickShow(ctx context.Context, show string, now time.Time, lo
 	s.mu.Unlock()
 
 	if res.Leader {
+		metrics.Admitted.Add(float64(len(res.Admitted)))
 		if n := len(res.Admitted) + res.Reaped; n > 0 {
 			log.Info("admission tick", "showId", show, "admitted", len(res.Admitted), "reaped", res.Reaped, "queueSize", res.Size)
 		}

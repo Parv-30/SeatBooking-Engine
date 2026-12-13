@@ -49,3 +49,20 @@ func TestReservationRoutesAllowOnlyListedCallers(t *testing.T) {
 		}
 	}
 }
+
+func TestMetricsAreExposed(t *testing.T) {
+	v, _ := authntest.New(t)
+	h := api.New(api.Deps{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Auth: v, Hold: hold.NewHandlers(nil, nil)})
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	body := w.Body.String()
+	if w.Code != 200 {
+		t.Fatalf("code %d", w.Code)
+	}
+	for _, name := range []string{"seat_hold_requests_total", "seat_hold_duration_seconds_bucket", "seat_reserve_requests_total",
+		"seat_double_booking_prevented_total", "seat_hold_events_lost_total", "seat_feed_dropped_total"} {
+		if !strings.Contains(body, name) {
+			t.Errorf("no %s", name)
+		}
+	}
+}

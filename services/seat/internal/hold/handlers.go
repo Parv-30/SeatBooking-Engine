@@ -7,9 +7,11 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"time"
 
 	"seatflow/libs/platform/authn"
 	"seatflow/libs/platform/httpx"
+	"seatflow/services/seat/internal/metrics"
 )
 
 const (
@@ -51,45 +53,27 @@ func writeReply(w http.ResponseWriter, r Reply) {
 	_, _ = w.Write(r.Body)
 }
 
-// caller authenticates and rate-limits; it writes the response on failure.
-func (h *Handlers) caller(w http.ResponseWriter, r *http.Request) (string, bool) {
+// caller authenticates and rate-limits.
+func (h *Handlers) caller(r *http.Request) (string, *Error) {
 	u, ok := authn.UserFrom(r.Context())
 	if !ok || u.ID == "" {
-		httpx.WriteError(w, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required", nil)
-		return "", false
+		return "", errf(http.StatusUnauthorized, "UNAUTHORIZED", "authentication required")
 	}
 	if allowed, wait := h.lim.Allow(u.ID); !allowed {
-		writeErr(w, &Error{Status: http.StatusTooManyRequests, Code: "TOO_MANY_REQUESTS", Message: "too many requests", RetryAfter: wait})
-		return "", false
+		return "", &Error{Status: http.StatusTooManyRequests, Code: "TOO_MANY_REQUESTS", Message: "too many requests", RetryAfter: wait}
 	}
-	return u.ID, true
+	return u.ID, nil
 }
 
 // Hold handles POST /v1/shows/{showId}/holds.
 func (h *Handlers) Hold(w http.ResponseWriter, r *http.Request) {
-	userID, ok := h.caller(w, r)
-	if !ok {
-		return
+	start := time.Now()
+	reply, e := h.hold(w, r)
+	status := reply.Status
+	if e != nil {
+		status = e.Status
 	}
-	key := r.Header.Get("Idempotency-Key")
-	if key == "" {
-		writeErr(w, errf(http.StatusBadRequest, "IDEMPOTENCY_KEY_REQUIRED", "Idempotency-Key header is required"))
-		return
-	}
-	var body holdBody
-	if e := decodeBody(w, r, &body); e != nil {
-		writeErr(w, e)
-		return
-	}
-	if body.ShowVersion == nil || *body.ShowVersion < 0 {
-		writeErr(w, errf(http.StatusBadRequest, "VALIDATION_ERROR", "showVersion is required"))
-		return
-	}
-	reply, e := h.svc.Hold(r.Context(), HoldRequest{
-		UserID: userID, ShowID: r.PathValue("showId"), IdemKey: key,
-		AdmissionToken: r.Header.Get("X-Admission-Token"),
-		SeatIDs:        body.SeatIDs, ShowVersion: *body.ShowVersion,
-	})
+	metrics.ObserveHold(status, time.Since(start))
 	if e != nil {
 		writeErr(w, e)
 		return
@@ -97,10 +81,34 @@ func (h *Handlers) Hold(w http.ResponseWriter, r *http.Request) {
 	writeReply(w, reply)
 }
 
+func (h *Handlers) hold(w http.ResponseWriter, r *http.Request) (Reply, *Error) {
+	userID, e := h.caller(r)
+	if e != nil {
+		return Reply{}, e
+	}
+	key := r.Header.Get("Idempotency-Key")
+	if key == "" {
+		return Reply{}, errf(http.StatusBadRequest, "IDEMPOTENCY_KEY_REQUIRED", "Idempotency-Key header is required")
+	}
+	var body holdBody
+	if e := decodeBody(w, r, &body); e != nil {
+		return Reply{}, e
+	}
+	if body.ShowVersion == nil || *body.ShowVersion < 0 {
+		return Reply{}, errf(http.StatusBadRequest, "VALIDATION_ERROR", "showVersion is required")
+	}
+	return h.svc.Hold(r.Context(), HoldRequest{
+		UserID: userID, ShowID: r.PathValue("showId"), IdemKey: key,
+		AdmissionToken: r.Header.Get("X-Admission-Token"),
+		SeatIDs:        body.SeatIDs, ShowVersion: *body.ShowVersion,
+	})
+}
+
 // Renew handles POST /v1/shows/{showId}/holds/{holdId}/renew.
 func (h *Handlers) Renew(w http.ResponseWriter, r *http.Request) {
-	userID, ok := h.caller(w, r)
-	if !ok {
+	userID, e := h.caller(r)
+	if e != nil {
+		writeErr(w, e)
 		return
 	}
 	reply, e := h.svc.Renew(r.Context(), userID, r.PathValue("showId"), r.PathValue("holdId"))
@@ -113,8 +121,9 @@ func (h *Handlers) Renew(w http.ResponseWriter, r *http.Request) {
 
 // Release handles DELETE /v1/shows/{showId}/holds/{holdId}.
 func (h *Handlers) Release(w http.ResponseWriter, r *http.Request) {
-	userID, ok := h.caller(w, r)
-	if !ok {
+	userID, e := h.caller(r)
+	if e != nil {
+		writeErr(w, e)
 		return
 	}
 	if e := h.svc.Release(r.Context(), userID, r.PathValue("showId"), r.PathValue("holdId")); e != nil {
