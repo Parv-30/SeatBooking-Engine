@@ -164,6 +164,22 @@ class ResourceServerTest {
     }
 
     @Test
+    void metricsNeedNoTokenButOtherActuatorPathsDo() {
+        try (var exposed = TestWebApp.start(new Class<?>[0], with(issuer.securityProperties(),
+                "management.endpoints.web.exposure.include=health,prometheus,env"))) {
+            assertThat(send(exposed, "GET", "/actuator/prometheus", null).statusCode()).isEqualTo(200);
+            assertThat(send(exposed, "POST", "/actuator/prometheus", null).statusCode()).isEqualTo(401);
+            assertThat(send(exposed, "GET", "/actuator/env", null).statusCode()).isEqualTo(401);
+        }
+    }
+
+    private static String[] with(String[] properties, String extra) {
+        var all = new java.util.ArrayList<>(List.of(properties));
+        all.add(extra);
+        return all.toArray(String[]::new);
+    }
+
+    @Test
     void unknownKeyIdsDoNotDriveTheKeyServer() {
         try (var other = new TestIssuer();
                 var fresh = TestWebApp.start(new Class<?>[0], other.securityProperties())) {

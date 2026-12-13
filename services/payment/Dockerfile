@@ -16,6 +16,11 @@ COPY services/booking/pom.xml services/booking/
 COPY services/payment/pom.xml services/payment/
 COPY services/notification/pom.xml services/notification/
 RUN mvn -B -q dependency:go-offline
+# OpenTelemetry Java agent (off unless OTEL_JAVAAGENT_ENABLED=true). It must not be older than the
+# opentelemetry-api the Spring Boot BOM resolves. -N: once, not per module; -C: a bad checksum fails the build.
+ARG OTEL_AGENT_VERSION=2.34.0
+RUN mvn -B -q -C -N dependency:copy -Dartifact=io.opentelemetry.javaagent:opentelemetry-javaagent:${OTEL_AGENT_VERSION} \
+    -DoutputDirectory=/agent -Dmdep.stripVersion=true
 COPY libs/events/schema/ libs/events/schema/
 COPY libs/events/java/src/ libs/events/java/src/
 COPY libs/platform/java/src/ libs/platform/java/src/
@@ -31,6 +36,7 @@ RUN apk upgrade --no-cache sqlite-libs
 RUN apk upgrade --no-cache busybox busybox-binsh ssl_client libcrypto3 libssl3 openssl
 RUN addgroup -S -g 10001 app && adduser -S -D -H -u 10001 -G app app
 COPY --from=build /src/services/payment/target/app.jar /app/app.jar
+COPY --from=build /agent/opentelemetry-javaagent.jar /app/otel.jar
 USER 10001:10001
 EXPOSE 8080
 ENTRYPOINT ["java", "-jar", "/app/app.jar"]

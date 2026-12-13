@@ -122,6 +122,19 @@ class OutboxRelayIT {
     }
 
     @Test
+    void relaysTheStoredTraceparentAsAHeader() {
+        String traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        write(app, "bk-traced");
+        jdbc.update("UPDATE outbox SET traceparent = ?", traceparent);
+        write(app, "bk-untraced");
+
+        assertThat(relay().runOnce()).isEqualTo(2);
+
+        var records = read(KAFKA.getBootstrapServers(), topic, 2, Duration.ofSeconds(20));
+        assertThat(records).extracting(r -> header(r, "traceparent")).containsExactlyInAnyOrder(traceparent, null);
+    }
+
+    @Test
     void aFailureBetweenAckAndMarkRedeliversTheSameEventId() {
         UUID id = write(app, "bk-redeliver");
         OutboxRelay failing = relay();

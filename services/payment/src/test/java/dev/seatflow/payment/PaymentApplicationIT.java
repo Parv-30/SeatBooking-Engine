@@ -77,12 +77,13 @@ class PaymentApplicationIT {
     void migrationsApplyAsOwnerAndASecondStartChangesNothing() throws SQLException {
         start().close();
         List<String> history = history();
-        assertThat(history).hasSize(5);
+        assertThat(history).hasSize(6);
         assertThat(history.get(0)).startsWith("1|messaging|true|");
         assertThat(history.get(1)).startsWith("2|protect schema history|true|");
         assertThat(history.get(2)).startsWith("3|payment|true|");
         assertThat(history.get(3)).startsWith("4|refund slow alert|true|");
         assertThat(history.get(4)).startsWith("5|refund retry key|true|");
+        assertThat(history.get(5)).startsWith("6|outbox traceparent|true|");
         assertThat(asAdmin("SELECT tablename || ':' || tableowner FROM pg_tables WHERE schemaname = '"
                 + SERVICE + "' ORDER BY tablename"))
                 .containsExactly(
@@ -206,7 +207,8 @@ class PaymentApplicationIT {
         try (ConfigurableApplicationContext app = start()) {
             assertThat(app.getBean(HikariDataSource.class).getMaximumPoolSize()).isEqualTo(POOL_SIZE);
             assertThat(app.getEnvironment().getProperty("server.shutdown")).isEqualTo("graceful");
-            assertThat(app.getBean(PathMappedEndpoints.class).getAllRootPaths()).containsExactly("health");
+            assertThat(app.getBean(PathMappedEndpoints.class).getAllRootPaths())
+                    .containsExactlyInAnyOrder("health", "prometheus");
             assertThat(output.getOut().lines().filter(line -> line.contains("\"message\":\"Started ")))
                     .isNotEmpty()
                     .allSatisfy(line -> assertThat(line).startsWith("{").contains("\"service\":\"" + SERVICE + "\""));

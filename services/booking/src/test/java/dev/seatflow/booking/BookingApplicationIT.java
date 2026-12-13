@@ -78,7 +78,7 @@ class BookingApplicationIT {
     void migrationsApplyAsOwnerAndASecondStartChangesNothing() throws SQLException {
         start().close();
         List<String> history = history();
-        assertThat(history).hasSize(7);
+        assertThat(history).hasSize(8);
         assertThat(history.get(0)).startsWith("1|messaging|true|");
         assertThat(history.get(1)).startsWith("2|protect schema history|true|");
         assertThat(history.get(2)).startsWith("3|booking|true|");
@@ -86,6 +86,7 @@ class BookingApplicationIT {
         assertThat(history.get(4)).startsWith("5|one live ticket per seat|true|");
         assertThat(history.get(5)).startsWith("6|sweep state|true|");
         assertThat(history.get(6)).startsWith("7|refund obligation sweep|true|");
+        assertThat(history.get(7)).startsWith("8|outbox traceparent|true|");
         assertThat(asAdmin("SELECT tablename || ':' || tableowner FROM pg_tables WHERE schemaname = '"
                 + SERVICE + "' ORDER BY tablename"))
                 .containsExactly(
@@ -136,7 +137,8 @@ class BookingApplicationIT {
         try (ConfigurableApplicationContext app = start()) {
             assertThat(app.getBean(HikariDataSource.class).getMaximumPoolSize()).isEqualTo(POOL_SIZE);
             assertThat(app.getEnvironment().getProperty("server.shutdown")).isEqualTo("graceful");
-            assertThat(app.getBean(PathMappedEndpoints.class).getAllRootPaths()).containsExactly("health");
+            assertThat(app.getBean(PathMappedEndpoints.class).getAllRootPaths())
+                    .containsExactlyInAnyOrder("health", "prometheus");
             assertThat(output.getOut().lines().filter(line -> line.contains("\"message\":\"Started ")))
                     .isNotEmpty()
                     .allSatisfy(line -> assertThat(line).startsWith("{").contains("\"service\":\"" + SERVICE + "\""));

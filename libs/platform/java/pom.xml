@@ -50,6 +50,16 @@
       <artifactId>spring-boot-starter-actuator</artifactId>
     </dependency>
 
+    <!-- trace ids of the current span (API only: the Java agent supplies the SDK) and /actuator/prometheus -->
+    <dependency>
+      <groupId>io.opentelemetry</groupId>
+      <artifactId>opentelemetry-api</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.micrometer</groupId>
+      <artifactId>micrometer-registry-prometheus</artifactId>
+    </dependency>
+
     <!-- circuit breakers and bulkheads on outbound calls (project-rules.md section 8); the Boot 4 starter -->
     <dependency>
       <groupId>io.github.resilience4j</groupId>

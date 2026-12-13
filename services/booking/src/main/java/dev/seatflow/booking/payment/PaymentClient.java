@@ -10,12 +10,14 @@ import dev.seatflow.booking.policy.PolicySource;
 import dev.seatflow.platform.security.ServiceTokenProvider;
 import dev.seatflow.platform.security.TokenUnavailableException;
 import dev.seatflow.platform.web.CorrelationFilter;
+import dev.seatflow.platform.web.Traces;
 import io.github.resilience4j.bulkhead.Bulkhead;
 import io.github.resilience4j.bulkhead.BulkheadFullException;
 import io.github.resilience4j.bulkhead.BulkheadRegistry;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import io.opentelemetry.context.Scope;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -25,7 +27,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -33,7 +34,6 @@ import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
@@ -63,7 +63,6 @@ public class PaymentClient implements PolicySource {
     private static final Set<String> NO_PAYMENT = Set.of("BOOKING_CLOSED", "PAY_BY_EXPIRED");
     /** A peer's error code is kept (logs, saga_state) only in this shape, so it cannot echo anything of the request. */
     private static final Pattern ERROR_CODE = Pattern.compile("[A-Z][A-Z0-9_]{0,63}");
-    private static final Pattern TRACE_ID = Pattern.compile("[0-9a-f]{32}");
 
     /** One classified HTTP answer; {@code code} is the body's {@code code} (shape checked) or null. */
     private record Answer(int status, String code, JsonNode body) {
@@ -209,10 +208,9 @@ public class PaymentClient implements PolicySource {
         if (correlationId != null && !correlationId.isBlank()) {
             builder.header(CorrelationFilter.HEADER, correlationId);
         }
-        String traceId = MDC.get(CorrelationFilter.TRACE_ID);
-        if (traceId != null && TRACE_ID.matcher(traceId).matches()) {
-            builder.header("traceparent", "00-" + traceId + "-"
-                    + HexFormat.of().toHexDigits(ThreadLocalRandom.current().nextLong() | 1L) + "-01");
+        String traceparent = Traces.headerWithoutSpan(MDC.get(CorrelationFilter.TRACE_ID));
+        if (traceparent != null) {
+            builder.header("traceparent", traceparent);
         }
         return builder;
     }
@@ -223,7 +221,7 @@ public class PaymentClient implements PolicySource {
      */
     private Answer exchange(Supplier<HttpRequest> request) {
         Callable<Answer> call = () -> {
-            HttpResponse<byte[]> response = await(http.sendAsync(request.get(), info -> new CappedBody(MAX_BODY_CHARS)));
+            HttpResponse<byte[]> response = await(dispatch(request.get(), info -> new CappedBody(MAX_BODY_CHARS)));
             JsonNode body = null;
             if (response.body() != null && response.body().length > 0) {
                 try {
@@ -281,12 +279,23 @@ public class PaymentClient implements PolicySource {
         if (correlationId != null && !correlationId.isBlank()) {
             builder.header(CorrelationFilter.HEADER, correlationId);
         }
+        String traceparent = Traces.headerWithoutSpan(MDC.get(CorrelationFilter.TRACE_ID));
+        if (traceparent != null) {
+            builder.header("traceparent", traceparent);
+        }
         return builder.build();
     }
 
     /** {@code HttpRequest.timeout} ends at the headers; this bounds the body too. */
     private HttpResponse<String> send(HttpRequest built) throws IOException, InterruptedException {
-        return await(http.sendAsync(built, HttpResponse.BodyHandlers.ofString()));
+        return await(dispatch(built, HttpResponse.BodyHandlers.ofString()));
+    }
+
+    /** Every exchange starts here, so that the agent continues the trace id this work belongs to. */
+    private <T> CompletableFuture<HttpResponse<T>> dispatch(HttpRequest built, HttpResponse.BodyHandler<T> body) {
+        try (Scope ignored = Traces.join(MDC.get(CorrelationFilter.TRACE_ID))) {
+            return http.sendAsync(built, body);
+        }
     }
 
     private <T> HttpResponse<T> await(CompletableFuture<HttpResponse<T>> future)

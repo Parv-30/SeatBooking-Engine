@@ -2,6 +2,11 @@ package dev.seatflow.platform.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanContext;
+import io.opentelemetry.api.trace.TraceFlags;
+import io.opentelemetry.api.trace.TraceState;
+import io.opentelemetry.context.Scope;
 import jakarta.servlet.FilterChain;
 import java.util.ArrayList;
 import org.junit.jupiter.api.Test;
@@ -31,6 +36,16 @@ class CorrelationFilterTest {
         assertThat(MDC.get("correlationId")).isNull();
         assertThat(MDC.get("traceId")).isNull();
         return new Seen(seen.get(0), seen.get(1), response.getHeader("X-Correlation-Id"));
+    }
+
+    @Test
+    void theTraceIdOfTheCurrentSpanWinsOverTheHeader() throws Exception {
+        String traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+        var span = SpanContext.create(traceId, "00f067aa0ba902b7", TraceFlags.getSampled(), TraceState.getDefault());
+        try (Scope ignored = Span.wrap(span).makeCurrent()) {
+            Seen seen = run("traceparent", "00-" + "a".repeat(32) + "-" + "b".repeat(16) + "-01");
+            assertThat(seen.traceId()).isEqualTo(traceId);
+        }
     }
 
     @Test
