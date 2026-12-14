@@ -9,6 +9,7 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -19,7 +20,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** A show added by hand. Insert-only, like the seeded ones; the request's key is the show id. */
+/** A show added or cancelled by hand. A new one is insert-only like the seeded ones; the request's key is its id. */
 @Component
 public class AdminShows {
 
@@ -28,6 +29,10 @@ public class AdminShows {
 
     public record NewShow(UUID showId, UUID movieId, String screenId, Instant startsAt, boolean hot,
             Map<String, Long> prices) {}
+
+    /** A show that has not started, as the console lists it. */
+    public record ListedShow(UUID showId, String movieTitle, String venueName, String screenName, String venueTz,
+            Instant startsAt, boolean cancelled) {}
 
     /** No two shows of one screen start closer than this. */
     static final Duration GAP = Duration.ofHours(3);
@@ -56,6 +61,42 @@ public class AdminShows {
                             rs.getString("city"), rs.getString("timezone"),
                             tiers == null ? List.of() : List.of((String[]) tiers.getArray()));
                 });
+    }
+
+    /** The shows of one day (in the venue's time) that have not started, cancelled ones included. */
+    public List<ListedShow> upcoming(LocalDate day) {
+        return jdbc.query("SELECT s.show_id, m.title, v.name AS venue, sc.name AS screen, v.timezone, s.starts_at, "
+                + "s.cancelled_at IS NOT NULL AS cancelled FROM show s JOIN movie m ON m.movie_id = s.movie_id "
+                + "JOIN screen sc ON sc.screen_id = s.screen_id JOIN venue v ON v.venue_id = sc.venue_id "
+                + "WHERE s.starts_at > ? AND (s.starts_at AT TIME ZONE v.timezone)::date = ? "
+                + "ORDER BY s.starts_at, s.show_id LIMIT 200",
+                (rs, n) -> new ListedShow(rs.getObject("show_id", UUID.class), rs.getString("title"),
+                        rs.getString("venue"), rs.getString("screen"), rs.getString("timezone"),
+                        rs.getTimestamp("starts_at").toInstant(), rs.getBoolean("cancelled")),
+                Timestamp.from(clock.instant()), day);
+    }
+
+    /**
+     * Cancels a show that has not started and tells the other services. Repeating it changes nothing but sends the event
+     * again, with the same version: the operator's answer to a lost one.
+     */
+    public void cancel(UUID showId, String reason, Actor admin) {
+        tx.executeWithoutResult(status -> {
+            var row = jdbc.queryForList(
+                    "SELECT starts_at, cancelled_at, show_version FROM show WHERE show_id = ? FOR UPDATE", showId)
+                    .stream().findFirst().orElseThrow(() -> new ApiException(404, "SHOW_NOT_FOUND"));
+            long version = ((Number) row.get("show_version")).longValue();
+            if (row.get("cancelled_at") == null) {
+                if (!((Timestamp) row.get("starts_at")).toInstant().isAfter(clock.instant())) {
+                    throw new ApiException(409, "SHOW_STARTED");
+                }
+                version++;
+                jdbc.update("UPDATE show SET cancelled_at = ?, show_version = ? WHERE show_id = ?",
+                        Timestamp.from(clock.instant()), version, showId);
+            }
+            outbox.add(new EventDraft("ShowCancelled", showId.toString(), admin, null,
+                    ShowSeeder.cancelledPayload(showId, version, reason)), ShowSeeder.TOPIC, showId.toString());
+        });
     }
 
     public void create(NewShow show, Actor admin) {

@@ -17,7 +17,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.stereotype.Repository;
 
-/** Read queries over the Catalog tables. Lists hold only shows that can still be booked. */
+/** Read queries over the Catalog tables. Lists hold only shows that can still be booked: not cancelled. */
 @Repository
 public class BrowseQueries {
 
@@ -42,7 +42,7 @@ public class BrowseQueries {
             String currency, long minPricePaise, long maxPricePaise, String posterUrl) {}
 
     public record ShowDetail(ShowView show, Map<String, Long> prices, List<SeedPlan.Seat> seats,
-            String attribution) {}
+            String attribution, boolean cancelled) {}
 
     public record MovieDetail(MovieView movie, String attribution) {}
 
@@ -83,9 +83,12 @@ public class BrowseQueries {
 
     /** Also past the booking cutoff: a link to a show keeps working. */
     public Optional<ShowDetail> show(UUID id) {
-        return jdbc.query("SELECT " + SHOW_COLUMNS + FROM + " WHERE s.show_id = ?", (rs, i) -> show(rs), id)
+        record Found(Sourced<ShowView> row, boolean cancelled) {}
+        return jdbc.query("SELECT " + SHOW_COLUMNS + ", s.cancelled_at IS NOT NULL AS cancelled" + FROM
+                + " WHERE s.show_id = ?", (rs, i) -> new Found(show(rs), rs.getBoolean("cancelled")), id)
                 .stream().findFirst()
-                .map(row -> {
+                .map(found -> {
+                    Sourced<ShowView> row = found.row();
                     Map<String, Long> prices = new LinkedHashMap<>();
                     jdbc.query("SELECT tier, price_paise FROM show_price WHERE show_id = ? ORDER BY price_paise DESC",
                             (RowCallbackHandler) rs -> prices.put(rs.getString(1), rs.getLong(2)), id);
@@ -94,7 +97,7 @@ public class BrowseQueries {
                             + "ORDER BY t.row_label, t.seat_number",
                             (rs, i) -> new SeedPlan.Seat(rs.getString(1), rs.getString(2), rs.getInt(3),
                                     rs.getString(4)), id);
-                    return new ShowDetail(row.view(), prices, seats, attribution(row.source()));
+                    return new ShowDetail(row.view(), prices, seats, attribution(row.source()), found.cancelled());
                 });
     }
 
@@ -119,7 +122,7 @@ public class BrowseQueries {
     }
 
     private String where(SearchFilter f, List<Object> args) {
-        StringBuilder sql = new StringBuilder(" WHERE s.booking_cutoff > ?");
+        StringBuilder sql = new StringBuilder(" WHERE s.booking_cutoff > ? AND s.cancelled_at IS NULL");
         args.add(Timestamp.from(clock.instant()));
         if (f.q() != null && !f.q().isBlank()) {
             String query = f.tsQuery();

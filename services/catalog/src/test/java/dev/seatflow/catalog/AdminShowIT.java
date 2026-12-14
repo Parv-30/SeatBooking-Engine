@@ -176,6 +176,136 @@ class AdminShowIT {
         assertThat(count("SELECT count(*) FROM outbox WHERE body->>'type' = 'AdminViewed'")).isPositive();
     }
 
+    private static HttpResponse<String> cancel(String showId, String reason) throws Exception {
+        return send("POST", "/admin/v1/catalog/shows/" + showId + "/cancel",
+                issuer.token("admin", "seatflow-admin"), key(), "{\"reasonCode\":\"" + reason + "\"}");
+    }
+
+    private static int events(String type, String showId) {
+        return count("SELECT count(*) FROM outbox WHERE body->>'type' = ? AND body->>'aggregateId' = ?", type, showId);
+    }
+
+    private static HttpResponse<String> publicGet(String path) throws Exception {
+        String port = app.getEnvironment().getProperty("local.server.port");
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            return client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).build(),
+                    HttpResponse.BodyHandlers.ofString());
+        }
+    }
+
+    @Test
+    void anAdminCancelsAShowAndMayTellTheOthersAgain() throws Exception {
+        String show = key();
+        assertThat(post(show, show("blr-orbit-1", at(7), PRICES)).statusCode()).isEqualTo(201);
+        assertThat(publicGet("/v1/shows/" + show).body()).contains("\"cancelled\":false");
+
+        var reply = cancel(show, "VENUE_CANCELLED");
+
+        assertThat(reply.statusCode()).as(reply.body()).isEqualTo(200);
+        assertThat(reply.body()).contains(show);
+        var cancelledAt = jdbc.queryForObject("SELECT cancelled_at FROM show WHERE show_id = ?::uuid",
+                java.sql.Timestamp.class, show);
+        assertThat(cancelledAt).isNotNull();
+        assertThat(count("SELECT show_version FROM show WHERE show_id = ?::uuid", show)).isEqualTo(2);
+        assertThat(count("SELECT count(*) FROM outbox WHERE body->>'type' = 'ShowCancelled' "
+                + "AND body->'actor'->>'role' = 'admin' AND body->>'aggregateId' = ? "
+                + "AND body->'payload'->>'showVersion' = '2' "
+                + "AND body->'payload'->>'reason' = 'VENUE_CANCELLED' AND topic = 'catalog.events'", show))
+                .isEqualTo(1);
+
+        // the repeat is the way to send a lost event again: nothing changes but one more event
+        assertThat(cancel(show, "VENUE_CANCELLED").statusCode()).isEqualTo(200);
+        assertThat(jdbc.queryForObject("SELECT cancelled_at FROM show WHERE show_id = ?::uuid",
+                java.sql.Timestamp.class, show)).isEqualTo(cancelledAt);
+        assertThat(count("SELECT show_version FROM show WHERE show_id = ?::uuid", show)).isEqualTo(2);
+        assertThat(count("SELECT count(*) FROM outbox WHERE body->>'type' = 'ShowCancelled' "
+                + "AND body->>'aggregateId' = ? AND body->'payload'->>'showVersion' = '2'", show)).isEqualTo(2);
+
+        assertThat(publicGet("/v1/shows?size=50&date=" + LocalDate.now(ZONE).plusDays(7)).body())
+                .doesNotContain(show);
+        assertThat(publicGet("/v1/shows/" + show).body()).contains("\"cancelled\":true");
+        assertThat(send("GET", "/internal/v1/shows/" + show + "/pricing",
+                issuer.token("service", "seatflow-booking"), null, null).body()).contains("\"status\":\"CANCELLED\"");
+    }
+
+    @Test
+    void anAdminSeesTheCancelledShowsOfADayAndTheReadIsRecorded() throws Exception {
+        String off = key();
+        String on = key();
+        assertThat(post(off, show("blr-orbit-1", at(8), PRICES)).statusCode()).isEqualTo(201);
+        assertThat(post(on, show("blr-orbit-2", at(8), PRICES)).statusCode()).isEqualTo(201);
+        assertThat(cancel(off, "VENUE_CANCELLED").statusCode()).isEqualTo(200);
+        String admin = issuer.token("admin", "seatflow-admin");
+
+        var reply = send("GET", "/admin/v1/catalog/shows?date=" + LocalDate.now(ZONE).plusDays(8), admin, null, null);
+
+        assertThat(reply.statusCode()).as(reply.body()).isEqualTo(200);
+        var list = new com.fasterxml.jackson.databind.ObjectMapper().readTree(reply.body());
+        var byId = new java.util.HashMap<String, com.fasterxml.jackson.databind.JsonNode>();
+        list.forEach(item -> byId.put(item.path("showId").asText(), item));
+        assertThat(byId.get(off).path("cancelled").asBoolean()).isTrue();
+        assertThat(byId.get(on).path("cancelled").asBoolean()).isFalse();
+        assertThat(byId.get(on).path("movieTitle").asText()).isEqualTo("Admin IT");
+        assertThat(byId.get(on).path("venueName").asText()).isNotBlank();
+        assertThat(byId.get(on).path("screenName").asText()).isNotBlank();
+        assertThat(byId.get(on).path("venueTz").asText()).isEqualTo("Asia/Kolkata");
+        assertThat(byId.get(on).path("startsAt").asText()).isEqualTo(at(8).toString());
+        assertThat(count("SELECT count(*) FROM outbox WHERE body->>'type' = 'AdminViewed' "
+                + "AND body->'payload'->>'action' = 'ListShows'")).isPositive();
+        assertThat(send("GET", "/admin/v1/catalog/shows?date=soon", admin, null, null).body())
+                .contains("INVALID_REQUEST");
+    }
+
+    @Test
+    void whatCannotBeCancelledIsRefused() throws Exception {
+        String show = key();
+        assertThat(post(show, show("blr-orbit-1", at(10), PRICES)).statusCode()).isEqualTo(201);
+        String path = "/admin/v1/catalog/shows/" + show + "/cancel";
+        String admin = issuer.token("admin", "seatflow-admin");
+        String body = "{\"reasonCode\":\"VENUE_CANCELLED\"}";
+
+        var stale = send("POST", path, issuer.token("admin", "seatflow-admin", Instant.now().minusSeconds(600)),
+                key(), body);
+        assertThat(stale.statusCode()).isEqualTo(403);
+        assertThat(stale.body()).contains("REAUTH_REQUIRED");
+        assertThat(send("POST", path, admin, null, body).body()).contains("IDEMPOTENCY_KEY_REQUIRED");
+        for (String bad : new String[] {"{}", "{\"reasonCode\":\"two words\"}", "{\"reasonCode\":7}", "{"}) {
+            assertThat(send("POST", path, admin, key(), bad).body()).as(bad).contains("INVALID_REQUEST");
+        }
+        assertThat(send("POST", path, issuer.token("customer", "seatflow-web"), key(), body).statusCode())
+                .isEqualTo(403);
+        assertThat(count("SELECT count(*) FROM outbox WHERE body->>'type' = 'AdminActionDenied'")).isPositive();
+        for (String unknown : new String[] {key(), "nope"}) {
+            var reply = cancel(unknown, "VENUE_CANCELLED");
+            assertThat(reply.statusCode()).isEqualTo(404);
+            assertThat(reply.body()).contains("SHOW_NOT_FOUND");
+        }
+        assertThat(events("ShowCancelled", show)).isZero();
+
+        jdbc.update("UPDATE show SET starts_at = now() - interval '1 minute' WHERE show_id = ?::uuid", show);
+        var started = cancel(show, "VENUE_CANCELLED");
+        assertThat(started.statusCode()).isEqualTo(409);
+        assertThat(started.body()).contains("SHOW_STARTED");
+        assertThat(count("SELECT count(*) FROM show WHERE show_id = ?::uuid AND cancelled_at IS NULL "
+                + "AND show_version = 1", show)).isEqualTo(1);
+    }
+
+    @Test
+    void aRepublishNeverReopensACancelledShow() throws Exception {
+        String show = key();
+        assertThat(post(show, show("blr-orbit-2", at(11), PRICES)).statusCode()).isEqualTo(201);
+        assertThat(cancel(show, "VENUE_CANCELLED").statusCode()).isEqualTo(200);
+        int upserts = events("ShowUpserted", show);
+
+        app.getBean(ShowSeeder.class).republish();
+
+        assertThat(events("ShowUpserted", show)).isEqualTo(upserts);
+        assertThat(count("SELECT count(*) FROM outbox WHERE body->>'type' = 'ShowCancelled' "
+                + "AND body->>'aggregateId' = ? AND body->'payload'->>'reason' = 'REPUBLISH' "
+                + "AND body->'payload'->>'showVersion' = '2' AND body->'actor'->>'role' = 'system'", show))
+                .isEqualTo(1);
+    }
+
     @Test
     void anyoneElseIsRefusedAndAudited() throws Exception {
         String key = key();
