@@ -18,3 +18,4 @@ RELEASED,-,-,-,-,-,-,-,-,-,-,-,B19,-,-
 REFUND_CREATED,!,!,-,-,!,!,B20,B20,B20,-,-,m,m,B20
 REFUND_SETTLED,!,!,-,-,!,!,B22,B22,B22,B22,-,m,m,B22
 REFUND_OTHER,!,!,-,-,!,!,m,m,m,m,-,m,m,m
+SHOW_CANCELLED,-,-,B9|B12,B12,-,B17,-,-,-,-,-,-,-,-

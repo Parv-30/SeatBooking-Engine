@@ -21,7 +21,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * The time triggers of RFC 0002 sections 5.1 and 6.7, every 5 s on every replica: flag lead (B8, or the seat flag in
- * CONFIRMING_SEATS), unknown deadline (B13), unpaid expiry (B9) and reserve deadline (B4). Each booking gets its own
+ * CONFIRMING_SEATS), unknown deadline (B13), unpaid expiry (B9) and reserve deadline (B4); and the bookings of a
+ * cancelled show (B9, B12 or B17). Each booking gets its own
  * transaction through {@link BookingTransitions#apply}, which decides again under the row lock, so a booking that
  * moved meanwhile (an event, another replica) is left as the grid says. A booking whose transaction fails is backed off
  * and alerted; the others of the batch go on.
@@ -78,7 +79,8 @@ public class DeadlineSweep {
     /** One pass over every deadline, the most urgent first. @return the bookings handled without a failure */
     public int tick() {
         return run(Sweep.FLAG_LEAD, flagLead) + run(Sweep.UNKNOWN_DEADLINE, unknownAfter)
-                + run(Sweep.UNPAID_EXPIRY, unpaidGrace) + run(Sweep.RESERVE_DEADLINE, Duration.ZERO);
+                + run(Sweep.UNPAID_EXPIRY, unpaidGrace) + run(Sweep.RESERVE_DEADLINE, Duration.ZERO)
+                + run(Sweep.SHOW_CANCELLED, Duration.ZERO);
     }
 
     private int run(Sweep sweep, Duration age) {
@@ -137,6 +139,7 @@ public class DeadlineSweep {
                 transitions.apply(due.bookingId(), Trigger.RESERVE_REJECTED,
                         TriggerData.failure(null, "RESERVE_DEADLINE"));
             }
+            case SHOW_CANCELLED -> transitions.apply(due.bookingId(), Trigger.SHOW_CANCELLED, TriggerData.NONE);
             case MISSING_EVENT, REFUND_OBLIGATION -> throw new IllegalArgumentException("not a deadline");
         }
     }

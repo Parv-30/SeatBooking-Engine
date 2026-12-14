@@ -112,10 +112,10 @@ class BookingTransitionTableTest {
 
     @Test
     void theCsvHasOneRowPerTriggerAndOneCellPerState() throws IOException {
-        assertThat(Trigger.values()).hasSize(19);
+        assertThat(Trigger.values()).hasSize(20);
         assertThat(BookingStatus.values()).hasSize(14).containsExactlyElementsOf(STATES);
         assertThat(grid().keySet()).containsExactlyInAnyOrder(Trigger.values());
-        assertThat(cells().count()).isEqualTo(19L * 14L);
+        assertThat(cells().count()).isEqualTo(20L * 14L);
     }
 
     /** The transition table of RFC 5.1, typed separately: id, source states, target. */
@@ -255,6 +255,24 @@ class BookingTransitionTableTest {
         }
         assertThat(BookingMachine.decide(BookingStatus.COMPENSATING, Trigger.PAYMENT_FAILED, new Facts(true, true)).kind())
                 .isEqualTo(Kind.STALE);
+    }
+
+    @Test
+    void aCancelledShowUsesTheExistingPaths() {
+        Facts requested = new Facts(true, false);
+        assertThat(BookingMachine.decide(BookingStatus.AWAITING_PAYMENT, Trigger.SHOW_CANCELLED, Facts.NONE))
+                .isEqualTo(Code.move(9));
+        assertThat(BookingMachine.decide(BookingStatus.AWAITING_PAYMENT, Trigger.SHOW_CANCELLED, requested))
+                .isEqualTo(Code.move(12));
+        assertThat(BookingMachine.decide(BookingStatus.PAYMENT_UNKNOWN, Trigger.SHOW_CANCELLED, requested))
+                .isEqualTo(Code.move(12));
+        assertThat(BookingMachine.decide(BookingStatus.CONFIRMED, Trigger.SHOW_CANCELLED, new Facts(true, true)))
+                .isEqualTo(Code.move(17));
+        for (BookingStatus s : EnumSet.complementOf(EnumSet.of(BookingStatus.AWAITING_PAYMENT,
+                BookingStatus.PAYMENT_UNKNOWN, BookingStatus.CONFIRMED))) {
+            assertThat(BookingMachine.decide(s, Trigger.SHOW_CANCELLED, Facts.NONE).kind()).as(s.name())
+                    .isEqualTo(Kind.STALE);
+        }
     }
 
     @Test

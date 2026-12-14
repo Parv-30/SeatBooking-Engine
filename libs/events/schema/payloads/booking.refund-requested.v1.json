@@ -11,7 +11,7 @@
     "slabPercent": { "type": "integer", "minimum": 0, "maximum": 100 },
     "feePaise": { "type": "integer", "minimum": 0 },
     "policyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$" },
-    "trigger": { "enum": ["CUSTOMER"] },
+    "trigger": { "enum": ["CUSTOMER", "SHOW_CANCELLED"] },
     "reissue": { "type": "boolean" },
     "cardNumber": false,
     "pan": false,

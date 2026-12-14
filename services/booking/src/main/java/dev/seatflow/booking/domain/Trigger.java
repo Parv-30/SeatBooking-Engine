@@ -20,5 +20,6 @@ public enum Trigger {
     /** release 200 / SeatsReleased */ RELEASED,
     /** RefundCreated */ REFUND_CREATED,
     /** RefundSettled */ REFUND_SETTLED,
-    /** RefundUnknown, RefundFailedEscalated, RefundRetried, RefundRejected */ REFUND_OTHER
+    /** RefundUnknown, RefundFailedEscalated, RefundRetried, RefundRejected */ REFUND_OTHER,
+    /** the booking's show was cancelled */ SHOW_CANCELLED
 }

@@ -15,7 +15,7 @@ for t in booking.events seat.events payment.events catalog.events admin.actions;
   if echo "$topics" | grep -qx "$t"; then ok "topic $t exists"; else bad "topic $t is missing"; fi
 done
 
-for t in booking-service-payment.dlq booking-service-seat.dlq payment-service-booking.dlq notification-service.dlq audit-service.dlq; do
+for t in booking-service-payment.dlq booking-service-seat.dlq booking-service-catalog.dlq payment-service-booking.dlq notification-service.dlq audit-service.dlq; do
   if echo "$topics" | grep -qx "$t"; then
     assert_eq "$t has 1 partition" "1" "$(kt --describe --topic "$t" | grep -o 'PartitionCount: [0-9]*' | grep -o '[0-9]*')"
   else bad "topic $t is missing"; fi

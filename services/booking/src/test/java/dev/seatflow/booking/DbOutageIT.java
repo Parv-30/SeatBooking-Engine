@@ -50,7 +50,8 @@ class DbOutageIT {
         try (Admin admin = admin()) {
             List<NewTopic> topics = new ArrayList<>();
             for (String topic : List.of("payment.events", "seat.events", "booking-service-payment.dlq",
-                    "booking-service-seat.dlq")) {
+                    "booking-service-seat.dlq",
+                    "catalog.events", "booking-service-catalog.dlq")) {
                 topics.add(new NewTopic(topic, 1, (short) 1));
             }
             admin.createTopics(topics).all().get();

@@ -62,6 +62,12 @@ public class SweepStore {
                     + "AND (b.cancellation->>'" + BookingStore.CANCELLATION_REFUND_KEY + "')::bigint > 0)) "
                     + "AND b.updated_at < now() - ? * interval '1 millisecond'",
                     "b.updated_at + ? * interval '1 millisecond'");
+            // ? = zero. CONFIRMING_SEATS is not taken: its confirm finishes and the booking is found as CONFIRMED
+            case SHOW_CANCELLED -> new Query("b.status IN ('AWAITING_PAYMENT','PAYMENT_UNKNOWN','CONFIRMED') "
+                    + "AND EXISTS (SELECT 1 FROM cancelled_show c WHERE c.show_id = b.show_id "
+                    + "AND now() >= c.cancelled_at + ? * interval '1 millisecond')",
+                    "(SELECT c.cancelled_at + ? * interval '1 millisecond' FROM cancelled_show c "
+                    + "WHERE c.show_id = b.show_id)");
         };
     }
 

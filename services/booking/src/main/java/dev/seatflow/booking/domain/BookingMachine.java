@@ -95,6 +95,8 @@ public final class BookingMachine {
         row(Trigger.REFUND_CREATED, X, X, S, S, X, X, b(20), b(20), b(20), S, S, M, M, b(20));
         row(Trigger.REFUND_SETTLED, X, X, S, S, X, X, b(22), b(22), b(22), b(22), S, M, M, b(22));
         row(Trigger.REFUND_OTHER, X, X, S, S, X, X, M, M, M, M, S, M, M, M);
+        // AP: B9 without a payment request, B12 with one, decided in decide(). CONFIRMING_SEATS is left to finish
+        row(Trigger.SHOW_CANCELLED, S, S, b(9), b(12), S, b(17), S, S, S, S, S, S, S, S);
         for (Trigger trigger : Trigger.values()) {
             for (BookingStatus state : BookingStatus.values()) {
                 Code cell = GRID[state.ordinal()][trigger.ordinal()];
@@ -123,7 +125,7 @@ public final class BookingMachine {
     /**
      * The cell for one state and trigger. Persisted-fact guards are decided here so no caller can lose them: in AP,
      * FLAG_LEAD is B8 only with a payment requested and UNPAID_EXPIRY is B9 only without one (else stale);
-     * SEATS_EXPIRED in AP is B9 without a payment request and B12 with one; PAYMENT_FAILED in CM is B21 only while
+     * SEATS_EXPIRED and SHOW_CANCELLED in AP are B9 without a payment request and B12 with one; PAYMENT_FAILED in CM is B21 only while
      * no payment settled (otherwise stale: a late failure must not undo a settled payment).
      *
      * <p>Guards that need a clock or amounts stay with whoever raises the trigger, because this function has
@@ -139,7 +141,7 @@ public final class BookingMachine {
             throw new IllegalArgumentException("state, trigger and facts are required");
         }
         if (state == AWAITING_PAYMENT) {
-            if (trigger == Trigger.SEATS_EXPIRED) {
+            if (trigger == Trigger.SEATS_EXPIRED || trigger == Trigger.SHOW_CANCELLED) {
                 return facts.paymentRequested() ? b(12) : b(9);
             }
             if (trigger == Trigger.UNPAID_EXPIRY) {
