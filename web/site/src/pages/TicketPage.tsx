@@ -79,7 +79,7 @@ function Tickets({ booking, fresh, recheck }: { booking: Booking; fresh: boolean
         <h1>{fresh ? "Your seats are booked" : list.length > 1 ? "Your tickets" : "Your ticket"}</h1>
         <p>One code for each seat. A copy goes to your email.</p>
       </header>
-      <div className="slot" aria-hidden="true" />
+      <div className="ticket-slot" aria-hidden="true" />
       <div className="mouth">
         <ul className="feed" onAnimationEnd={(e) => { if (e.target === e.currentTarget) setPrinted(true); }}>
           {list.map((ticket, i) => (

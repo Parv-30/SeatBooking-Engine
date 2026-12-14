@@ -60,6 +60,18 @@
       <artifactId>opentelemetry-api</artifactId>
     </dependency>
 
+    <!--
+      Already shipped through reactor-netty-http; named here only so the dependency scan sees it. netty-codec-http3
+      declares it optional and reactor-netty-http once per platform, and Trivy then lists it in neither, which fails
+      tools/ci/trivycoverage (a vulnerability in it would go unreported by the filesystem scan).
+    -->
+    <dependency>
+      <groupId>io.netty</groupId>
+      <artifactId>netty-codec-native-quic</artifactId>
+      <classifier>linux-x86_64</classifier>
+      <scope>runtime</scope>
+    </dependency>
+
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-test</artifactId>

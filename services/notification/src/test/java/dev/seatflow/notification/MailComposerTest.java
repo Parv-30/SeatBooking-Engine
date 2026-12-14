@@ -1,6 +1,7 @@
 package dev.seatflow.notification;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.google.zxing.BinaryBitmap;
@@ -35,7 +36,7 @@ class MailComposerTest {
     private static final String TOKEN_1 = "v1.6f1c3a2e-8d4b-4c19-9a77-2b5e0f9d1c34.k2026a." + "Ab-_".repeat(21) + "Cd";
     private static final String TOKEN_2 = "v1.0b9e7d61-33aa-4f0c-bb12-91c4de57a8f0.k2026a." + "Zy_-".repeat(21) + "Xw";
 
-    private final MailComposer composer = new MailComposer("tickets@seatflow.local");
+    private final MailComposer composer = new MailComposer("tickets@seatflow.local", false);
 
     private static BookingContext booking(String name, String email, List<BookingContext.Ticket> tickets) {
         return new BookingContext(UUID.randomUUID(), "CONFIRMED", name, email, "show-1",
@@ -166,6 +167,18 @@ class MailComposerTest {
             assertThat(text(mail)).startsWith("Hello,\n").doesNotContain("Eve").doesNotContain("mallory");
             assertThat(Collections.list(mail.getAllHeaderLines())).noneMatch(h -> h.contains("mallory"));
         }
+    }
+
+    @Test
+    void realDeliveryNeverMailsAReservedTestDomain() {
+        var real = new MailComposer("SeatFlow <sender@gmail.com>", true);
+        for (String address : List.of("customer1@seatflow.local", "u1@loadtest.invalid", "a@b.test", "a@example.com",
+                "a@mail.example.org", "a@x.example", "a@localhost")) {
+            assertThatThrownBy(() -> real.compose(new MimeMessage((Session) null), NotificationKind.FAILED,
+                    booking(NAME, address, List.of()))).as(address).isInstanceOf(UndeliverableException.class);
+        }
+        assertThatCode(() -> real.compose(new MimeMessage((Session) null), NotificationKind.FAILED,
+                booking(NAME, "someone@gmail.com", List.of()))).doesNotThrowAnyException();
     }
 
     @Test

@@ -440,6 +440,10 @@ class ContractParityIT {
         } finally {
             // --wait: until the container's healthcheck passes; its published port serves only tokenization
             STACK.compose("up", "-d", "--no-deps", "--no-recreate", "--wait", "gateway-simulator");
+            // Healthy is the simulator's own view. The provider's JVM can still hold the failed lookup of the
+            // stopped container's name (10 s), and every card step until then is left "processing".
+            Stack.waitFor(Duration.ofSeconds(60), "the provider to reach the card network again",
+                    () -> "succeeded".equals(create(uuid(), Stack.CARD_OK).text("status")));
         }
     }
 

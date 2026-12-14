@@ -1,0 +1,239 @@
+/* SeatFlow over keycloak.v2: the website's design on Keycloak's own markup. No template is overridden, so the
+   passwords stay on Keycloak's form. Tokens and shapes are copied from web/site/src (styles/tokens.css,
+   styles/base.css, app/Layout.css, pages/HomePage.css); see web/DESIGN.md and change them together.
+   This is another origin than the site, so it follows the system's colour scheme, not the site's switch. */
+
+@font-face { font-family: "Bricolage SF"; font-weight: 200 800; font-stretch: 75% 100%; font-display: swap;
+  src: url("../fonts/bricolage-grotesque-latin-standard-normal.woff2") format("woff2"); unicode-range: U+0000-00FF, U+2000-206F, U+20AC; }
+@font-face { font-family: "Bricolage SF"; font-weight: 200 800; font-stretch: 75% 100%; font-display: swap;
+  src: url("../fonts/bricolage-grotesque-latin-ext-standard-normal.woff2") format("woff2"); unicode-range: U+0100-024F, U+1E00-1EFF; }
+@font-face { font-family: "Schibsted SF"; font-weight: 400 900; font-display: swap;
+  src: url("../fonts/schibsted-grotesk-latin-wght-normal.woff2") format("woff2"); unicode-range: U+0000-00FF, U+2000-206F, U+20AC; }
+@font-face { font-family: "Schibsted SF"; font-weight: 400 900; font-display: swap;
+  src: url("../fonts/schibsted-grotesk-latin-ext-wght-normal.woff2") format("woff2"); unicode-range: U+0100-024F, U+1E00-1EFF; }
+
+:root {
+  --paper: #fcfaf5; --sunk: #f1eee6; --raised: #fffdf8; --ink: #151311; --muted: #5b5650;
+  --tomato: #ff5436; --lime: #c8f23c; --sky: #66c7ff; --sun: #ffcf33; --on-accent: #151311;
+  --tomato-text: #b82f14; --sky-text: #005a8c; --shadow: 60 40 20;
+  --display: "Bricolage SF", system-ui, sans-serif; --body: "Schibsted SF", system-ui, sans-serif;
+  --r-panel: 32px 32px 32px 8px;
+  --ease-out: cubic-bezier(0.2, 0.9, 0.2, 1); --ease-spring: cubic-bezier(0.34, 1.45, 0.5, 1);
+  --column: clamp(560px, calc(100vh - 144px), 660px);
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --paper: #121110; --sunk: #1c1a18; --raised: #262320; --ink: #fcfaf5; --muted: #b8b2a8;
+    --tomato-text: #ff8a73; --sky-text: #8ad4ff; --shadow: 0 0 0; }
+}
+
+/* ---------- page ---------- */
+html, html.pf-v5-theme-dark { background: var(--paper); }
+html body#keycloak-bg, html.pf-v5-theme-dark body#keycloak-bg {
+  min-width: 1100px; margin: 0; overflow-x: clip; background: var(--paper); color: var(--ink);
+  font: 17px/1.55 var(--body); -webkit-font-smoothing: antialiased;
+  --pf-v5-global--FontFamily--text: var(--body);
+  --pf-v5-global--FontFamily--heading: var(--display);
+  --pf-v5-global--Color--100: var(--ink); --pf-v5-global--Color--200: var(--muted);
+  --pf-v5-global--link--Color: var(--ink); --pf-v5-global--link--Color--hover: var(--ink);
+}
+.pf-v5-c-login { display: block; min-height: 100vh; padding: 0; }
+.pf-v5-c-login__container {
+  display: block; position: relative; width: 100%; max-width: 1440px; margin: 0 auto; padding: 0 40px;
+}
+/* the site closes every page with its name, set huge */
+.pf-v5-c-login::after {
+  content: "SeatFlow" / ""; display: block; max-width: 1440px; margin: 0 auto; padding: 96px 40px 32px;
+  color: var(--ink); white-space: nowrap; user-select: none;
+  font: 800 clamp(160px, 19.5vw, 290px)/0.82 var(--display); letter-spacing: -0.015em;
+}
+
+/* ---------- nav: app/Layout.css ---------- */
+#kc-header.pf-v5-c-login__header { display: block; position: relative; z-index: 5; height: 72px; margin: 0; padding: 0; }
+#kc-header-wrapper.pf-v5-c-brand {
+  display: flex; align-items: center; gap: 4px; height: 72px; padding: 0;
+  font: 600 16px var(--body); text-transform: none; letter-spacing: 0; white-space: nowrap;
+}
+#kc-header-wrapper a { padding: 9px 18px; border-radius: 999px; color: var(--ink); text-decoration: none; }
+#kc-header-wrapper a:not(:first-child):hover { background: var(--sunk); }
+#kc-header-wrapper a:first-child {
+  display: inline-flex; align-items: center; gap: 10px; margin-right: auto; padding: 0; border-radius: 4px;
+  font: 800 27px/1 var(--display); font-stretch: 85%; transition: font-stretch 400ms var(--ease-spring);
+}
+#kc-header-wrapper a:first-child:hover { font-stretch: 100%; }
+/* the .mark of the nav: tomato leaf, sky dot, lime half round */
+#kc-header-wrapper a:first-child::before {
+  content: ""; width: 26px; height: 26px; transition: transform 600ms var(--ease-spring);
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 26 26'%3E%3Cpath fill='%23ff5436' d='M0 9a9 9 0 0 1 9-9h1a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2z'/%3E%3Ccircle fill='%2366c7ff' cx='20' cy='6' r='6'/%3E%3Cpath fill='%23c8f23c' d='M0 16a2 2 0 0 1 2-2h22a2 2 0 0 1 2 2c0 6.6-5.400 10-13 10S0 22.600 0 16z'/%3E%3C/svg%3E");
+}
+#kc-header-wrapper a:first-child:hover::before { transform: rotate(180deg); }
+
+/* ---------- composition: the title laid over colour fields on the left, the form in a panel on the right ---------- */
+.pf-v5-c-login__main {
+  position: relative; display: grid; grid-template-columns: minmax(0, 1fr) clamp(560px, 48vw, 620px); grid-template-rows: auto 1fr; column-gap: 40px;
+  width: 100%; max-width: none; margin: 0; padding: 20px 0 0;
+  background: none; color: var(--ink); box-shadow: none; border: 0; border-radius: 0;
+}
+.pf-v5-c-login__main-header {
+  grid-column: 1; grid-row: 1 / span 2; position: relative; align-self: start; display: block;
+  height: var(--column); margin: 0; padding: 0; border: 0;
+}
+/* a cut-paper label on every line, as on the home page: the heading is inline, so each line gets its own paper */
+.pf-v5-c-login__main-header {
+  --size: clamp(104px, 10.4vw, 158px);
+  padding: 0 40px 0 0; line-height: 0; rotate: -2.5deg; /* the labels hang a little askew; the shapes below allow for it */
+}
+#kc-page-title {
+  display: inline; position: relative; z-index: 2; top: calc(var(--column) / 2 - var(--size) * 1.2);
+  margin: 0; padding: 0 0.12em 0 0.04em; background: var(--paper); border-radius: 0 0.3em 0.08em 0;
+  -webkit-box-decoration-break: clone; box-decoration-break: clone; box-shadow: 0 22px 34px -24px rgb(var(--shadow) / 0.7); overflow-wrap: normal; word-break: normal; white-space: normal;
+  color: var(--ink); font: 800 var(--size)/1.2 var(--display); font-stretch: 78%; letter-spacing: 0;
+  transition: font-stretch 600ms var(--ease-spring);
+}
+#kc-page-title:hover { font-stretch: 84%; }
+.pf-v5-c-login__main-header::before, .pf-v5-c-login__main-header::after,
+.pf-v5-c-login__container::before, .pf-v5-c-login__container::after, .pf-v5-c-login__main::before {
+  content: ""; position: absolute; pointer-events: none;
+  transition: border-radius 900ms var(--ease-spring), rotate 900ms var(--ease-spring), translate 900ms var(--ease-spring);
+}
+/* tomato block */
+.pf-v5-c-login__main-header::before {
+  z-index: 0; top: 28px; bottom: 34px; left: 64px; right: 8px;
+  background: var(--tomato); border-radius: 180px 40px 240px 60px; rotate: -0.5deg;
+}
+/* sun disc */
+.pf-v5-c-login__main-header::after {
+  z-index: 1; top: -4px; right: -18px; width: 116px; height: 116px; background: var(--sun); border-radius: 50%;
+}
+/* sky arch */
+.pf-v5-c-login__container::before {
+  z-index: 1; top: calc(72px + var(--column) - 66px); left: 24px;
+  width: 180px; height: 98px; background: var(--sky); border-radius: 120px 120px 14px 14px;
+}
+/* lime bean */
+.pf-v5-c-login__container::after {
+  z-index: 3; top: calc(72px + var(--column) - 36px); left: 236px;
+  width: 100px; height: 42px; background: var(--lime); border-radius: 99px; rotate: -18deg;
+}
+/* sky leaf, half behind the panel */
+.pf-v5-c-login__main::before {
+  top: 56px; right: 2px; width: 96px; height: 96px; background: var(--sky); border-radius: 100% 12px 100% 12px;
+}
+/* the shapes take a new look while you fill the form in, and another as you reach for the button */
+.pf-v5-c-login__main:has(input:focus) .pf-v5-c-login__main-header::before { border-radius: 40px 230px 60px 200px; rotate: 4.5deg; }
+.pf-v5-c-login__main:has(input:focus)::before { border-radius: 12px 100% 12px 100%; rotate: 30deg; }
+.pf-v5-c-login__main:has([type="submit"]:is(:hover, :focus-visible)) .pf-v5-c-login__main-header::before { border-radius: 260px 260px 40px 40px; rotate: 1.5deg; }
+.pf-v5-c-login__main:has([type="submit"]:is(:hover, :focus-visible))::before { border-radius: 50%; rotate: -24deg; }
+
+/* information pages (verified, link opened elsewhere) use their message as the title: a step smaller, and let
+   nothing in it run off the page */
+.pf-v5-c-login__main:has(#kc-info-message) .pf-v5-c-login__main-header { --size: clamp(88px, 8.4vw, 128px); }
+.pf-v5-c-login__main:has(#kc-info-message) #kc-page-title { overflow-wrap: anywhere; }
+
+/* the site's panel */
+.pf-v5-c-login__main-body {
+  grid-column: 2; grid-row: 1 / span 2; position: relative; z-index: 1; align-self: start;
+  margin: 0; padding: 34px 40px 30px; background: var(--sunk); border-radius: var(--r-panel);
+}
+.pf-v5-c-login__main-body > .pf-v5-u-mb-md-on-md { margin: 0 0 14px; }
+.pf-v5-c-login__main-body .subtitle { text-align: left; }
+.pf-v5-c-login__main-body .subtitle .pf-v5-c-helper-text__item-text { color: var(--muted); font-size: 14px; }
+/* empty on the sign-up page; other pages may put text here */
+.pf-v5-c-login__main-footer { grid-column: 2; margin: 0; padding: 0; }
+.pf-v5-c-login__main-footer:not(:has(*)) { display: none; }
+
+/* ---------- form ---------- */
+#kc-register-form.pf-v5-c-form { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 18px; align-items: start; }
+#kc-register-form > * { grid-column: 1 / -1; min-width: 0; margin: 0; }
+#kc-register-form > .pf-v5-c-form__group:has(#password, #password-confirm, #firstName, #lastName) { grid-column: auto; }
+.pf-v5-c-form__group { display: block; }
+.pf-v5-c-form__group > [class*="col-"] { float: none; width: 100%; padding: 0; }
+.pf-v5-c-form__label { padding: 0 0 4px; }
+.pf-v5-c-form__label-text { color: var(--ink); font: 650 15px var(--body); }
+.pf-v5-c-form__label-required { color: var(--tomato-text); }
+
+/* one input shape everywhere: 2px ink, 12px radius; the eye sits inside it */
+.pf-v5-c-form-control, .pf-v5-c-input-group:has(.pf-v5-c-form-control) {
+  --pf-v5-c-form-control--BackgroundColor: var(--raised);
+  display: flex; width: 100%; min-height: 52px; background: var(--raised); color: var(--ink);
+  border: 2px solid var(--ink); border-radius: 12px; overflow: hidden;
+}
+.pf-v5-c-form-control::before, .pf-v5-c-form-control::after,
+.pf-v5-c-button.pf-m-control::after { display: none !important; }
+.pf-v5-c-input-group { gap: 0; }
+.pf-v5-c-input-group__item { border: 0; }
+.pf-v5-c-input-group__item.pf-m-fill { flex: 1 1 auto; min-width: 0; }
+.pf-v5-c-input-group .pf-v5-c-form-control { border: 0; border-radius: 0; min-height: 48px; }
+.pf-v5-c-form-control > input {
+  width: 100%; min-width: 0; padding: 10px 14px; border: 0; outline: 0; background: transparent;
+  color: var(--ink); font: 500 18px var(--body);
+}
+.pf-v5-c-form-control > input:-webkit-autofill { -webkit-box-shadow: 0 0 0 40px var(--raised) inset; -webkit-text-fill-color: var(--ink); }
+.pf-v5-c-form-control:has(> input:focus-visible), .pf-v5-c-input-group:has(input:focus-visible) { outline: 3px solid var(--ink); outline-offset: 3px; }
+.pf-v5-c-input-group .pf-v5-c-form-control:has(> input:focus-visible) { outline: 0; }
+#keycloak-bg .pf-v5-c-button.pf-m-control {
+  height: 100%; margin: 0; padding: 0 14px; border: 0; border-radius: 9px; background: transparent; color: var(--ink);
+}
+#keycloak-bg .pf-v5-c-button.pf-m-control:hover { background: var(--sunk); }
+/* the red sentence under the field says it; no icon inside the input as well */
+.pf-v5-c-form-control__utilities { display: none; }
+.pf-v5-c-button.pf-m-control:focus-visible { outline: 3px solid var(--ink); outline-offset: -4px; }
+
+/* errors: the border turns, and the sentence says what to do */
+.pf-v5-c-form-control:has(> [aria-invalid="true"]), .pf-v5-c-form-control.pf-m-error,
+.pf-v5-c-input-group:has([aria-invalid="true"]) { border-color: var(--tomato-text); }
+.pf-v5-c-form__helper-text { margin: 6px 0 0; }
+.pf-v5-c-helper-text__item-icon { display: none; }
+.pf-v5-c-helper-text__item-text, .pf-v5-c-helper-text__item-text.pf-m-error, .kc-feedback-text {
+  margin: 0; padding: 0; list-style: none; color: var(--tomato-text); font: 650 14px/1.35 var(--body);
+}
+.pf-v5-c-alert {
+  margin: 0 0 16px; padding: 12px 18px; border: 0; border-radius: 20px 6px; box-shadow: none;
+  background: var(--tomato); color: var(--on-accent);
+}
+.pf-v5-c-alert__icon { display: none; }
+.pf-v5-c-alert__title, .pf-v5-c-alert__description { margin: 0; color: var(--on-accent); font: 650 15px/1.35 var(--body); }
+
+/* the site's .button: a full pill that squares on hover while lime floods in from below */
+#kc-form-buttons:not(button, input) { padding: 6px 0 0; margin: 0; }
+.pf-v5-c-button.pf-m-primary {
+  width: 100%; border: 0; border-radius: 999px; padding: 15px 28px; cursor: pointer; color: var(--on-accent);
+  font: 650 17px var(--body);
+  background: radial-gradient(70% 100% at 50% 100%, var(--lime) 99%, transparent 100%) bottom / 100% 0% no-repeat, var(--tomato);
+  transition: border-radius 280ms var(--ease-out), background-size 520ms var(--ease-out), transform 120ms;
+}
+.pf-v5-c-button.pf-m-primary::after { display: none; }
+.pf-v5-c-button.pf-m-primary:hover, .pf-v5-c-button.pf-m-primary:focus-visible {
+  border-radius: 16px; background-size: 100% 320%; color: var(--on-accent);
+}
+.pf-v5-c-button.pf-m-primary:active { transform: scale(0.97); }
+/* the second choice under a submit ("Back to sign in") is a link, as under the sign-up form */
+.pf-v5-c-button.pf-m-secondary { width: 100%; padding: 8px; background: none; font: 650 15px var(--body); }
+.pf-v5-c-button.pf-m-secondary::after { display: none; }
+#keycloak-bg .pf-v5-c-button.pf-m-secondary { color: var(--ink); }
+#keycloak-bg .pf-v5-c-button.pf-m-primary:focus-visible, #keycloak-bg a:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+#keycloak-bg .pf-v5-c-login__main-footer-band {
+  display: block; margin: 0; padding: 0; border: 0; background: none; color: var(--ink); text-align: center;
+}
+.pf-v5-c-login__main-footer-band-item { padding: 0; font-weight: 650; font-size: 15px; }
+.pf-v5-c-login__main-body a { color: var(--ink); font-weight: 650; text-decoration: underline; text-underline-offset: 4px; }
+
+/* ---------- arrival: shapes spring in, labels are cut in, the panel rises. Not replayed over a refused form ---------- */
+.pf-v5-c-login__container:not(:has([aria-invalid="true"])) {
+  .pf-v5-c-login__main-header::before, .pf-v5-c-login__main-header::after, .pf-v5-c-login__main::before {
+    animation: shape-in 1200ms var(--ease-spring) backwards;
+  }
+  .pf-v5-c-login__main-header::after { animation-delay: 250ms; }
+  .pf-v5-c-login__main::before { animation-delay: 350ms; }
+  #kc-page-title { animation: title-in 800ms var(--ease-out) backwards; }
+  .pf-v5-c-login__main-body { animation: fade-up 700ms 150ms var(--ease-out) backwards; }
+}
+.pf-v5-c-login__container:not(:has([aria-invalid="true"]))::before { animation: shape-in 1200ms 450ms var(--ease-spring) backwards; }
+.pf-v5-c-login__container:not(:has([aria-invalid="true"]))::after { animation: shape-in 1200ms 700ms var(--ease-spring) backwards; }
+@keyframes shape-in { from { opacity: 0; transform: scale(0.2) rotate(-50deg); } }
+@keyframes title-in { from { opacity: 0; translate: -48px 0; } }
+@keyframes fade-up { from { opacity: 0; transform: translateY(22px); } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

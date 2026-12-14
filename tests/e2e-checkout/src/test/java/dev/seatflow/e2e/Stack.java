@@ -358,8 +358,14 @@ final class Stack {
                 Map.of("seatIds", seats, "showVersion", 1), idempotent());
     }
 
+    /** Arranges a hold. Seat allows a user 5 a second, which a run of quick tests with one customer can exceed. */
     Hold hold(String token, String showId, List<String> seats) {
-        Response response = holdResponse(token, showId, seats);
+        Response[] last = new Response[1];
+        waitFor(Duration.ofSeconds(10), () -> "a hold within the rate limit, last: " + last[0], () -> {
+            last[0] = holdResponse(token, showId, seats);
+            return last[0].status() != 429;
+        });
+        Response response = last[0];
         assertThat(response.status()).as("hold %s %s: %s", showId, seats, response).isEqualTo(201);
         return new Hold(showId, response.text("holdId"), response.body().path("fencing").path("generation").asLong(),
                 response.body().path("fencing").path("counter").asLong(), seats);

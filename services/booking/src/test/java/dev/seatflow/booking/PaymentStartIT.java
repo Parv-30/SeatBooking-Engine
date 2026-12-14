@@ -142,6 +142,8 @@ class PaymentStartIT {
         assertThat(JSON.readTree(after.body()).path("paymentRequested").asBoolean(false)).isTrue();
         assertThat(list.body()).contains("\"paymentRequested\":true").doesNotContain(CARD);
         assertThat(after.body()).doesNotContain(CARD);
+        // finish the payment step: left due, a later test's sweep would give it that test's scripted answer
+        h.sweepUntilQuiet(3);
     }
 
     @Test

@@ -1,0 +1,12 @@
+# Real mail through Google's SMTP server (a Gmail or Google Workspace account), for a person's own use (`make up-realmail`). No other target uses this file, so tests,
+# e2e, CI and load runs stay on MailHog whatever .env holds.
+services:
+  notification:
+    environment:
+      SMTP_HOST: smtp.gmail.com
+      SMTP_PORT: "587"
+      SMTP_AUTH: "true"
+      SMTP_STARTTLS: "true"
+      SMTP_USERNAME: ${GMAIL_ADDRESS:?set GMAIL_ADDRESS in deploy/compose/.env}
+      SMTP_PASSWORD: ${GMAIL_APP_PASSWORD:?set GMAIL_APP_PASSWORD in deploy/compose/.env}
+      MAIL_FROM: SeatFlow <${GMAIL_ADDRESS}>

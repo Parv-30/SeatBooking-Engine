@@ -33,20 +33,30 @@ public class MailComposer {
     private static final Pattern UNSAFE_FILE_CHARS = Pattern.compile("[^A-Za-z0-9_-]");
     private static final DateTimeFormatter WHEN = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm z", Locale.ENGLISH);
 
-    private final String from;
+    private static final Pattern RESERVED_DOMAIN = Pattern.compile(
+            "(?i)(.*\\.)?(local|localhost|test|invalid|example|example\\.(com|net|org))");
 
-    public MailComposer(@Value("${notification.mail.from:tickets@seatflow.local}") String from) {
+    private final String from;
+    private final boolean realDelivery;
+
+    public MailComposer(@Value("${notification.mail.from:tickets@seatflow.local}") String from,
+            @Value("${notification.mail.real-delivery:false}") boolean realDelivery) {
         this.from = from;
+        this.realDelivery = realDelivery;
     }
 
     /**
      * Fills {@code message}.
      *
-     * @throws UndeliverableException when there is no usable address
+     * @throws UndeliverableException when there is no usable address, or a reserved test domain on real delivery
      * @throws IllegalStateException for a confirmation without tickets (never sent) or a message that cannot be built
      */
     public void compose(MimeMessage message, NotificationKind kind, BookingContext booking) {
         InternetAddress to = recipient(booking.contactEmail());
+        // test accounts must never leave the machine, whatever made the booking
+        if (realDelivery && RESERVED_DOMAIN.matcher(to.getAddress().substring(to.getAddress().indexOf('@') + 1)).matches()) {
+            throw new UndeliverableException();
+        }
         boolean tickets = kind == NotificationKind.CONFIRMED;
         if (tickets && booking.tickets().isEmpty()) {
             throw new IllegalStateException("a confirmation needs its tickets");

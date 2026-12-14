@@ -119,6 +119,13 @@ Rules: animate `transform`, `opacity`, `border-radius`, `clip-path`, colour and 
 - No em-dashes or en-dashes in visible text, no section eyebrows, no filler words such as "seamless" or "elevate".
 - Errors say what happened and what to do: "Someone took C4 first. Pick another seat."
 
+## Sign in and sign up
+
+- These are Keycloak's own pages with the `seatflow` theme (`deploy/compose/keycloak/themes/seatflow`): sign in, create account, check your email, forgot and new password, used or expired link, error and sign out. No template is overridden, so a password never passes through SeatFlow code. The account page behind "Edit account" is another theme and is left as it is.
+- The site's nav (wordmark, Browse, My bookings), then the home hero's composition: the title on cut-paper labels over flat shapes, one panel with the site's inputs and buttons, the huge wordmark at the foot. Information pages use their message as the title, one step smaller.
+- They follow the system's colour scheme, not the site's switch (another origin). The site's JavaScript effects are not reproduced.
+- Tokens and shapes are copied into `seatflow.css`; change them together with `web/site/src`. Wording is in `messages_en.properties`; keep titles short, a long one runs into the shapes.
+
 ## When the box office is silent
 
 Under the dev server only: if nothing answers at the gateway's address, the pages show the sample catalogue and the navigation carries a "Sample listings" tag that asks again. A sample show's seat map can be looked at and picked from but not held, and it has no queue. A production build never shows made-up films: it says what did not load and offers "Try again". A gateway that answers with an error is shown as an error in both.
