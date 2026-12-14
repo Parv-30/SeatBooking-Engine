@@ -48,13 +48,20 @@ final class TestIssuer implements AutoCloseable {
         };
     }
 
+    /** A token of a sign-in that just happened. */
     String token(String role, String azp) throws JOSEException {
+        return token(role, azp, Instant.now());
+    }
+
+    /** As above, signed in at {@code signedIn}: a refreshed token keeps that time. */
+    String token(String role, String azp, Instant signedIn) throws JOSEException {
         JWTClaimsSet claims = new JWTClaimsSet.Builder()
                 .issuer(ISSUER)
                 .audience("seatflow-api")
                 .subject("user-1")
                 .expirationTime(Date.from(Instant.now().plusSeconds(300)))
                 .claim("azp", azp)
+                .claim("auth_time", signedIn.getEpochSecond())
                 .claim("realm_access", Map.of("roles", List.of(role)))
                 .build();
         SignedJWT jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(key.getKeyID()).build(), claims);

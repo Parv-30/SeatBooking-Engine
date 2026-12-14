@@ -40,7 +40,7 @@ Gaps noted while building sub-project 4, not yet decided by the owner:
 
 | # | Cut | What we do instead | To bring it back later |
 |---|---|---|---|
-| 18 | Admin screens and APIs to create or edit venues, screens and shows | `seed-plan.json` and the hourly seeder | Admin APIs with the admin console (sub-project 7) |
+| 18 | Admin screens and APIs to create or edit venues and screens, and to edit shows (adding a show was built on 2026-12-14) | `seed-plan.json`, the hourly seeder and the console's Shows page | Admin APIs with the admin console (sub-project 7) |
 | 19 | Editing or cancelling a show on sale (see also 6) | Shows are insert-only, `show_version` stays 1, Catalog never publishes `ShowCancelled` | As in row 6 |
 | 20 | A separate search read model or search engine | Queries over the Catalog tables, full-text on the title only | A read table or OpenSearch if search gets slow |
 | 21 | Closing a show in Seat at the booking cutoff | Booking refuses it (`SHOW_CHANGED`); Seat still accepts a hold, which expires | Publish `CLOSED` with a new version at the cutoff |

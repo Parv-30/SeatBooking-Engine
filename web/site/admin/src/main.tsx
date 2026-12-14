@@ -16,6 +16,7 @@ import { MoneyPage } from "./pages/MoneyPage";
 import { PolicyPage } from "./pages/PolicyPage";
 import { RefundsPage } from "./pages/RefundsPage";
 import { SearchPage } from "./pages/SearchPage";
+import { ShowsPage } from "./pages/ShowsPage";
 import { TracePage } from "./pages/TracePage";
 
 const notFound = (
@@ -36,6 +37,7 @@ const router = createBrowserRouter(
         { path: "/bookings/:bookingId/money", element: <MoneyPage /> },
         { path: "/refunds", element: <RefundsPage /> },
         { path: "/policy", element: <PolicyPage /> },
+        { path: "/shows", element: <ShowsPage /> },
         { path: "*", element: notFound },
       ],
     },

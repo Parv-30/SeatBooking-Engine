@@ -8,6 +8,8 @@ const WORDS: Record<string, string> = {
   AUDIT_UNAVAILABLE: "The search could not be recorded, so nothing is shown. Try again.",
   NOT_ESCALATED: "This refund no longer needs a retry.",
   INVALID_SLABS: "Those rules are not allowed. Each row must start later and refund no less than the row under it.",
+  MOVIE_NOT_FOUND: "That film is no longer there. Reload the page and pick again.",
+  SCREEN_NOT_FOUND: "That screen is no longer there. Reload the page and pick again.",
   SCREEN_BUSY: "That screen has a show within three hours of this time.",
   START_OUT_OF_RANGE: "Pick a time after the booking cutoff and within 60 days.",
   INVALID_PRICES: "Give a price between ₹1 and ₹100,000 for every tier.",
