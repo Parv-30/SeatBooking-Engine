@@ -106,4 +106,17 @@ class AdminAuditIT {
         assertThat(r.status(b)).isEqualTo("FAILED_ESCALATED");
         assertThat(r.paymentEvents("RefundRetried", b)).isZero();
     }
+
+    @Test
+    void publishingOnAnOldSignInIsRefusedAndNoVersionIsAdded() throws Exception {
+        int versions = r.jdbc.queryForObject("SELECT count(*) FROM refund_policy", Integer.class);
+
+        var reply = PaymentStack.call(r.w.app, "POST", "/admin/v1/refund-policies",
+                PaymentStack.staleToken("seatflow-admin", "admin"), "k-stale-0002",
+                "{\"slabs\":[{\"minSeconds\":14400,\"inclusive\":true,\"percent\":50}]}");
+
+        assertThat(reply.status()).isEqualTo(403);
+        assertThat(reply.body()).contains("REAUTH_REQUIRED");
+        assertThat(r.jdbc.queryForObject("SELECT count(*) FROM refund_policy", Integer.class)).isEqualTo(versions);
+    }
 }

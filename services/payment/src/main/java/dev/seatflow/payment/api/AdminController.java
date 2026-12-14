@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.seatflow.payment.app.AdminActions;
 import dev.seatflow.payment.app.AdminIdempotency.Response;
+import dev.seatflow.payment.app.PolicyService;
 import dev.seatflow.payment.store.RefundStore;
 import dev.seatflow.platform.admin.AdminGuard;
 import dev.seatflow.platform.admin.RecentLogin;
@@ -22,8 +23,8 @@ import org.springframework.web.bind.annotation.RestController;
  * audits a refused caller as {@code AdminActionDenied}. Everything else runs inside {@link AdminGuard}, so a refusal
  * or failure is audited as {@code AdminActionFailed}; a success is audited by its business event, a read by
  * {@code AdminViewed} before it is answered. Path ids and the body are read as text and parsed inside the guard, so
- * even a malformed request is audited. {@code Idempotency-Key} is required on every write, and a retry also needs a
- * recent sign-in ({@link RecentLogin}).
+ * even a malformed request is audited. Every write requires {@code Idempotency-Key} and a recent sign-in
+ * ({@link RecentLogin}).
  */
 @RestController
 @RequestMapping("/admin/v1")
@@ -36,10 +37,13 @@ public class AdminController {
 
     private final RefundStore refunds;
 
-    public AdminController(AdminGuard guard, AdminActions actions, RefundStore refunds) {
+    private final PolicyService policies;
+
+    public AdminController(AdminGuard guard, AdminActions actions, RefundStore refunds, PolicyService policies) {
         this.guard = guard;
         this.actions = actions;
         this.refunds = refunds;
+        this.policies = policies;
     }
 
     public record EscalatedList(java.util.List<RefundStore.Escalated> items) {
@@ -52,6 +56,16 @@ public class AdminController {
             EscalatedList list = new EscalatedList(refunds.escalated(100));
             guard.viewed(auth, "ListEscalatedRefunds", "escalated-refunds");
             return list;
+        });
+    }
+
+    /** The refund rules new bookings are sold with. */
+    @GetMapping("/refund-policies/active")
+    public PolicyService.Policy activePolicy(Authentication auth) {
+        return guard.run(auth, "ViewRefundPolicy", "refund-policies", null, () -> {
+            PolicyService.Policy policy = policies.active();
+            guard.viewed(auth, "ViewRefundPolicy", "refund-policies");
+            return policy;
         });
     }
 
@@ -81,7 +95,10 @@ public class AdminController {
     public ResponseEntity<String> publishPolicy(@RequestHeader(value = "Idempotency-Key", required = false) String key,
                                                   @RequestBody(required = false) String body, Authentication auth) {
         return respond(guard.run(auth, "PublishRefundPolicy", "refund-policies", null,
-                () -> actions.publishPolicy(auth.getName(), key, body)));
+                () -> {
+                    RecentLogin.require(auth);
+                    return actions.publishPolicy(auth.getName(), key, body);
+                }));
     }
 
     /** The audit target: the id when it is a UUID, else a constant, so admin-typed text never becomes a target. */

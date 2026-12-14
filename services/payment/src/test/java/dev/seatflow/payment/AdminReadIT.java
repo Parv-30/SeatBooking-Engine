@@ -52,4 +52,14 @@ class AdminReadIT {
                 null).status()).isEqualTo(403);
         assertThat(viewed()).isEqualTo(before);
     }
+
+    @Test
+    void anAdminReadsTheActivePolicyAndTheReadIsRecorded() throws Exception {
+        int before = viewed();
+        var reply = PaymentStack.call(r.w.app, "GET", "/admin/v1/refund-policies/active",
+                PaymentStack.token("seatflow-admin", "admin"), null, null);
+        assertThat(reply.status()).isEqualTo(200);
+        assertThat(reply.body()).contains("\"version\"").contains("172800");
+        assertThat(viewed()).isEqualTo(before + 1);
+    }
 }
