@@ -9,12 +9,12 @@ SeatFlow is a BookMyShow-style movie/event ticket booking platform. Its purpose 
 **Success criteria (these decide whether work is "done"):**
 
 1. Zero double-booked seats under a k6 spike of 10,000 VUs on one hot show (~500 seats), verified by the post-test reconciliation job reporting zero discrepancies.
-2. Published k6 results: throughput, p95/p99 hold latency, replica scaling under HPA.
+2. Published k6 results: throughput and p95/p99 hold latency on Docker Compose.
 3. Every business action is in a tamper-evident audit trail, searchable by admin, traceable to logs/traces via `traceId`.
 4. A ticket exists only if the ledger recorded the payment. Refunds follow the time-based slab policy.
-5. Runs entirely free and locally on a 16 GB machine (Docker Compose, then kind/k3d).
+5. Runs entirely free and locally on a 16 GB machine (Docker Compose).
 
-**Non-goals:** real payments, real cloud deployment, multi-region, recommendation engine, seat-map editor UI beyond generated layouts, partial-seat cancellation, schema registry, service mesh, chaos dashboard UI, two-person approval. Do not build these.
+**Non-goals:** real payments, real cloud deployment, Kubernetes (dropped 2026-12-14, `docs/deferred-scope.md` row 26), multi-region, recommendation engine, seat-map editor UI beyond generated layouts, partial-seat cancellation, schema registry, service mesh, chaos dashboard UI, two-person approval. Do not build these.
 
 ## 2. Architecture at a glance
 
@@ -162,7 +162,6 @@ pom.xml             Maven parent and reactor (Spring Boot 4.1.3, Java 21) for li
 /deploy
   /compose          docker-compose.yml with profiles; docker-compose.loadtest.yml (override: static JWKS for Seat, Waiting Room and Booking, SEAT_DEV_SEED=1, higher hold concurrency, the load-test pricing file, a high tokenize limit; never part of core), docker-compose.realmail.yml (opt-in Gmail, only `make up-realmail`), docker-compose.e2e.yml (throwaway test stack: own ports and image tags), docker-compose.reconcile.yml (publishes ledger-service on loopback)
     obs/            collector, Tempo, Prometheus (alerts.yml and its promtool tests), Grafana provisioning and the dashboard
-  /helm             charts for kind/k3d
 /loadtest           k6 scripts (hot-show.js, waiting-room.js, checkout.js), pricing-loadtest.json, invariants.sql, tokens/ (Go module: JWT + admission token minter), README.md, results/ (real runs only)
 /tools              seed.sh (make seed), reconcile/ (Go module: post-load-test invariants + Redis-vs-Postgres check; -money: K1-K10; its integration test runs its own Postgres container)
                     checks/ (infrastructure + per-service smoke checks), demo/ (audit tamper demo), keycloak/ (dev user seeding), devkeys/ (admission key pair), ci/trivycoverage (CI: the offline Trivy listing covers Maven's dependencies), schema-compat.sh
@@ -181,7 +180,7 @@ pom.xml             Maven parent and reactor (Spring Boot 4.1.3, Java 21) for li
 - **Java tracing and metrics:** the images carry the OpenTelemetry Java agent (`/app/otel.jar`, `OTEL_AGENT_VERSION` in each Java Dockerfile; keep it at least as new as the `opentelemetry-api` of the Boot BOM). Compose adds `-javaagent:/app/otel.jar` to their `JAVA_TOOL_OPTIONS`; it does nothing unless `OTEL_JAVA_ENABLED=true` (then traces go to `OTEL_ENDPOINT`, OTLP http). `GET /actuator/prometheus` needs no token (counts only, loopback ports). The relay sends the `traceparent` stored in the outbox row as a Kafka header. The agent replaces any `traceparent` header an HTTP client set, so a client that works for a stored trace id (sweeps, saga steps) wraps its send in `Traces.join(traceId)`.
 - **Website (`web/site`, Node >= 22.22; CI uses 24):** `make web-env` writes `web/site/.env.local` (gitignored) with the simulator's publishable key as `VITE_LEDGER_PUBLISHABLE_KEY`, plus `VITE_API_URL`, `VITE_KEYCLOAK_AUTHORITY` or `VITE_TOKENIZE_URL` only where the env file sets `GATEWAY_HOST_PORT`, `KEYCLOAK_HOST_PORT` or `SIM_PUBLIC_HOST_PORT`; otherwise those default to the local stack (`web/site/.env.example`). `make web-dev` serves `http://localhost:5173`, the origin the gateway, Seat, Keycloak and the simulator allow (start the stack with `make up`, or `make up-ledger` to pay). `make web-e2e` runs the Playwright flows in `web/site/e2e` (sign up, open the verification link and reset the password, both read from MailHog; book two seats and check that the card number went only to the tokenize route; cancel with a 90% refund until "Refunded") as `customer1` against the running stack (`make up-ledger seed` first); it starts the dev server itself, or reuses one on 5173 outside CI. Outside CI the web targets keep the npm cache, Playwright browsers and temp files under `.tmp/dev-cache`.
 - `make test-int` stops the service containers (seat, waiting-room, booking, payment, notification, audit, catalog, gateway) while it runs and restarts them: sweepers, the generation manager and relays would otherwise race the integration tests on the same Postgres/Redis.
-- Secrets come from environment variables or Kubernetes secrets. Never commit secrets, TMDB API keys, or Keycloak admin credentials.
+- Secrets come from environment variables. Never commit secrets, TMDB API keys, or Keycloak admin credentials.
 - Keycloak clients: one per Java service (`seatflow-booking|payment|notification`, client credentials only, role `service`, secrets `<SVC>_CLIENT_SECRET`, passed to the service as `SEATFLOW_SECURITY_CLIENT_*`); `seatflow-svc` stays for smoke checks and tests. The realm is imported only into an empty database, so a realm change needs `make reset`. Self-registration (Keycloak's pages, brute-force protection on) is also set on every `make up` by `tools/keycloak/seed-dev-users.sh`: the default group `customers` gives new accounts the role `customer`; every user created after that group exists joins it, service accounts too, so declare service clients in the realm JSON. The same script turns on e-mail verification and password reset (links live 30 minutes; the four dev users are marked verified), sets Keycloak's SMTP (MailHog; Gmail only when passed `real`, so any run without it switches back) the post-logout redirect of the `seatflow-admin` client (`http://localhost:5174`) and the `seatflow` login and e-mail themes (`deploy/compose/keycloak/themes`, mounted read-only; the login theme is CSS and messages only, no templates; the e-mail theme has its own HTML templates in the design of Notification's mails, change the two together; `web/DESIGN.md`).
 
 ### Commands
@@ -284,7 +283,6 @@ Rules:
 - Admin console is an unlinked `/admin` route with a separate bundle, short sessions, and re-auth for sensitive actions. Hiding is not the control; RBAC is. Every admin action is audited.
 - Signed admission tokens for hot shows; Seat Service rejects holds without a valid one.
 - CI scans: Trivy, govulncheck; OWASP dependency-check is not in CI yet (sub-project 3, Task A7). Do not suppress findings without a written reason.
-- mTLS between services on Kubernetes only if time allows; do not block other work on it.
 
 ## 12. Ledger payment provider (`services/ledger`)
 
@@ -315,13 +313,13 @@ Each sub-project gets its own plan and implementation cycle. Work in this order 
 5. Catalog + TMDB seeding.
 6. Customer website.
 7. Hidden admin console (audit search, booking trace, DLQ replay, refund policy, show management).
-8. Kubernetes (Helm, HPA on Seat/Waiting Room/Booking), chaos tests, final 10k-user load test with published results.
+8. Chaos tests, final 10k-user load test on Compose with published results.
 
 The hot path comes first on purpose: a slip in UI work must not undermine the core deliverable.
 
 ## 14. CI/CD
 
-GitHub Actions free tier: lint, test, build, scan. Pushing images to GHCR and a kind smoke test are not in CI yet. Keep jobs fast and cache dependencies. Kubernetes deploys use Helm with probes, resource requests/limits, ConfigMaps/Secrets, and rolling updates.
+GitHub Actions free tier: lint, test, build, scan. Pushing images to GHCR is not in CI yet. Keep jobs fast and cache dependencies.
 
 Jobs in `.github/workflows/ci.yml` (runs on pushes to `main` and on pull requests):
 
