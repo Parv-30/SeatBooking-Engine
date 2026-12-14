@@ -34,7 +34,7 @@ public class FixtureShowPricing implements ShowPricingPort {
     private static final Pattern SEAT = Pattern.compile("[A-Za-z0-9_.:-]{1,32}");
     private static final List<String> ROOT_KEYS = List.of("_comment", "shows");
     private static final List<String> SHOW_KEYS = List.of("showVersion", "status", "startsAtUtc", "startsInHours",
-            "venueTz", "currency", "tiers", "seatTiers");
+            "venueTz", "currency", "tiers", "seatTiers", "movieTitle", "venueName", "screenName");
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final Map<String, ShowPricing> shows;
@@ -137,7 +137,9 @@ public class FixtureShowPricing implements ShowPricingPort {
             }
             seats.put(seat.getKey(), seat.getValue().asText());
         }
-        return new ShowPricing(node.path("showVersion").asLong(), status, startsAt, tz, "INR", tiers, seats);
+        return new ShowPricing(node.path("showVersion").asLong(), status, startsAt, tz, "INR", tiers, seats,
+                node.path("movieTitle").textValue(), node.path("venueName").textValue(),
+                node.path("screenName").textValue());
     }
 
     private static Instant startsAt(String id, JsonNode node, Instant now) {

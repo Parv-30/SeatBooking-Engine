@@ -123,6 +123,24 @@ class CatalogShowPricingTest {
     }
 
     @Test
+    void theShowsNamesAreReadWhenUsableAndNeverStandInTheWayOfAPrice() {
+        CatalogShowPricing client = client();
+        assertThat(client.get("s1").movieTitle()).isNull();
+        body = GOOD.replace("{\"showVersion\"",
+                "{\"movieTitle\":\"M\",\"venueName\":\"V\",\"screenName\":\"S\",\"showVersion\"");
+        ShowPricing named = client.get("s1");
+        assertThat(java.util.List.of(named.movieTitle(), named.venueName(), named.screenName()))
+                .containsExactly("M", "V", "S");
+        body = GOOD.replace("{\"showVersion\"", "{\"movieTitle\":7,\"venueName\":\"  \",\"screenName\":\""
+                + "x".repeat(201) + "\",\"showVersion\"");
+        ShowPricing unusable = client.get("s1");
+        assertThat(unusable.movieTitle()).isNull();
+        assertThat(unusable.venueName()).isNull();
+        assertThat(unusable.screenName()).isNull();
+        assertThat(unusable.tiers()).containsEntry("GOLD", 25000L);
+    }
+
+    @Test
     void aFieldCatalogAddsLaterIsIgnoredAndNothingIsCached() {
         body = GOOD.replace("{\"showVersion\"", "{\"added\":true,\"showVersion\"");
         CatalogShowPricing client = client();

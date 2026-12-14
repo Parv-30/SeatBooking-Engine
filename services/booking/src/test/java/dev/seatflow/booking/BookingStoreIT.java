@@ -430,7 +430,7 @@ class BookingStoreIT {
         var newBooking = new dev.seatflow.booking.store.NewBooking(UUID.randomUUID(), "u-create", null, null, "show-1", 1,
                 Instant.now().plus(Duration.ofDays(3)), "Asia/Kolkata", 100, "INR", "hold-1", 1, 1, SNAPSHOT,
                 UUID.randomUUID(), 1, UUID.randomUUID().toString(), "a".repeat(64), "corr", "trace",
-                List.of(new dev.seatflow.booking.store.SeatLine("A1", "GOLD", 100)));
+                List.of(new dev.seatflow.booking.store.SeatLine("A1", "GOLD", 100)), null, null, null);
         Code reserve = BookingMachine.decide(BookingStatus.PENDING, Trigger.RESERVE_START, Facts.NONE);   // B2
         Code stale = BookingMachine.decide(BookingStatus.CONFIRMED, Trigger.RESERVE_START, Facts.NONE);
         assertThatThrownBy(() -> tx.executeWithoutResult(s -> bookings.create(newBooking, reserve, Duration.ofMinutes(10))))

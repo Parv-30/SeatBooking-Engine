@@ -184,7 +184,8 @@ public class CatalogShowPricing implements ShowPricingPort {
             return null;
         }
         return new ShowPricing(json.path("showVersion").asLong(), json.path("status").asText(), startsAt,
-                json.path("venueTz").asText(), "INR", tiers, seats);
+                json.path("venueTz").asText(), "INR", tiers, seats, json.path("movieTitle").textValue(),
+                json.path("venueName").textValue(), json.path("screenName").textValue());
     }
 
     private static boolean isLong(JsonNode node, long min, long max) {

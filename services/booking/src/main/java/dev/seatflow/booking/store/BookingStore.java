@@ -91,14 +91,15 @@ public class BookingStore {
         OffsetDateTime deadline = jdbc.queryForObject("INSERT INTO booking (booking_id, user_id, contact_name, "
                 + "contact_email, show_id, show_version, show_starts_at, venue_tz, amount_paise, currency, hold_id, "
                 + "fencing_generation, fencing_counter, status, reserve_deadline, refund_policy_snapshot, "
-                + "refund_policy_id, refund_policy_version, idempotency_key, request_hash, correlation_id, trace_id) "
+                + "refund_policy_id, refund_policy_version, idempotency_key, request_hash, correlation_id, trace_id, "
+                + "movie_title, venue_name, screen_name) "
                 + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now() + ? * interval '1 millisecond', ?::jsonb, "
-                + "?, ?, ?, ?, ?, ?) RETURNING reserve_deadline", OffsetDateTime.class,
+                + "?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING reserve_deadline", OffsetDateTime.class,
                 b.bookingId(), b.userId(), b.contactName(), b.contactEmail(), b.showId(), b.showVersion(),
                 OffsetDateTime.ofInstant(b.showStartsAt(), ZoneOffset.UTC), b.venueTz(), b.amountPaise(), b.currency(),
                 b.holdId(), b.fencingGeneration(), b.fencingCounter(), initial.name(), reserveWindow.toMillis(),
                 b.policySlabsJson(), b.policyId(), b.policyVersion(), b.idempotencyKey(), b.requestHash(),
-                b.correlationId(), b.traceId());
+                b.correlationId(), b.traceId(), b.movieTitle(), b.venueName(), b.screenName());
         jdbc.batchUpdate("INSERT INTO booking_seat (booking_id, seat_id, price_paise, tier) VALUES (?, ?, ?, ?)",
                 b.seats(), b.seats().size(), (ps, seat) -> {
                     ps.setObject(1, b.bookingId());
@@ -172,11 +173,13 @@ public class BookingStore {
                 d.paymentRequested())).toList();
     }
 
-    /** The customer's contact data and the venue's time zone, for the mail only (never logged). */
+    /** The customer's contact data and what the mail prints about the show, for the mail only (never logged). */
     public Optional<Contact> contact(UUID bookingId) {
-        return jdbc.query("SELECT contact_name, contact_email, venue_tz FROM booking WHERE booking_id = ?",
+        return jdbc.query("SELECT contact_name, contact_email, venue_tz, movie_title, venue_name, screen_name "
+                + "FROM booking WHERE booking_id = ?",
                 (rs, n) -> new Contact(rs.getString("contact_name"), rs.getString("contact_email"),
-                        rs.getString("venue_tz")), bookingId).stream().findFirst();
+                        rs.getString("venue_tz"), rs.getString("movie_title"), rs.getString("venue_name"),
+                        rs.getString("screen_name")), bookingId).stream().findFirst();
     }
 
     /** The booking's seat ids, sorted. */

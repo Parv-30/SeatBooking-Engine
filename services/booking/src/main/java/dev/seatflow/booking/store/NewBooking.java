@@ -11,7 +11,8 @@ import java.util.UUID;
 public record NewBooking(UUID bookingId, String userId, String contactName, String contactEmail, String showId,
         long showVersion, Instant showStartsAt, String venueTz, long amountPaise, String currency, String holdId,
         long fencingGeneration, long fencingCounter, String policySlabsJson, UUID policyId, int policyVersion,
-        String idempotencyKey, String requestHash, String correlationId, String traceId, List<SeatLine> seats) {
+        String idempotencyKey, String requestHash, String correlationId, String traceId, List<SeatLine> seats,
+        String movieTitle, String venueName, String screenName) {
 
     @Override
     public String toString() {

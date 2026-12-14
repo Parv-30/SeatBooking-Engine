@@ -27,6 +27,7 @@ public final class CheckoutHarness implements AutoCloseable {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String PRICING = """
             {"shows": {"show-1": {"showVersion": 1, "status": "ON_SALE", "startsInHours": 72, "venueTz": "Asia/Kolkata",
+              "movieTitle": "The Long Night", "venueName": "Orion Cinemas", "screenName": "Screen 2",
               "currency": "INR", "tiers": {"GOLD": 25000, "SILVER": 15000},
               "seatTiers": {"A1": "GOLD", "A2": "GOLD", "B1": "SILVER", "B2": "SILVER", "B3": "SILVER"}}}}""";
     public static final String USER = "user-alice";
