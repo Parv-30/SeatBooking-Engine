@@ -1,7 +1,8 @@
 {
   "realm": "seatflow",
   "enabled": true,
-  "registrationAllowed": false,
+  "registrationAllowed": true,
+  "bruteForceProtected": true,
   "accessTokenLifespan": 300,
   "ssoSessionIdleTimeout": 1800,
   "ssoSessionMaxLifespan": 36000,
@@ -40,7 +41,8 @@
         "http://localhost:5173"
       ],
       "attributes": {
-        "pkce.code.challenge.method": "S256"
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "+"
       },
       "protocolMappers": [
         {

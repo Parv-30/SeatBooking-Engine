@@ -13,14 +13,26 @@ E2E_ENV ?= $(CURDIR)/.tmp/e2e.env
 # Compose and reconcile prefer these over the env file, so an exported one could point test-e2e at another stack.
 E2E_CLEAR := POSTGRES_HOST POSTGRES_HOST_PORT POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD REDIS_ADDR REDIS_HOST_PORT \
   REDIS_PASSWORD KAFKA_HOST_PORT KEYCLOAK_HOST_PORT SEAT_HOST_PORT WAITING_ROOM_HOST_PORT BOOKING_HOST_PORT \
-  PAYMENT_HOST_PORT NOTIFICATION_HOST_PORT AUDIT_HOST_PORT CATALOG_HOST_PORT TMDB_API_KEY CATALOG_SEED_REPUBLISH MAILHOG_HOST_PORT GRAFANA_HOST_PORT PROMETHEUS_HOST_PORT SIM_PUBLIC_HOST_PORT RECONCILE_LEDGER_HOST_PORT \
+  PAYMENT_HOST_PORT NOTIFICATION_HOST_PORT AUDIT_HOST_PORT CATALOG_HOST_PORT GATEWAY_HOST_PORT GATEWAY_ALLOWED_ORIGINS FEED_ALLOWED_ORIGINS TMDB_API_KEY CATALOG_SEED_REPUBLISH MAILHOG_HOST_PORT GRAFANA_HOST_PORT PROMETHEUS_HOST_PORT SIM_PUBLIC_HOST_PORT RECONCILE_LEDGER_HOST_PORT \
   SEAT_DB_URL SEAT_APP_PASSWORD RECONCILE_DB_URL RECONCILE_DB_PASSWORD PROVIDER_API_URL PROVIDER_API_KEY \
   RESERVE_HARD_CAP
+# The web targets keep the npm cache, Playwright browsers and temp files in the repo (gitignored) on a
+# developer machine. In CI (CI is set) the tools' own locations are used.
+DEV_CACHE := $(CURDIR)/.tmp/dev-cache
+WEB_TARGETS := web-dev web-check web-e2e
+# private: web-e2e's prerequisites (env, web-env) must not inherit a TEMP that is only created in its recipe.
+ifeq ($(CI),)
+$(WEB_TARGETS): private export npm_config_cache := $(DEV_CACHE)/npm
+$(WEB_TARGETS): private export PLAYWRIGHT_BROWSERS_PATH := $(DEV_CACHE)/ms-playwright
+$(WEB_TARGETS): private export TEMP := $(DEV_CACHE)/tmp
+$(WEB_TARGETS): private export TMP := $(DEV_CACHE)/tmp
+$(WEB_TARGETS): private export TMPDIR := $(DEV_CACHE)/tmp
+endif
 RACE ?= -race
 GO_MODULES := libs/events libs/platform services/seat services/waiting-room services/audit loadtest tools/reconcile tools/devkeys
-APP_SERVICES := seat waiting-room booking payment notification audit catalog
+APP_SERVICES := seat waiting-room booking payment notification audit catalog gateway
 
-.PHONY: test-e2e e2e-run e2e-env e2e-guard help env up up-ledger up-obs smoke-obs down reset ps logs smoke smoke-ledger audit-demo seed-dev-users seed test test-go test-int test-java lint test-alerts schema-compat loadtest reconcile
+.PHONY: web-env web-dev web-check web-e2etest-e2ee2e-run e2e-env e2e-guard help env up up-ledger up-obs smoke-obs down reset ps logs smoke smoke-ledger audit-demo seed-dev-users seed test test-go test-int test-java lint test-alerts schema-compat loadtest reconcile
 
 help: ## list targets
 > @grep -E '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-18s %s\n", $$1, $$2}'
@@ -95,12 +107,35 @@ smoke: env ## run infrastructure and service checks against the running stack
 > bash tools/checks/payment.sh
 > bash tools/checks/notification.sh
 > bash tools/checks/audit.sh
+> bash tools/checks/gateway.sh
 
 smoke-obs: env ## observability checks against the running stack (make up-obs first)
 > bash tools/checks/obs.sh
 
 smoke-ledger: env ## payment provider checks against the running core + ledger stack (make up-ledger first)
 > bash tools/checks/ledger.sh
+
+# The publishable key, plus the site's addresses where the env file moves a port off the default the site assumes.
+web-env: env ## write web/site/.env.local: the card simulator's publishable test key and any moved ports, nothing else
+> @val() { sed -n "s/^$$1=//p" "$(ENV_PATH)" | head -n 1 | tr -d '\r'; }; \
+>  k="$$(val LEDGER_PUBLISHABLE_KEY)"; [ -n "$$k" ] || { echo "LEDGER_PUBLISHABLE_KEY is missing" >&2; exit 1; }; \
+>  { printf 'VITE_LEDGER_PUBLISHABLE_KEY=%s\n' "$$k"; \
+>    p="$$(val GATEWAY_HOST_PORT)"; [ -z "$$p" ] || echo "VITE_API_URL=http://localhost:$$p"; \
+>    p="$$(val KEYCLOAK_HOST_PORT)"; [ -z "$$p" ] || echo "VITE_KEYCLOAK_AUTHORITY=http://localhost:$$p/realms/seatflow"; \
+>    p="$$(val SIM_PUBLIC_HOST_PORT)"; [ -z "$$p" ] || echo "VITE_TOKENIZE_URL=http://127.0.0.1:$$p"; } > web/site/.env.local
+
+web-e2e: env web-env ## Playwright book and cancel flows on the real stack (make up-ledger seed first)
+> mkdir -p "$(DEV_CACHE)/tmp"
+> @p="$$(sed -n 's/^DEV_USER_PASSWORD=//p' "$(ENV_PATH)" | head -n 1 | tr -d '\r')"; \
+>  cd web/site && npm ci && npx playwright install chromium && DEV_USER_PASSWORD="$$p" npm run e2e
+
+web-dev: ## run the customer site on http://localhost:5173
+> mkdir -p "$(DEV_CACHE)/tmp"
+> cd web/site && npm ci && npm run dev
+
+web-check: ## web lint, typecheck, unit tests and build
+> mkdir -p "$(DEV_CACHE)/tmp"
+> cd web/site && npm ci && npm run lint && npm run typecheck && npm test && npm run build
 
 # The pinned Prometheus image of the obs profile also carries promtool.
 PROMTOOL_IMAGE = $(shell sed -n 's/^ *image: \(prom\/prometheus:.*\)$$/\1/p' deploy/compose/docker-compose.yml)
@@ -155,7 +190,7 @@ e2e-guard:
 e2e-env: e2e-guard env
 > @f="$(ENV_PATH)"; for kv in POSTGRES_HOST_PORT=15432 REDIS_HOST_PORT=16379 KAFKA_HOST_PORT=19094 KEYCLOAK_HOST_PORT=18080 \
 >  SEAT_HOST_PORT=18090 WAITING_ROOM_HOST_PORT=18091 BOOKING_HOST_PORT=18092 PAYMENT_HOST_PORT=18093 NOTIFICATION_HOST_PORT=18094 \
->  MAILHOG_HOST_PORT=18025 AUDIT_HOST_PORT=18096 CATALOG_HOST_PORT=18098 SIM_PUBLIC_HOST_PORT=18095 RECONCILE_LEDGER_HOST_PORT=18097; do \
+>  MAILHOG_HOST_PORT=18025 AUDIT_HOST_PORT=18096 CATALOG_HOST_PORT=18098 GATEWAY_HOST_PORT=18088 SIM_PUBLIC_HOST_PORT=18095 RECONCILE_LEDGER_HOST_PORT=18097; do \
 >  grep -q "^$${kv%%=*}=" "$$f" || echo "$$kv" >> "$$f"; done
 
 # "//audit" below: Git Bash would rewrite "/audit" into a Windows path; in the container both name the same file.

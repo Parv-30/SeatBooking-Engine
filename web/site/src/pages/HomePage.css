@@ -1,0 +1,119 @@
+/* ---------- hero: one tall poster, two small ones off the grid, the title laid across the edge ---------- */
+.hero {
+  --hh: clamp(620px, calc(100dvh - 72px - 34px), 880px);
+  --fw: calc((var(--hh) - 64px) * 2 / 3);
+  --sw: calc((var(--hh) - 120px) / 3);
+  position: relative; height: var(--hh); margin-bottom: 40px;
+  transition: --room-a 700ms, --room-b 700ms;
+}
+.hero-stage { position: relative; height: 100%; max-width: 1440px; margin: 0 auto; padding: 0 40px; }
+.feature { position: absolute; z-index: 2; top: 20px; right: calc(var(--sw) + 104px); width: var(--fw); }
+.hero[data-intro] .feature-in { animation: feature-in 1100ms var(--ease-out) backwards; }
+@keyframes feature-in { from { clip-path: inset(40% 40% 40% 40% round 200px); transform: scale(1.12) rotate(4deg); } to { clip-path: inset(-20% -20% -20% -20% round 0px); } }
+.side { position: absolute; z-index: 2; width: var(--sw); }
+.side-1 { top: 8px; right: 40px; }
+.side-2 { bottom: 14px; right: 76px; }
+.hero[data-intro] .side-in { animation: side-in 900ms 300ms var(--ease-spring) backwards; }
+.hero[data-intro] .side-2 .side-in { animation-delay: 420ms; }
+@keyframes side-in { from { opacity: 0; transform: translate(120px, 30px) rotate(14deg); } }
+
+/* irregular colour fields behind the posters, in the colours of the film you are looking at */
+.shape { position: absolute; display: block; pointer-events: none; }
+.shape i {
+  display: block; width: 100%; height: 100%;
+  transition: border-radius 900ms var(--ease-spring), rotate 900ms var(--ease-spring);
+}
+.hero[data-intro] .shape i { animation: shape-in 1200ms var(--ease-spring) backwards; }
+@keyframes shape-in { from { opacity: 0; transform: scale(0.2) rotate(-50deg); } }
+.shape-block { top: 8px; bottom: 30px; right: calc(var(--sw) + 56px); width: calc(var(--fw) + 104px); }
+.shape-block i { background: var(--room-a); border-radius: 180px 40px 240px 60px; rotate: -3deg; }
+.shape-disc { top: -14px; right: calc(var(--sw) + var(--fw) + 66px); width: 120px; height: 120px; }
+.shape-disc i { background: var(--sun); border-radius: 50%; }
+.hero[data-intro] .shape-disc i { animation-delay: 250ms; }
+.shape-leaf { right: 12px; top: calc(var(--hh) * 0.4); width: calc(var(--sw) * 0.62); height: calc(var(--sw) * 0.62); }
+.shape-leaf i { background: var(--room-b); border-radius: 100% 12px 100% 12px; }
+.hero[data-intro] .shape-leaf i { animation-delay: 350ms; }
+.shape-arch { bottom: -16px; right: calc(var(--sw) + var(--fw) + 24px); width: 180px; height: 98px; }
+.shape-arch i { background: var(--room-b); border-radius: 120px 120px 14px 14px; }
+.hero[data-intro] .shape-arch i { animation-delay: 450ms; }
+.shape-bean { bottom: 16px; right: calc(var(--sw) + 64px); width: 100px; height: 42px; z-index: 3; }
+.shape-bean i { background: var(--lime); border-radius: 99px; rotate: -18deg; }
+.hero[data-intro] .shape-bean i { animation-delay: 700ms; }
+.hero[data-look="1"] .shape-block i { border-radius: 40px 230px 60px 200px; rotate: 2deg; }
+.hero[data-look="1"] .shape-leaf i { border-radius: 12px 100% 12px 100%; rotate: 30deg; }
+.hero[data-look="1"] .shape-arch i { border-radius: 14px 14px 120px 120px; }
+.hero[data-look="2"] .shape-block i { border-radius: 260px 260px 40px 40px; rotate: -1deg; }
+.hero[data-look="2"] .shape-leaf i { border-radius: 50%; rotate: -24deg; }
+.hero[data-look="2"] .shape-arch i { border-radius: 60px 10px 60px 10px; }
+
+.hero-copy { position: relative; z-index: 4; height: 100%; display: flex; flex-direction: column; justify-content: center; pointer-events: none; }
+.hero-copy > * { pointer-events: auto; }
+.hero-title {
+  /* the column ends a little way into the poster */
+  --column: calc(min(100vw, 1440px) - 80px - var(--sw) - 64px - var(--fw) + 220px);
+  font-size: min(256px, calc(var(--column) / var(--ems)), calc(var(--hh) * 0.335)); font-weight: 800; font-stretch: 78%;
+  line-height: 0.86; margin: 0 0 28px; display: flex; flex-direction: column; align-items: flex-start;
+  transition: font-stretch 600ms var(--ease-spring); width: max-content;
+}
+.hero-title:hover { font-stretch: 84%; }
+.slab { display: block; rotate: -2.5deg; box-shadow: 0 22px 34px -24px rgb(var(--shadow) / 0.7); background: var(--paper); padding: 0.06em 0.12em 0.08em 0.03em; border-radius: 0 0.3em 0.08em 0; white-space: nowrap; }
+.hero[data-intro] .slab { animation: slab-in 800ms var(--ease-out) backwards; }
+.slab + .slab { border-radius: 0 0.08em 0.3em 0.08em; rotate: 1.5deg; margin-left: 0.2em; }
+.hero[data-intro] .slab + .slab { animation-delay: 160ms; }
+@keyframes slab-in { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+.hero-detail { max-width: 360px; }
+.hero[data-intro] .hero-detail { animation: fade-up 800ms 620ms var(--ease-out) backwards; }
+.hero:not([data-intro]) .split-letter { animation: none; }
+@keyframes fade-up { from { opacity: 0; transform: translateY(22px); } }
+.hero-facts { margin: 0 0 8px; font-weight: 650; }
+.hero-overview { margin: 0 0 26px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.hero-action { display: flex; align-items: center; gap: 20px; }
+.hero-action .button { font-size: 19px; padding: 18px 40px; }
+.hero-action > span:last-child { color: var(--muted); font-size: 15px; }
+
+/* ---------- reel ---------- */
+.reel { overflow: clip; padding: 112px 0 24px; }
+.reel h2 { max-width: 1440px; margin: 0 auto 24px; padding: 0 40px; font-size: 104px; font-weight: 800; white-space: nowrap; }
+.track { display: flex; align-items: flex-start; gap: 52px; width: max-content; padding: 28px 40px 40px; }
+.card { position: relative; flex: none; width: 240px; margin: 0; transition: opacity 300ms; }
+.card:nth-child(even) { width: 310px; margin-top: 56px; }
+.card:nth-child(3n) { margin-top: 24px; }
+.card-art { position: relative; z-index: 1; }
+.card-back {
+  position: absolute; z-index: 0; width: 100%; aspect-ratio: 2 / 3; top: 0; left: 0; background: var(--poster-a);
+  border-radius: var(--r-poster); transition: transform 600ms var(--ease-spring), border-radius 600ms var(--ease-spring);
+  transform: translate(8px, -7px) rotate(2deg);
+}
+.card:nth-child(even) .card-back { transform: translate(-8px, -7px) rotate(-2deg); }
+.card[data-shape="1"] .card-back, .card[data-shape="2"] .card-back { background: var(--poster-b); }
+.card:hover .card-back { transform: translate(20px, -18px) rotate(6deg); border-radius: 120px 24px; }
+.card:nth-child(even):hover .card-back { transform: translate(-20px, -18px) rotate(-6deg); border-radius: 24px 120px; }
+.card figcaption { position: relative; margin-top: 18px; display: flex; flex-direction: column; }
+.card strong { font: 750 28px/1.05 var(--font-display); font-stretch: 85%; transition: font-stretch 400ms var(--ease-spring); }
+.card:hover strong { font-stretch: 98%; }
+.card figcaption span { color: var(--muted); font-size: 14px; margin-top: 4px; }
+.track:has(.card:hover) .card:not(:hover) { opacity: 0.55; }
+@media (prefers-reduced-motion: reduce) {
+  .track { width: auto; flex-wrap: wrap; justify-content: center; max-width: 1440px; margin: 0 auto; }
+}
+
+/* ---------- board ---------- */
+.board { max-width: 1440px; margin: 0 auto; padding: 100px 40px 20px; }
+.board-head { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 40px; }
+.board-head h2 { margin: 0; font-size: 72px; font-weight: 800; font-stretch: 85%; }
+.board-row { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 24px; align-items: center; margin-bottom: 14px; }
+.board-row h3 { margin: 0; font-size: 28px; font-weight: 750; font-stretch: 88%; line-height: 1.05; }
+.board-row h3 span { display: block; margin-top: 6px; color: var(--muted); font: 400 14px var(--font-body); }
+.board-row ul { display: flex; gap: 12px; margin: 0; padding: 0; list-style: none; }
+/* uneven widths, staggered from row to row */
+.board-row li { flex: 1; min-width: 0; max-width: 420px; }
+.board-row:nth-child(odd) li:nth-child(2), .board-row:nth-child(even) li:nth-child(3) { flex: 1.45; }
+
+/* ---------- loading: the same composition, not yet painted ---------- */
+.hero-wait .skel.feature { height: calc(var(--fw) * 1.5); border-radius: var(--r-poster); }
+.hero-wait .skel.side { aspect-ratio: 2 / 3; border-radius: var(--r-poster); }
+.hero-wait .hero-copy { align-items: flex-start; gap: 16px; }
+.hero-wait .hero-copy i { display: block; width: 440px; height: 112px; border-radius: 0 40px 8px 0; }
+.hero-wait .hero-copy i:nth-child(2) { width: 320px; }
+.hero-wait .hero-copy i:nth-child(3) { width: 190px; height: 58px; margin-top: 24px; border-radius: 999px; }
+.board-wait i { display: block; height: 156px; margin-bottom: 14px; border-radius: 24px; }

@@ -129,6 +129,22 @@ class PaymentStartIT {
     }
 
     @Test
+    void theViewSaysWhetherPaymentWasRequested() throws Exception {
+        UUID id = h.awaitingPayment("hold-view", "A1");
+        String token = BookingStack.token(CheckoutHarness.USER, "customer");
+
+        BookingStack.Reply before = BookingStack.call(h.app, "GET", "/v1/bookings/" + id, token, null, null);
+        assertThat(h.pay(CheckoutHarness.USER, id, CARD).status()).isEqualTo(202);
+        BookingStack.Reply after = BookingStack.call(h.app, "GET", "/v1/bookings/" + id, token, null, null);
+        BookingStack.Reply list = BookingStack.call(h.app, "GET", "/v1/bookings", token, null, null);
+
+        assertThat(JSON.readTree(before.body()).path("paymentRequested").asBoolean(true)).isFalse();
+        assertThat(JSON.readTree(after.body()).path("paymentRequested").asBoolean(false)).isTrue();
+        assertThat(list.body()).contains("\"paymentRequested\":true").doesNotContain(CARD);
+        assertThat(after.body()).doesNotContain(CARD);
+    }
+
+    @Test
     void definitiveRejection(CapturedOutput output) throws Exception {
         for (String code : List.of("BOOKING_CLOSED", "PAY_BY_EXPIRED")) {
             UUID id = h.awaitingPayment("hold-rej-" + code.toLowerCase(), "B1");

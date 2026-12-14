@@ -1,0 +1,5 @@
+.pills { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 5px; background: var(--sunk); border-radius: 28px; }
+.pills button { position: relative; border: 0; background: none; padding: 10px 22px; cursor: pointer; color: var(--ink); font: 650 16px var(--font-body); border-radius: 999px; }
+.pills button[aria-pressed="true"] { color: var(--paper); }
+.pills button > span:last-child { position: relative; }
+.pill-ink { position: absolute; inset: 0; background: var(--ink); border-radius: 999px; }

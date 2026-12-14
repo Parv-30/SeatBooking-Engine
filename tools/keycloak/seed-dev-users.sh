@@ -24,3 +24,16 @@ seed_user customer1 customer
 seed_user customer2 customer
 seed_user admin1 admin
 seed_user support1 support
+
+# Sign-up for the customer site uses Keycloak's own pages; new accounts join "customers" (role customer).
+# A default group, not a default role: the service accounts imported with the realm must not become customers.
+# Keycloak also puts every user created from now on into it, admin-created ones and the service account of a
+# client added later included: add service clients to the realm JSON (imported before this runs), not with kcadm.
+kcadm update realms/seatflow -s registrationAllowed=true -s bruteForceProtected=true >/dev/null
+kcadm create groups -r seatflow -s name=customers >/dev/null 2>&1 || true
+group_id="$(kcadm get groups -r seatflow -q search=customers --fields id --format csv --noquotes | tr -d '\r' | head -n 1)"
+kcadm add-roles -r seatflow --gname customers --rolename customer >/dev/null
+kcadm update "default-groups/$group_id" -r seatflow -n >/dev/null
+site_id="$(kcadm get clients -r seatflow -q clientId=seatflow-site --fields id --format csv --noquotes | tr -d '\r')"
+kcadm update "clients/$site_id" -r seatflow -s 'attributes."post.logout.redirect.uris"=+' >/dev/null
+echo "sign-up enabled (new accounts get role customer)"

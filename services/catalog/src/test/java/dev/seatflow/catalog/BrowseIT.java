@@ -96,6 +96,21 @@ class BrowseIT {
     }
 
     @Test
+    void aShowCarriesItsPoster() throws Exception {
+        var jdbc = app.getBean(JdbcTemplate.class);
+        jdbc.update("UPDATE movie SET poster_path = '/p.jpg' WHERE movie_id = ?", MONSOON);
+        try {
+            assertThat(json("/v1/shows/" + SHOW).path("show").path("posterUrl").asText())
+                    .isEqualTo("https://image.tmdb.org/t/p/w500/p.jpg");
+            JsonNode listed = json("/v1/shows?movieId=" + MONSOON).path("items").get(0);
+            assertThat(listed.path("posterUrl").asText()).isEqualTo("https://image.tmdb.org/t/p/w500/p.jpg");
+            assertThat(json("/v1/shows?movieId=" + SALT).path("items").get(0).path("posterUrl").isNull()).isTrue();
+        } finally {
+            jdbc.update("UPDATE movie SET poster_path = NULL WHERE movie_id = ?", MONSOON);
+        }
+    }
+
+    @Test
     void errorsAndAttribution() throws Exception {
         assertThat(get("/v1/shows/" + UUID.randomUUID()).statusCode()).isEqualTo(404);
         assertThat(get("/v1/shows/abc").body()).contains("SHOW_NOT_FOUND");

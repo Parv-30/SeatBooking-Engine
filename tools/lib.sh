@@ -80,6 +80,7 @@ NOTIFICATION_URL="http://127.0.0.1:${NOTIFICATION_HOST_PORT:-8094}"
 MAILHOG_URL="http://127.0.0.1:${MAILHOG_HOST_PORT:-8025}"
 AUDIT_URL="http://127.0.0.1:${AUDIT_HOST_PORT:-8096}"
 CATALOG_URL="http://127.0.0.1:${CATALOG_HOST_PORT:-8098}"
+GATEWAY_URL="http://127.0.0.1:${GATEWAY_HOST_PORT:-8088}"
 PROMETHEUS_URL="http://127.0.0.1:${PROMETHEUS_HOST_PORT:-9090}"
 GRAFANA_URL="http://127.0.0.1:${GRAFANA_HOST_PORT:-3000}"
 # The simulator's public connector (card tokenization only), the one provider port on the host.

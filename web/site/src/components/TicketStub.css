@@ -1,0 +1,25 @@
+.ticket { width: 300px; display: flex; flex-direction: column; filter: drop-shadow(0 18px 22px rgb(var(--shadow) / 0.2)); }
+.ticket-main, .ticket-foil { background: var(--raised); }
+/* the two punched notches sit on the tear line, half in each part */
+.ticket-main {
+  flex: 1; display: flex; flex-direction: column; align-items: center; border-radius: 20px 20px 0 0;
+  mask: radial-gradient(circle at 0 100%, #0000 13px, #000 13.5px) left / 51% 100% no-repeat,
+    radial-gradient(circle at 100% 100%, #0000 13px, #000 13.5px) right / 51% 100% no-repeat;
+}
+.ticket-main header { align-self: stretch; margin-bottom: 14px; padding: 20px 24px 22px; background: var(--poster-a); color: var(--on-accent); border-radius: 20px 20px 60px 8px; }
+.ticket h2 { margin: 0 0 8px; font-size: 32px; font-weight: 800; font-stretch: 80%; overflow-wrap: anywhere; }
+.ticket header p { margin: 0; font-size: 15px; font-weight: 550; line-height: 1.4; }
+.ticket img { display: block; width: 228px; height: 228px; margin-top: auto; border-radius: 12px; }
+.ticket-seat { margin: 8px 0 0; padding-bottom: 18px; font-weight: 650; }
+.ticket-seat b { margin-left: 6px; font: 800 30px var(--font-display); font-stretch: 85%; }
+.ticket-foil {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 24px;
+  border-top: 3px dashed color-mix(in srgb, var(--muted) 45%, transparent); border-radius: 0 0 20px 20px;
+  transform-origin: 0 0;
+  mask: radial-gradient(circle at 0 0, #0000 13px, #000 13.5px) left / 51% 100% no-repeat,
+    radial-gradient(circle at 100% 0, #0000 13px, #000 13.5px) right / 51% 100% no-repeat;
+}
+.ticket-foil b { padding: 4px 16px; background: var(--poster-b); color: var(--on-accent); border-radius: 16px 5px; font: 800 30px var(--font-display); font-stretch: 85%; }
+.ticket-foil span { display: flex; flex-direction: column; text-align: right; font-weight: 650; }
+.ticket-foil em { font-style: normal; color: var(--muted); }
+.ticket[data-torn] .ticket-foil { pointer-events: none; }

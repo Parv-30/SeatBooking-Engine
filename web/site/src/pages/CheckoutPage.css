@@ -1,0 +1,70 @@
+.checkout {
+  display: grid; grid-template-columns: minmax(0, 1fr) 440px; gap: 40px; align-items: start;
+  max-width: 1180px; min-height: 70dvh; margin: 0 auto; padding: 28px 32px 0;
+}
+.checkout-wait { min-height: 60dvh; display: grid; place-content: center; justify-items: center; color: var(--muted); }
+.checkout-wait .loading { height: 200px; }
+
+/* ---------- the order, printed: a torn paper receipt that feeds down ---------- */
+.receipt {
+  filter: drop-shadow(0 18px 24px rgb(var(--shadow) / 0.18)); transition: --poster-a 600ms, --poster-b 600ms;
+  animation: receipt-feed 900ms var(--ease-out) backwards;
+}
+@keyframes receipt-feed { from { clip-path: inset(0 0 100% 0); translate: 0 -36px; } to { clip-path: inset(-40px); } }
+.receipt-paper {
+  padding: 0 0 34px; background: var(--raised); border-radius: 28px 28px 0 0;
+  mask: conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) bottom / 24px 51% repeat-x,
+    linear-gradient(#000 0 0) top / 100% calc(100% - 12px) no-repeat;
+}
+.receipt header {
+  display: flex; gap: 24px; align-items: center; padding: 26px 32px; color: var(--on-accent);
+  background: var(--poster-a); border-radius: 28px 28px 80px 8px;
+}
+.receipt img { flex: none; width: 108px; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 20px 6px; border: 4px solid var(--paper); rotate: -4deg; }
+.receipt h1 { margin: 0 0 8px; font-size: 48px; font-weight: 800; font-stretch: 80%; }
+.receipt header p { margin: 0; font-weight: 500; }
+.receipt ul { margin: 0; padding: 12px 32px; list-style: none; }
+.receipt li { display: flex; align-items: center; gap: 16px; padding: 10px 0; border-bottom: 2px dashed color-mix(in srgb, var(--muted) 28%, transparent); }
+.receipt li b { min-width: 62px; padding: 3px 12px; text-align: center; font: 800 20px var(--font-display); font-stretch: 85%; color: var(--on-accent); }
+.receipt li[data-tier="PREMIUM"] b { background: var(--poster-a); border-radius: 14px 4px; }
+.receipt li[data-tier="GOLD"] b { background: var(--poster-b); border-radius: 9px; }
+.receipt li[data-tier="SILVER"] b { background: var(--sunk); color: var(--ink); border-radius: 99px; }
+.receipt li em { margin-left: auto; font-style: normal; font-weight: 700; }
+.receipt-total { display: flex; justify-content: space-between; align-items: baseline; margin: 0; padding: 4px 32px 0; }
+.receipt-total strong { font: 800 56px/1.1 var(--font-display); font-stretch: 80%; }
+.receipt-until { margin: 10px 32px 0; color: var(--muted); font-size: 15px; }
+
+/* ---------- the till ---------- */
+.till {
+  display: flex; flex-direction: column; gap: 16px; padding: 28px; background: var(--sunk); border-radius: var(--r-panel);
+  animation: till-in 800ms 200ms var(--ease-spring) backwards;
+}
+@keyframes till-in { from { opacity: 0; transform: translateX(60px) rotate(2deg); } }
+.till h2 { margin: 0; font-size: 36px; font-weight: 800; font-stretch: 85%; }
+.card-form { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
+.card-form .wide { grid-column: 1 / -1; }
+.card-form label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; font-weight: 650; }
+.card-form input {
+  width: 100%; min-width: 0; padding: 12px 14px; border: 2px solid var(--ink); border-radius: 12px;
+  background: var(--raised); color: var(--ink); font: 500 18px var(--font-body); font-variant-numeric: tabular-nums;
+}
+.card-problem { margin: 0; color: var(--tomato-text); font-weight: 650; font-size: 15px; }
+.card-problem:empty { display: none; }
+.till-note { margin: 0; color: var(--muted); font-size: 14px; }
+.till-note span { white-space: nowrap; color: var(--ink); font-weight: 650; }
+.till-state { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 36px 0; text-align: center; }
+.till-state p { max-width: 32ch; margin: 0; color: var(--muted); }
+.till .notice { padding: 24px 0; }
+.till .notice h2 { font-size: 36px; }
+
+/* three shapes passing the parcel while the bank is asked */
+.waiting { display: flex; gap: 14px; height: 74px; align-items: flex-end; }
+.waiting i { width: 44px; height: 44px; animation: waiting 1100ms var(--ease-out) infinite alternate; }
+.waiting i:nth-child(1) { background: var(--tomato); border-radius: 22px 6px; }
+.waiting i:nth-child(2) { background: var(--sky); border-radius: 50%; animation-delay: 180ms; }
+.waiting i:nth-child(3) { background: var(--lime); border-radius: 10px; animation-delay: 360ms; }
+@keyframes waiting { to { translate: 0 -28px; rotate: 90deg; border-radius: 50%; } }
+
+/* the ring is drawn for a lime rail; on the till it follows the ink, which turns light in the dark theme */
+.till .ring { background: conic-gradient(var(--ink) calc(var(--left) * 1turn), color-mix(in srgb, var(--ink) 14%, transparent) 0); }
+.till .notice h2 { margin: 24px 0 10px; }

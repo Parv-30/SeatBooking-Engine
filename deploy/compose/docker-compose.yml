@@ -192,7 +192,8 @@ services:
       REDIS_POOL_SIZE: ${SEAT_REDIS_POOL_SIZE:-200}
       FEED_MAX_SOCKETS: ${FEED_MAX_SOCKETS:-20000}
       FEED_MAX_SOCKETS_PER_USER: ${FEED_MAX_SOCKETS_PER_USER:-5}
-      FEED_ALLOWED_ORIGINS: ${FEED_ALLOWED_ORIGINS:-}
+      # The site's origin: the gateway forwards the browser's Origin header, and the feed checks it.
+      FEED_ALLOWED_ORIGINS: ${FEED_ALLOWED_ORIGINS:-localhost:5173}
       # Tracing: no exporter unless OTEL_ENDPOINT is set (profile obs).
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_ENDPOINT:-}
       OTEL_TRACES_SAMPLER_ARG: ${OTEL_SAMPLE_RATIO:-1}
@@ -453,6 +454,36 @@ services:
     mem_limit: 512m
     restart: unless-stopped
     # Longer than the 20 s shutdown phase plus the outbox relay finishing its batch.
+    stop_grace_period: 45s
+    healthcheck: *java-healthcheck
+
+  # API gateway: the browser's single origin. Routes, JWT check, rate limit (Redis) and CORS; no database or Kafka.
+  # Every service still validates the token and ownership itself.
+  gateway:
+    logging: *logging
+    build:
+      context: ../..
+      dockerfile: services/gateway/Dockerfile
+    image: seatflow/gateway:dev
+    profiles: ["core"]
+    # Not the services behind it: a route to a service that is down answers an error, the others keep working.
+    depends_on:
+      redis:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_HOST_PORT:-8080}/realms/seatflow
+      KEYCLOAK_JWKS_URL: http://keycloak:8080/realms/seatflow/protocol/openid-connect/certs
+      GATEWAY_ALLOWED_ORIGINS: ${GATEWAY_ALLOWED_ORIGINS:-http://localhost:5173}
+      <<: *java-otel
+      OTEL_SERVICE_NAME: gateway
+    ports:
+      - "127.0.0.1:${GATEWAY_HOST_PORT:-8088}:8080"
+    # 384m left 50 MB free with the OpenTelemetry agent on.
+    mem_limit: 512m
+    restart: unless-stopped
     stop_grace_period: 45s
     healthcheck: *java-healthcheck
 

@@ -1,0 +1,4 @@
+.roll { display: inline-flex; line-height: 1.1; }
+.roll-window { display: inline-block; height: 1.1em; overflow: clip; }
+.roll-strip { display: flex; flex-direction: column; transition: transform 380ms var(--ease-out); }
+.roll-strip span { display: block; height: 1.1em; text-align: center; }

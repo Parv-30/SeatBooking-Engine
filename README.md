@@ -50,10 +50,11 @@ the payment provider and bank. Everything runs free on one 16 GB machine with Do
 
 ```mermaid
 flowchart LR
-  Browser --> WR["Waiting Room (Go)"]
-  Browser --> Seat["Seat (Go)"]
-  Browser --> Booking["Booking (Java)"]
-  Browser --> Catalog["Catalog (Java)"]
+  Browser["Browser: website (React)"] --> GW["Gateway (Java)"]
+  GW --> WR["Waiting Room (Go)"]
+  GW --> Seat["Seat (Go)"]
+  GW --> Booking["Booking (Java)"]
+  GW --> Catalog["Catalog (Java)"]
   Booking --> Catalog
   Catalog <--> Kafka
   Booking --> Seat
@@ -71,6 +72,7 @@ flowchart LR
 
 | Service | Language | Owns |
 |---|---|---|
+| Gateway | Java | the browser's single door: token check, routing, rate limit, correlation id, CORS |
 | Catalog | Java | movies (TMDB), venues, shows, prices, public browse and search |
 | Waiting Room | Go | the queue for hot shows and the admission tokens |
 | Seat | Go | holds, fencing, seat ownership in Postgres, the live seat feed (WebSocket) |
@@ -84,7 +86,13 @@ Each service has its own database schema and database role and never reads anoth
 Postgres and its own network: SeatFlow reaches it only through its public API, as it would a real provider. No SeatFlow
 service ever sees a card number.
 
-The planned Gateway is in [What is built and what is not](#what-is-built-and-what-is-not).
+### Website
+
+`web/site` is the customer site (React, TypeScript, Vite; desktop only). A visitor can browse and search films, create
+an account or sign in on Keycloak's pages, wait in the queue of a high-demand show, pick seats on a map that changes
+live as others hold them, pay with a test card that goes straight to the Ledger's card simulator, get one QR ticket per
+seat, and cancel a booking with the refund shown first. Running it is described in [Running it](#running-it). There is
+no admin console yet.
 
 ### Movie data
 
@@ -93,7 +101,7 @@ This product uses the TMDB API but is not endorsed or certified by TMDB.
 Catalog imports movies from [TMDB](https://www.themoviedb.org) when `TMDB_API_KEY` (the "API Read Access Token") is set
 in `deploy/compose/.env`. Without it the movies are made up, so everything runs without an account. Venues, screens and
 shows are always generated (`make seed` does it at once). A website that shows this data must show the sentence above
-and the TMDB logo.
+and the TMDB logo. The site shows the sentence; the logo is not added yet.
 
 ## How a booking works
 
@@ -235,6 +243,8 @@ audit service itself is down, `AuditChainBroken` stays silent, because there is 
 ## API
 
 Customer endpoints need a Keycloak access token. Booking, payment, cancel and admin calls take an `Idempotency-Key` header.
+The browser uses one address, the Gateway (`:8088`), which routes the catalog, seat, queue and booking paths and nothing
+under `/internal`, `/admin` or `/v1/provider`. The ports below are the services themselves, for local checks.
 
 **Seat** (`:8090`)
 
@@ -290,7 +300,9 @@ validates tokens and ownership itself.
 | Logs, traces, metrics, one dashboard and three alerts | built (`make up-obs`) |
 | Load test of the whole checkout | run at 50 and 500 VUs ([results](loadtest/results/2026-12-13-checkout.md)) |
 | Catalog: movie import, generated shows, browse and search, prices for Booking | built |
-| Customer website, admin console, Gateway | planned |
+| Gateway | built |
+| Customer website: sign-up, browse, queue, live seat map, card payment, tickets, bookings, cancel | built; book and cancel run in a browser against the real stack (`make web-e2e`) |
+| Admin console | planned |
 | Kubernetes and the final 10,000-user load test | planned |
 
 **Load results** (one run each, the whole stack and k6 on one laptop;
@@ -323,10 +335,13 @@ headline target, zero double-bookings under a 10,000-user spike on one 500-seat 
   stack, followed by both reconciliations. The booking timeline of the audit service is read back, and the whole trail is
   verified after the checkout cases.
 - **Contracts:** event schemas are checked for backward compatibility, and Go and Java read the same fixtures.
+- **Website:** unit tests of the seat feed, checkout, queue and cancel logic, and two Playwright flows on the running
+  stack: book two seats (checking the card number went only to the card service) and cancel until the refund arrives.
 
 CI runs on every push to `main` and on pull requests: Go vet, race tests and govulncheck, Java `mvn verify`, the Ledger
-build and secret check, schema compatibility, the alert rule tests, Trivy over the repository and all nine images, and a
-smoke job that starts the stack in Compose. Pushes to `main` also run the end-to-end suite. OWASP dependency-check runs when the `NVD_API_KEY` secret is set.
+build and secret check, the website's lint, typecheck, tests and build, schema compatibility, the alert rule tests,
+Trivy over the repository and all ten images, and a smoke job that starts the stack in Compose and runs the two browser
+flows. Pushes to `main` also run the end-to-end suite. OWASP dependency-check runs when the `NVD_API_KEY` secret is set.
 
 Last full local run (2026-12-13, Windows, throwaway Compose projects), before the audit work, all passing:
 
@@ -341,7 +356,24 @@ Last full local run (2026-12-13, Windows, throwaway Compose projects), before th
 
 ## Running it
 
-**You need:** Docker with Compose v2, Git Bash, GNU Make, Go 1.26+, JDK 21, Maven 3.9+ and Node 20+.
+**You need:** Docker with Compose v2, Git Bash, GNU Make, Go 1.26+, JDK 21, Maven 3.9+ and Node 22.22+.
+
+The website, on `http://localhost:5173`:
+
+```bash
+make up-ledger     # the stack with the payment provider
+make seed          # shows for the next 7 days
+make web-env       # writes web/site/.env.local (the card simulator's publishable key)
+make web-dev       # installs and starts the site
+```
+
+Sign in as `customer1` (password `DEV_USER_PASSWORD` in `.env`) or create an account. Pay with the test card
+`4111 1111 1111 1111`; `4000 0000 0000 0002` is declined. Tickets and notices arrive in MailHog. `make web-check` runs
+lint, typecheck, unit tests and the build; `make web-e2e` runs the book and cancel flows in a browser against the running
+stack. If something else already uses port 8080, set `KEYCLOAK_HOST_PORT` in `.env` before the first start; `make web-env`
+passes it to the site.
+
+Everything else:
 
 ```bash
 make up            # infrastructure and the services (builds the images)
@@ -363,6 +395,8 @@ make reset         # stop and delete all data
 
 | What | Address |
 |---|---|
+| Website (`make web-dev`) | `localhost:5173` |
+| Gateway | `127.0.0.1:8088` |
 | Seat, Waiting Room | `127.0.0.1:8090`, `:8091` |
 | Booking, Payment, Notification | `127.0.0.1:8092`, `:8093`, `:8094` |
 | Audit admin API | `127.0.0.1:8096` |
@@ -390,7 +424,8 @@ Notes:
 ## Repository layout
 
 ```
-services/   booking, payment, notification, catalog (Java), seat, waiting-room, audit (Go), ledger (payment provider)
+services/   gateway, booking, payment, notification, catalog (Java), seat, waiting-room, audit (Go), ledger (payment provider)
+web/        site (customer website, React), admin (placeholder), DESIGN.md
 libs/       events (schemas and Go/Java bindings), platform (outbox, inbox, security, logging)
 deploy/     Docker Compose, observability configuration
 tools/      smoke checks, key generation, reconciliation, audit tamper demo

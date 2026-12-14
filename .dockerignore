@@ -16,5 +16,4 @@ tools
 **/.env
 **/.env.*
 !**/.env.example
-services/gateway
 services/ledger

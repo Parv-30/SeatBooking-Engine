@@ -1,0 +1,16 @@
+.marquee {
+  position: relative; z-index: 2; overflow: clip; background: var(--band); color: var(--band-ink);
+  transform: rotate(-1.6deg) scale(1.03); padding: 18px 0;
+}
+.marquee-track { display: flex; width: max-content; will-change: transform; }
+.marquee-half { display: flex; }
+.marquee-item {
+  display: inline-flex; align-items: center; gap: 36px; padding-right: 36px; white-space: nowrap;
+  font: 750 52px/1.1 var(--font-display); font-stretch: 78%;
+}
+.marquee-shape { width: 34px; height: 34px; transition: transform 500ms var(--ease-spring), border-radius 400ms; }
+.marquee-shape[data-shape="0"] { background: var(--tomato); border-radius: 17px 3px 17px 3px; }
+.marquee-shape[data-shape="1"] { background: var(--lime); border-radius: 50%; }
+.marquee-shape[data-shape="2"] { background: var(--sky); border-radius: 17px 17px 0 0; }
+.marquee-shape[data-shape="3"] { background: var(--sun); border-radius: 4px; transform: rotate(45deg) scale(0.8); }
+.marquee:hover .marquee-shape { transform: rotate(180deg); }

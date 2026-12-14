@@ -1,0 +1,58 @@
+.browse { max-width: 1440px; margin: 0 auto; padding: 12px 40px 0; min-height: 70dvh; }
+
+/* the search field is one line of large type */
+.search { position: relative; display: flex; align-items: center; gap: 20px; padding-bottom: 8px; }
+.search input {
+  flex: 1; min-width: 0; height: 112px; padding: 0; border: 0; background: none; color: var(--ink); outline: none;
+  font: 800 72px/1 var(--font-display); font-stretch: 85%; caret-color: var(--tomato); transition: font-stretch 500ms var(--ease-spring);
+}
+.search input:focus { font-stretch: 96%; }
+.search input::placeholder { color: color-mix(in srgb, var(--muted) 62%, transparent); }
+.search input::-webkit-search-cancel-button { display: none; }
+.search-line { position: absolute; left: 0; bottom: 0; width: 100%; height: 6px; background: var(--ink); border-radius: 99px; }
+.search-line::after {
+  content: ""; position: absolute; inset: 0; border-radius: 99px; background: var(--tomato);
+  transform: scaleX(0); transform-origin: left; transition: transform 600ms var(--ease-out);
+}
+.search:focus-within .search-line::after { transform: scaleX(1); }
+
+.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 24px 0 48px; }
+.toggles { display: flex; flex-wrap: wrap; gap: 8px; }
+.toggles:empty { display: none; }
+.toggles button {
+  padding: 10px 20px; cursor: pointer; border: 2px solid color-mix(in srgb, var(--ink) 22%, transparent); border-radius: 999px;
+  background: none; color: var(--ink); font: 600 15px var(--font-body);
+  transition: border-radius 320ms var(--ease-spring), background-color 200ms, border-color 200ms;
+}
+.toggles button:hover { border-radius: 12px; }
+.toggles button[aria-pressed="true"] { background: var(--tomato); color: var(--on-accent); border-color: var(--tomato); border-radius: 16px 4px; }
+.toggles + .toggles button[aria-pressed="true"] { background: var(--sky); border-color: var(--sky); }
+
+/* a wall of posters; every fourth cell is wide and painted in its film's colour */
+.wall { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); grid-auto-flow: row dense; gap: 40px 24px; margin: 0; padding: 0; list-style: none; transition: opacity 200ms; }
+.wall[data-stale] { opacity: 0.45; }
+.cell { position: relative; min-width: 0; align-self: start; }
+.cell:nth-child(6n + 2), .cell:nth-child(6n + 5) { padding-top: 36px; }
+.cell-copy { display: flex; flex-direction: column; margin-top: 16px; }
+.cell-copy a { color: var(--ink); text-decoration: none; font: 750 26px/1.05 var(--font-display); font-stretch: 85%; transition: font-stretch 400ms var(--ease-spring); }
+.cell:hover .cell-copy a { font-stretch: 98%; }
+.cell-copy span { margin-top: 4px; color: var(--muted); font-size: 14px; }
+
+.cell[data-wide] { grid-column: span 2; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-self: stretch; }
+.cell[data-wide]::before {
+  content: ""; position: absolute; inset: 24px 0 0 36px; background: var(--poster-a); border-radius: 32px 100px 32px 8px;
+  transition: border-radius 600ms var(--ease-spring);
+}
+.cell[data-wide]:nth-child(6n + 2)::before, .cell[data-wide]:nth-child(6n + 5)::before { top: 60px; }
+.cell[data-wide]:hover::before { border-radius: 100px 32px 8px 32px; }
+.cell[data-wide] .poster { position: relative; align-self: start; }
+.cell[data-wide] .cell-copy { position: relative; justify-content: flex-end; margin: 0; padding: 24px 16px 24px 18px; color: var(--on-accent); overflow: hidden; }
+.cell[data-wide] .cell-copy a { color: var(--on-accent); font-size: 24px; overflow-wrap: break-word; }
+.cell[data-wide] .cell-copy span { color: var(--on-accent); font-weight: 600; margin-top: 8px; }
+.cell[data-wide] p { margin: 10px 0 0; font-size: 14px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+
+.cell > .skel { aspect-ratio: 2 / 3; border-radius: var(--r-poster); }
+.cell[data-wide] > .skel { grid-column: span 2; aspect-ratio: 4 / 3; border-radius: 32px 100px 32px 8px; }
+.cell[data-wide]:has(> .skel)::before { display: none; }
+
+.more { text-align: center; margin: 56px 0 0; }

@@ -131,7 +131,8 @@ public class BookingStore {
     private static final String DETAIL = "SELECT booking_id, user_id, status, status_reason, show_id, show_starts_at, "
             + "amount_paise, currency, reserved_until, pay_by, refund_status, "
             + numberOf(CANCELLATION_REFUND_KEY, "refund_paise") + ", "
-            + numberOf(CANCELLATION_FEE_KEY, "fee_paise") + " FROM booking ";
+            + numberOf(CANCELLATION_FEE_KEY, "fee_paise")
+            + ", payment_requested_at IS NOT NULL AS payment_requested FROM booking ";
 
     /** One booking for a read, with its seats (no row lock). */
     public Optional<BookingDetail> detail(UUID bookingId) {
@@ -150,7 +151,8 @@ public class BookingStore {
                 rs.getString("status"), rs.getString("status_reason"), rs.getString("show_id"),
                 instant(rs, "show_starts_at"), List.of(), rs.getLong("amount_paise"), rs.getString("currency"),
                 instant(rs, "reserved_until"), instant(rs, "pay_by"), rs.getString("refund_status"),
-                (Long) rs.getObject("refund_paise"), (Long) rs.getObject("fee_paise"));
+                (Long) rs.getObject("refund_paise"), (Long) rs.getObject("fee_paise"),
+                rs.getBoolean("payment_requested"));
     }
 
     private List<BookingDetail> withSeats(List<BookingDetail> details) {
@@ -166,7 +168,8 @@ public class BookingStore {
                 details.stream().map(BookingDetail::bookingId).toArray());
         return details.stream().map(d -> new BookingDetail(d.bookingId(), d.userId(), d.status(), d.statusReason(),
                 d.showId(), d.showStartsAt(), seats.getOrDefault(d.bookingId(), List.of()), d.amountPaise(),
-                d.currency(), d.reservedUntil(), d.payBy(), d.refundStatus(), d.refundPaise(), d.feePaise())).toList();
+                d.currency(), d.reservedUntil(), d.payBy(), d.refundStatus(), d.refundPaise(), d.feePaise(),
+                d.paymentRequested())).toList();
     }
 
     /** The customer's contact data and the venue's time zone, for the mail only (never logged). */

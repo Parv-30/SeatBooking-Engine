@@ -30,7 +30,7 @@ public class BrowseQueries {
     private static final String MOVIE_COLUMNS = "m.movie_id, m.source, m.title, m.overview, m.language, m.genres, "
             + "m.runtime_minutes, m.release_date, m.poster_path";
     private static final String SHOW_COLUMNS = "s.show_id, s.show_version, s.movie_id, m.title, m.source, "
-            + "v.venue_id, v.name AS venue_name, v.city, v.timezone, sc.name AS screen_name, s.starts_at, s.hot, "
+            + "m.poster_path, v.venue_id, v.name AS venue_name, v.city, v.timezone, sc.name AS screen_name, s.starts_at, s.hot, "
             + "(SELECT min(price_paise) FROM show_price p WHERE p.show_id = s.show_id) AS min_price, "
             + "(SELECT max(price_paise) FROM show_price p WHERE p.show_id = s.show_id) AS max_price";
 
@@ -39,7 +39,7 @@ public class BrowseQueries {
 
     public record ShowView(UUID showId, long showVersion, UUID movieId, String movieTitle, String venueId,
             String venueName, String city, String venueTz, String screenName, Instant startsAt, boolean hot,
-            String currency, long minPricePaise, long maxPricePaise) {}
+            String currency, long minPricePaise, long maxPricePaise, String posterUrl) {}
 
     public record ShowDetail(ShowView show, Map<String, Long> prices, List<SeedPlan.Seat> seats,
             String attribution) {}
@@ -160,12 +160,11 @@ public class BrowseQueries {
     }
 
     private static Sourced<MovieView> movie(ResultSet rs) throws SQLException {
-        String poster = rs.getString("poster_path");
         return new Sourced<>(new MovieView(rs.getObject("movie_id", UUID.class), rs.getString("title"),
                 rs.getString("overview"), rs.getString("language"),
                 List.of((String[]) rs.getArray("genres").getArray()),
                 rs.getObject("runtime_minutes", Integer.class), rs.getObject("release_date", LocalDate.class),
-                poster == null ? null : POSTER_BASE + poster), rs.getString("source"));
+                posterUrl(rs)), rs.getString("source"));
     }
 
     private static Sourced<ShowView> show(ResultSet rs) throws SQLException {
@@ -173,6 +172,11 @@ public class BrowseQueries {
                 rs.getObject("movie_id", UUID.class), rs.getString("title"), rs.getString("venue_id"),
                 rs.getString("venue_name"), rs.getString("city"), rs.getString("timezone"),
                 rs.getString("screen_name"), rs.getTimestamp("starts_at").toInstant(), rs.getBoolean("hot"), "INR",
-                rs.getLong("min_price"), rs.getLong("max_price")), rs.getString("source"));
+                rs.getLong("min_price"), rs.getLong("max_price"), posterUrl(rs)), rs.getString("source"));
+    }
+
+    private static String posterUrl(ResultSet rs) throws SQLException {
+        String path = rs.getString("poster_path");
+        return path == null ? null : POSTER_BASE + path;
     }
 }

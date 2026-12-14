@@ -1,0 +1,8 @@
+.countdown { display: grid; grid-template-columns: 76px 1fr; column-gap: 16px; align-items: center; }
+.ring {
+  grid-row: span 2; width: 76px; height: 76px; border-radius: 50%;
+  background: conic-gradient(var(--on-accent) calc(var(--left) * 1turn), rgb(21 19 17 / 0.14) 0);
+  mask: radial-gradient(circle, transparent 25px, #000 26px);
+}
+.countdown .roll { font: 800 44px/1.1 var(--font-display); font-stretch: 80%; align-self: end; }
+.countdown-label { font-weight: 650; align-self: start; }

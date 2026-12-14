@@ -1,0 +1,18 @@
+.profile { min-height: 70dvh; max-width: 1180px; margin: 0 auto; padding: 32px 32px 0; }
+.profile header { position: relative; overflow: clip; padding: 40px 44px; background: var(--sunk); border-radius: var(--r-panel); }
+.profile h1 { position: relative; max-width: 800px; margin: 0 0 10px; font-size: 112px; font-weight: 800; font-stretch: 78%; overflow-wrap: anywhere; }
+.profile header p { margin: 0 0 24px; font-size: 20px; color: var(--muted); }
+.profile-actions { display: flex; gap: 12px; }
+.profile-shapes { position: absolute; right: 0; top: 0; bottom: 0; width: 280px; pointer-events: none; }
+.profile-shapes i { position: absolute; display: block; animation: shape-drop 700ms var(--ease-spring) backwards; }
+.profile-shapes i:nth-child(1) { right: 130px; top: 36px; width: 120px; height: 120px; background: var(--tomato); border-radius: 60px 10px; rotate: -12deg; }
+.profile-shapes i:nth-child(2) { right: 30px; bottom: 30px; width: 140px; height: 140px; background: var(--sky); border-radius: 50%; animation-delay: 90ms; }
+.profile-shapes i:nth-child(3) { right: 190px; bottom: -10px; width: 90px; height: 90px; background: var(--lime); border-radius: 45px 45px 8px 8px; rotate: 10deg; animation-delay: 180ms; }
+.profile h2 { margin: 48px 0 16px; font-size: 44px; font-weight: 800; font-stretch: 85%; }
+.profile table { width: 100%; border-collapse: collapse; text-align: left; }
+.profile th { padding: 0 16px 10px 0; border-bottom: 2px solid var(--ink); font-size: 14px; }
+.profile td { padding: 14px 16px 14px 0; border-bottom: 2px dashed color-mix(in srgb, var(--muted) 28%, transparent); vertical-align: top; }
+.profile .amount { padding-right: 32px; text-align: right; }
+.profile td a { color: var(--ink); font-weight: 700; text-underline-offset: 4px; }
+.profile-note { color: var(--muted); }
+.profile-note a { color: var(--ink); font-weight: 650; }
