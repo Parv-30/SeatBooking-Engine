@@ -340,8 +340,8 @@ headline target, zero double-bookings under a 10,000-user spike on one 500-seat 
 
 CI runs on every push to `main` and on pull requests: Go vet, race tests and govulncheck, Java `mvn verify`, the Ledger
 build and secret check, the website's lint, typecheck, tests and build, schema compatibility, the alert rule tests,
-Trivy over the repository and all ten images, and a smoke job that starts the stack in Compose and runs the two browser
-flows. Pushes to `main` also run the end-to-end suite. OWASP dependency-check runs when the `NVD_API_KEY` secret is set.
+Trivy over the repository and all ten images, and a smoke job that starts the stack in Compose and runs the browser
+flows (sign-up, book, cancel). Pushes to `main` also run the end-to-end suite. OWASP dependency-check runs when the `NVD_API_KEY` secret is set.
 
 Last full local run (2026-12-13, Windows, throwaway Compose projects), before the audit work, all passing:
 
@@ -367,11 +367,29 @@ make web-env       # writes web/site/.env.local (the card simulator's publishabl
 make web-dev       # installs and starts the site
 ```
 
-Sign in as `customer1` (password `DEV_USER_PASSWORD` in `.env`) or create an account. Pay with the test card
-`4111 1111 1111 1111`; `4000 0000 0000 0002` is declined. Tickets and notices arrive in MailHog. `make web-check` runs
-lint, typecheck, unit tests and the build; `make web-e2e` runs the book and cancel flows in a browser against the running
-stack. If something else already uses port 8080, set `KEYCLOAK_HOST_PORT` in `.env` before the first start; `make web-env`
+Sign in as `customer1` (password `DEV_USER_PASSWORD` in `.env`) or create an account. Creating an account needs the link
+in the verification mail, which arrives in MailHog (`127.0.0.1:8025`), as do password resets, tickets and notices. Pay
+with the test card `4111 1111 1111 1111`; `4000 0000 0000 0002` is declined. `make web-check` runs lint, typecheck, unit
+tests and the build; `make web-e2e` runs the sign-up, book and cancel flows in a browser against the running stack. If something else already uses port 8080, set `KEYCLOAK_HOST_PORT` in `.env` before the first start; `make web-env`
 passes it to the site.
+
+### Real email
+
+By default every mail stays in MailHog. To send ticket, verification and reset mails to real inboxes through Gmail (a
+Gmail or Google Workspace account):
+
+1. Turn on 2-Step Verification for the sending account and create an app password at
+   `https://myaccount.google.com/apppasswords`.
+2. Add to `deploy/compose/.env`, the password without the spaces Google shows:
+   `GMAIL_ADDRESS=...` and `GMAIL_APP_PASSWORD=...`.
+3. `make up-realmail`, then `make seed` and `make web-dev`.
+4. `make up-ledger` switches back to MailHog. So does any other `make up*` or `make seed-dev-users` for Keycloak's mails.
+
+Limits: the mailed links point to `localhost`, so they work only on the machine that runs the stack; Gmail allows roughly
+500 recipients a day for a free account; a mistyped recipient bounces to the sending inbox later; the sending account's
+Sent folder keeps the mails, ticket codes included. Targets that generate traffic (`smoke`, `web-e2e`, `test-int`,
+`loadtest`) refuse to run while real mail is on. The automated checks cover the MailHog path only; they do not exercise delivery through
+Gmail.
 
 Everything else:
 

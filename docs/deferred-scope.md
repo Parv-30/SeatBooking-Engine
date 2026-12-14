@@ -58,12 +58,6 @@ Gaps noted while building sub-project 4, not yet decided by the owner:
 
 - The seat load test (k6) from sub-project 2
 
-## Wanted by the owner before the project is finished
+## Real email and account pages (owner, 2026-12-14)
 
-- Send ticket emails to real addresses. Today all mail goes to MailHog, a local fake inbox. Needs a free SMTP provider, SMTP login and TLS in Notification, and credentials kept only in `deploy/compose/.env`. MailHog stays the default for development and tests. Do it at the end, with sub-project 8.
-- Email verification on website sign-up. Off for now (local demo); add it together with real ticket email, which gives the SMTP setup it needs.
-
-## Next up (owner, 2026-12-14): before the next sub-project
-
-- Real email: ticket mail and sign-up verification mail to real inboxes (SMTP login and TLS in Notification and Keycloak; credentials only in `deploy/compose/.env`). Replaces the end-of-project item above for these two.
-- A proper sign-up (and sign-in) page in the SeatFlow design. Recommended: a Keycloak theme, so passwords never pass through SeatFlow code.
+Built: opt-in Gmail delivery (`make up-realmail`), e-mail verification, password reset and the Keycloak theme. Still open: the owner's live test of Gmail delivery; record its result here.
