@@ -125,6 +125,11 @@ html body#keycloak-bg, html.pf-v5-theme-dark body#keycloak-bg {
 .pf-v5-c-login__main:has([type="submit"]:is(:hover, :focus-visible)) .pf-v5-c-login__main-header::before { border-radius: 260px 260px 40px 40px; rotate: 1.5deg; }
 .pf-v5-c-login__main:has([type="submit"]:is(:hover, :focus-visible))::before { border-radius: 50%; rotate: -24deg; }
 
+/* information pages (verified, link opened elsewhere) use their message as the title: a step smaller, and let
+   nothing in it run off the page */
+.pf-v5-c-login__main:has(#kc-info-message) .pf-v5-c-login__main-header { --size: clamp(88px, 8.4vw, 128px); }
+.pf-v5-c-login__main:has(#kc-info-message) #kc-page-title { overflow-wrap: anywhere; }
+
 /* the site's panel */
 .pf-v5-c-login__main-body {
   grid-column: 2; grid-row: 1 / span 2; position: relative; z-index: 1; align-self: start;
@@ -190,7 +195,7 @@ html body#keycloak-bg, html.pf-v5-theme-dark body#keycloak-bg {
 .pf-v5-c-alert__title, .pf-v5-c-alert__description { margin: 0; color: var(--on-accent); font: 650 15px/1.35 var(--body); }
 
 /* the site's .button: a full pill that squares on hover while lime floods in from below */
-#kc-form-buttons { padding: 6px 0 0; margin: 0; }
+#kc-form-buttons:not(button, input) { padding: 6px 0 0; margin: 0; }
 .pf-v5-c-button.pf-m-primary {
   width: 100%; border: 0; border-radius: 999px; padding: 15px 28px; cursor: pointer; color: var(--on-accent);
   font: 650 17px var(--body);
@@ -202,6 +207,10 @@ html body#keycloak-bg, html.pf-v5-theme-dark body#keycloak-bg {
   border-radius: 16px; background-size: 100% 320%; color: var(--on-accent);
 }
 .pf-v5-c-button.pf-m-primary:active { transform: scale(0.97); }
+/* the second choice under a submit ("Back to sign in") is a link, as under the sign-up form */
+.pf-v5-c-button.pf-m-secondary { width: 100%; padding: 8px; background: none; font: 650 15px var(--body); }
+.pf-v5-c-button.pf-m-secondary::after { display: none; }
+#keycloak-bg .pf-v5-c-button.pf-m-secondary { color: var(--ink); }
 #keycloak-bg .pf-v5-c-button.pf-m-primary:focus-visible, #keycloak-bg a:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
 #keycloak-bg .pf-v5-c-login__main-footer-band {
   display: block; margin: 0; padding: 0; border: 0; background: none; color: var(--ink); text-align: center;

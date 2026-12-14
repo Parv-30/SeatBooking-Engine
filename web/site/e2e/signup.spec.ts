@@ -16,7 +16,7 @@ test("a new account opens the mailed link to sign in, and can reset its password
   await page.locator("#firstName").fill("Nia");
   await page.locator("#lastName").fill("Test");
   await page.locator("#kc-register-form [type=submit]").click();
-  await expect(page.locator("#kc-page-title")).toContainText(/verification/i);
+  await expect(page.locator("#kc-page-title")).toContainText(/check your email/i);
 
   const verification = await mailed(email, "Verify email");
   expect(verification.from).toContain("SeatFlow");
