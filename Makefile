@@ -19,19 +19,20 @@ E2E_CLEAR := POSTGRES_HOST POSTGRES_HOST_PORT POSTGRES_DB POSTGRES_USER POSTGRES
 # The web targets keep the npm cache, Playwright browsers and temp files in the repo (gitignored) on a
 # developer machine. In CI (CI is set) the tools' own locations are used.
 DEV_CACHE := $(CURDIR)/.tmp/dev-cache
-WEB_TARGETS := web-dev web-check
+WEB_TARGETS := web-dev web-check web-e2e
+# private: web-e2e's prerequisites (env, web-env) must not inherit a TEMP that is only created in its recipe.
 ifeq ($(CI),)
-$(WEB_TARGETS): export npm_config_cache := $(DEV_CACHE)/npm
-$(WEB_TARGETS): export PLAYWRIGHT_BROWSERS_PATH := $(DEV_CACHE)/ms-playwright
-$(WEB_TARGETS): export TEMP := $(DEV_CACHE)/tmp
-$(WEB_TARGETS): export TMP := $(DEV_CACHE)/tmp
-$(WEB_TARGETS): export TMPDIR := $(DEV_CACHE)/tmp
+$(WEB_TARGETS): private export npm_config_cache := $(DEV_CACHE)/npm
+$(WEB_TARGETS): private export PLAYWRIGHT_BROWSERS_PATH := $(DEV_CACHE)/ms-playwright
+$(WEB_TARGETS): private export TEMP := $(DEV_CACHE)/tmp
+$(WEB_TARGETS): private export TMP := $(DEV_CACHE)/tmp
+$(WEB_TARGETS): private export TMPDIR := $(DEV_CACHE)/tmp
 endif
 RACE ?= -race
 GO_MODULES := libs/events libs/platform services/seat services/waiting-room services/audit loadtest tools/reconcile tools/devkeys
 APP_SERVICES := seat waiting-room booking payment notification audit catalog gateway
 
-.PHONY: web-env web-dev web-check test-e2ee2e-run e2e-env e2e-guard help env up up-ledger up-obs smoke-obs down reset ps logs smoke smoke-ledger audit-demo seed-dev-users seed test test-go test-int test-java lint test-alerts schema-compat loadtest reconcile
+.PHONY: web-env web-dev web-check web-e2etest-e2ee2e-run e2e-env e2e-guard help env up up-ledger up-obs smoke-obs down reset ps logs smoke smoke-ledger audit-demo seed-dev-users seed test test-go test-int test-java lint test-alerts schema-compat loadtest reconcile
 
 help: ## list targets
 > @grep -E '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-18s %s\n", $$1, $$2}'
@@ -114,10 +115,19 @@ smoke-obs: env ## observability checks against the running stack (make up-obs fi
 smoke-ledger: env ## payment provider checks against the running core + ledger stack (make up-ledger first)
 > bash tools/checks/ledger.sh
 
-web-env: env ## write web/site/.env.local: the card simulator's publishable test key, nothing else
-> @k="$$(sed -n 's/^LEDGER_PUBLISHABLE_KEY=//p' "$(ENV_PATH)" | head -n 1 | tr -d '\r')"; \
->  [ -n "$$k" ] || { echo "LEDGER_PUBLISHABLE_KEY is missing" >&2; exit 1; }; \
->  printf 'VITE_LEDGER_PUBLISHABLE_KEY=%s\n' "$$k" > web/site/.env.local
+# The publishable key, plus the site's addresses where the env file moves a port off the default the site assumes.
+web-env: env ## write web/site/.env.local: the card simulator's publishable test key and any moved ports, nothing else
+> @val() { sed -n "s/^$$1=//p" "$(ENV_PATH)" | head -n 1 | tr -d '\r'; }; \
+>  k="$$(val LEDGER_PUBLISHABLE_KEY)"; [ -n "$$k" ] || { echo "LEDGER_PUBLISHABLE_KEY is missing" >&2; exit 1; }; \
+>  { printf 'VITE_LEDGER_PUBLISHABLE_KEY=%s\n' "$$k"; \
+>    p="$$(val GATEWAY_HOST_PORT)"; [ -z "$$p" ] || echo "VITE_API_URL=http://localhost:$$p"; \
+>    p="$$(val KEYCLOAK_HOST_PORT)"; [ -z "$$p" ] || echo "VITE_KEYCLOAK_AUTHORITY=http://localhost:$$p/realms/seatflow"; \
+>    p="$$(val SIM_PUBLIC_HOST_PORT)"; [ -z "$$p" ] || echo "VITE_TOKENIZE_URL=http://127.0.0.1:$$p"; } > web/site/.env.local
+
+web-e2e: env web-env ## Playwright book and cancel flows on the real stack (make up-ledger seed first)
+> mkdir -p "$(DEV_CACHE)/tmp"
+> @p="$$(sed -n 's/^DEV_USER_PASSWORD=//p' "$(ENV_PATH)" | head -n 1 | tr -d '\r')"; \
+>  cd web/site && npm ci && npx playwright install chromium && DEV_USER_PASSWORD="$$p" npm run e2e
 
 web-dev: ## run the customer site on http://localhost:5173
 > mkdir -p "$(DEV_CACHE)/tmp"

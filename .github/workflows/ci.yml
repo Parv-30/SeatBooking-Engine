@@ -191,8 +191,8 @@ jobs:
     runs-on: ubuntu-latest
     # Estimated from local parts, not measured on a runner: image builds with an empty cache (four
     # Java ones about 4 min locally, the two Ledger ones about as long), stack start, smoke checks,
-    # then Go and Java integration tests.
-    timeout-minutes: 60
+    # then the browser flows and the Go and Java integration tests.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with:
@@ -229,6 +229,24 @@ jobs:
         run: make smoke
       - name: payment provider smoke checks
         run: make smoke-ledger
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/site/package-lock.json
+      - name: browser flows (book and cancel) on the real stack
+        run: |
+          (cd web/site && npm ci && npx playwright install --with-deps chromium)
+          make seed web-e2e
+      - name: upload the Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            web/site/playwright-report/
+            web/site/test-results/
+          if-no-files-found: ignore
       # The provider is not needed by test-int; stopping it keeps the runner from holding both stacks
       # (memory, disk) while Testcontainers and Maven run. Core stays up.
       - name: stop the payment provider
