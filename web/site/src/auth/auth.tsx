@@ -3,6 +3,7 @@ import { createContext, type ReactNode, useContext, useEffect, useMemo, useState
 import { useLocation } from "react-router";
 import { registrationSettings } from "./registration";
 import { accessToken, type SessionUser, userName } from "./session";
+import { signOutGate } from "./signOut";
 
 const AUTHORITY = import.meta.env.VITE_KEYCLOAK_AUTHORITY ?? "http://localhost:8080/realms/seatflow";
 /** Keycloak's own page for the name, email and password. */
@@ -19,6 +20,7 @@ const SETTINGS = {
 
 export const manager = new UserManager(SETTINGS);
 const registration = new UserManager(registrationSettings(SETTINGS));
+const gate = signOutGate(manager, () => location.assign("/"));
 
 interface Auth {
   /** `name` is the first name, for the header; `fullName` is for the profile. */
@@ -46,6 +48,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const unloaded = () => setSession({ user: null, ready: true });
     manager.events.addUserLoaded(loaded);
     manager.events.addUserUnloaded(unloaded);
+    window.addEventListener("pageshow", gate.stay);
     void accessToken(manager)
       .then(() => manager.getUser())
       .catch(() => null)
@@ -55,6 +58,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       live = false;
       manager.events.removeUserLoaded(loaded);
       manager.events.removeUserUnloaded(unloaded);
+      window.removeEventListener("pageshow", gate.stay);
     };
   }, []);
 
@@ -71,9 +75,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       go().catch(() => setProblem("Sign in is not reachable right now. Try again in a moment."));
     };
     return {
-      signIn: (returnTo = here()) => attempt(() => manager.signinRedirect({ state: returnTo })),
+      signIn: (returnTo = here()) => gate.signIn(() => attempt(() => manager.signinRedirect({ state: returnTo }))),
       register: () => attempt(() => registration.signinRedirect({ state: here() })),
-      signOut: () => { manager.signoutRedirect().catch(() => manager.removeUser()); },
+      signOut: gate.signOut,
       token: () => accessToken(manager),
     };
   }, []);

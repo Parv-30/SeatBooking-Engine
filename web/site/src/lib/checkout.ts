@@ -70,6 +70,13 @@ export function createFailure(error: ApiError): CreateFailure {
   return answer(true, FAILED);
 }
 
+/** What to say while there is nothing to do but wait. `processing` does not mean any money has arrived. */
+export function waitingOf(phase: Phase): { title: string; text: string } | null {
+  if (phase === "reserving") return { title: "Reserving your seats", text: "This takes a moment. Keep this page open." };
+  if (phase === "processing") return { title: "Checking your payment", text: "Waiting for the bank to confirm." };
+  return null;
+}
+
 /** What to say once there is nothing left to do but read it; null while the booking is still going somewhere. */
 export function outcomeOf(booking: Booking): { title: string; text: string } | null {
   const amount = formatPaise(booking.refund?.amountPaise ?? booking.amountPaise);
@@ -81,7 +88,12 @@ export function outcomeOf(booking: Booking): { title: string; text: string } | n
         : { title: "Those seats could not be reserved", text: "Nothing was charged." };
     case "expired": return { title: "The time to pay ran out", text: "Nothing was charged." };
     case "refunding":
-      return { title: "We could not give you these seats", text: `${amount} is going back to your card.${late}` };
+      return {
+        title: "We could not give you these seats",
+        // without a refund the server has not said that the card was charged
+        text: booking.status === "COMPENSATING" && !booking.refund
+          ? "If your card was charged, the full amount comes back." : `${amount} is going back to your card.${late}`,
+      };
     case "refunded":
       return { title: "We could not give you these seats", text: `${amount} has gone back to your card.` };
     case "cancelled": {

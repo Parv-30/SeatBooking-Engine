@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { Booking } from "../api/bookings";
 import { ApiError } from "../api/http";
-import { createFailure, outcomeOf, payFailure, pollDelay, readCard, tokenizeFailure } from "./checkout";
+import { createFailure, outcomeOf, payFailure, pollDelay, readCard, tokenizeFailure, waitingOf } from "./checkout";
 
 const error = (status: number, code: string) => new ApiError(status, code, {});
 const now = new Date("2026-12-14T00:00:00Z");
@@ -65,9 +65,12 @@ test("tells what became of a booking", () => {
   expect(outcomeOf(booking("FAILED_PAYMENT"))?.text).toContain("Nothing was charged");
   expect(outcomeOf(booking("FAILED_SEATS_UNAVAILABLE"))?.title).toBe("Those seats could not be reserved");
   expect(outcomeOf(booking("EXPIRED"))?.title).toBe("The time to pay ran out");
+  // no refund yet, so no proof that the card was ever charged
   expect(outcomeOf(booking("COMPENSATING"))).toEqual({
-    title: "We could not give you these seats", text: "₹500 is going back to your card.",
+    title: "We could not give you these seats", text: "If your card was charged, the full amount comes back.",
   });
+  expect(outcomeOf(booking("COMPENSATING", { refund: { status: "PENDING", amountPaise: 50_000, feePaise: 0 } }))?.text)
+    .toBe("₹500 is going back to your card.");
   expect(outcomeOf(booking("REFUNDED", { refund: { status: "SETTLED", amountPaise: 45_000, feePaise: 0 } }))?.text)
     .toBe("₹450 has gone back to your card.");
   expect(outcomeOf(booking("REFUND_PENDING", { refund: { status: "FAILED_ESCALATED", amountPaise: null, feePaise: null } }))?.text)
@@ -82,4 +85,12 @@ test("a cancelled booking says where its refund is", () => {
   expect(cancelled("SETTLED")?.text).toBe("₹450 has gone back to your card.");
   expect(cancelled("FAILED_ESCALATED")?.text).toBe("₹450 is going back to your card. It is delayed, and our team is on it.");
   expect(outcomeOf(booking("CANCELLED"))?.text).toBe("There is nothing to pay.");
+});
+
+test("waiting never says the money arrived: the request was only accepted", () => {
+  expect(waitingOf("processing")).toEqual({ title: "Checking your payment", text: "Waiting for the bank to confirm." });
+  expect(waitingOf("reserving")?.title).toBe("Reserving your seats");
+  for (const phase of ["pay", "confirmed", "failed", "expired", "refunding", "refunded", "cancelled"] as const) {
+    expect(waitingOf(phase)).toBeNull();
+  }
 });

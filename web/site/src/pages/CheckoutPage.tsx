@@ -14,7 +14,7 @@ import { Countdown } from "../components/Countdown";
 import { Failed, Notice } from "../components/State";
 import { showById } from "../data/catalog";
 import { useCredit, useLoad } from "../data/store";
-import { outcomeOf, payFailure, readCard, tokenizeFailure } from "../lib/checkout";
+import { outcomeOf, payFailure, readCard, tokenizeFailure, waitingOf } from "../lib/checkout";
 import { longDay, timeOfDay } from "../lib/format";
 import { clearBooked } from "../lib/holding";
 import { formatPaise } from "../lib/money";
@@ -199,6 +199,7 @@ function Checkout({ bookingId }: { bookingId: string }) {
   const { signIn } = useAuth();
   const phase = booking && phaseOf(booking);
   const outcome = booking ? outcomeOf(booking) : null;
+  const waiting = phase ? waitingOf(phase) : null;
   const showId = booking?.showId;
   const over = !!outcome || phase === "confirmed";
 
@@ -232,8 +233,7 @@ function Checkout({ bookingId }: { bookingId: string }) {
       <Receipt booking={booking} phase={phase} />
       <section className="till" aria-label="Payment" data-phase={phase}>
         {phase === "pay" && <PayPanel booking={booking} onPaid={set} onCheck={check} />}
-        {phase === "reserving" && <Waiting title="Reserving your seats" text="This takes a moment. Keep this page open." />}
-        {phase === "processing" && <Waiting title="Payment received" text="Waiting for the bank to confirm." />}
+        {waiting && <Waiting {...waiting} />}
         {outcome && (
           <Notice title={outcome.title} action={
             phase === "failed" || phase === "expired"

@@ -25,7 +25,9 @@ export function statusWords(booking: Pick<Booking, "status" | "paymentRequested"
     case "failed":
       if (refund) return refundWords(refund);
       return status === "FAILED_PAYMENT" ? "Payment failed" : "Seats were not available";
-    case "refunding": return refund ? refundWords(refund) : "Refund on its way";
+    case "refunding":
+      if (refund) return refundWords(refund);
+      return status === "COMPENSATING" ? "If your card was charged, the full amount comes back" : "Refund on its way";
     case "refunded": return refund ? refundWords(refund) : "Refunded";
     case "cancelled": {
       const word = status === "CANCELLATION_PENDING" ? "Cancelling" : "Cancelled";
