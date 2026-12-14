@@ -60,6 +60,22 @@ public class PaymentStore {
                 .stream().findFirst();
     }
 
+    /** The payment as an admin sees it: no user id and no card token. */
+    public record Money(UUID paymentId, String status, long amountPaise, Long postedPaise, long refundedPaise,
+                        UUID providerPaymentId, UUID ledgerTransactionId, String failureCode,
+                        String escalationReason) {
+    }
+
+    public Optional<Money> money(UUID bookingId) {
+        return jdbc.query("SELECT payment_id, status, amount_paise, posted_paise, refunded_paise, "
+                + "provider_payment_id, ledger_txn_id, failure_code, escalation_reason FROM payment "
+                + "WHERE booking_id = ?", (rs, n) -> new Money(rs.getObject("payment_id", UUID.class),
+                rs.getString("status"), rs.getLong("amount_paise"), (Long) rs.getObject("posted_paise"),
+                rs.getLong("refunded_paise"), rs.getObject("provider_payment_id", UUID.class),
+                rs.getObject("ledger_txn_id", UUID.class), rs.getString("failure_code"),
+                rs.getString("escalation_reason")), bookingId).stream().findFirst();
+    }
+
     /** Reads and row-locks the booking's payment. Take the booking advisory lock first. */
     @Transactional(propagation = Propagation.MANDATORY)
     public Optional<PaymentRow> lockByBooking(UUID bookingId) {

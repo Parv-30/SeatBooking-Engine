@@ -12,6 +12,7 @@ import { Notice } from "../../src/components/State";
 import { AuthProvider } from "./auth";
 import { Layout } from "./Layout";
 import { CallbackPage } from "./pages/CallbackPage";
+import { MoneyPage } from "./pages/MoneyPage";
 import { PolicyPage } from "./pages/PolicyPage";
 import { RefundsPage } from "./pages/RefundsPage";
 import { SearchPage } from "./pages/SearchPage";
@@ -32,6 +33,7 @@ const router = createBrowserRouter(
       children: [
         { path: "/", element: <SearchPage /> },
         { path: "/bookings/:bookingId", element: <TracePage /> },
+        { path: "/bookings/:bookingId/money", element: <MoneyPage /> },
         { path: "/refunds", element: <RefundsPage /> },
         { path: "/policy", element: <PolicyPage /> },
         { path: "*", element: notFound },

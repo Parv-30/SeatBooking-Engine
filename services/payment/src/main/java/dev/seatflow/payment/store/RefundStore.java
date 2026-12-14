@@ -61,6 +61,21 @@ public class RefundStore {
                         rs.getLong("amount_paise")), bookingId).stream().findFirst();
     }
 
+    /** The refund as an admin sees it. */
+    public record Money(UUID refundId, String reference, String status, long amountPaise, long feePaise,
+                        Integer slabPercent, String trigger, UUID ledgerTransactionId, String escalationReason) {
+    }
+
+    public Optional<Money> money(UUID bookingId) {
+        return jdbc.query("SELECT refund_id, reference, status, amount_paise, fee_paise, slab_percent, trigger, "
+                + "ledger_txn_id, escalation_reason FROM refund WHERE booking_id = ?",
+                (rs, n) -> new Money(rs.getObject("refund_id", UUID.class), rs.getString("reference"),
+                        rs.getString("status"), rs.getLong("amount_paise"), rs.getLong("fee_paise"),
+                        (Integer) rs.getObject("slab_percent"), rs.getString("trigger"),
+                        rs.getObject("ledger_txn_id", UUID.class), rs.getString("escalation_reason")),
+                bookingId).stream().findFirst();
+    }
+
     /** Inserts the refund in the state the creation decision targets. {@code requested} is audit only. */
     @Transactional(propagation = Propagation.MANDATORY)
     public void insert(Decision decision, UUID refundId, UUID paymentId, UUID bookingId, long amountPaise,

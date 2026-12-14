@@ -6,6 +6,10 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.seatflow.payment.provider.ProviderAnswer.NotFound;
 import dev.seatflow.payment.provider.ProviderAnswer.Uncertain;
 import dev.seatflow.payment.provider.ProviderModels.CreateProviderPayment;
+import dev.seatflow.payment.provider.ProviderModels.Listed;
+import dev.seatflow.payment.provider.ProviderModels.PaymentReport;
+import dev.seatflow.payment.provider.ProviderModels.Posting;
+import dev.seatflow.payment.provider.ProviderModels.PostingPage;
 import dev.seatflow.payment.provider.ProviderModels.ProviderPayment;
 import dev.seatflow.payment.provider.ProviderModels.ProviderRefund;
 import dev.seatflow.platform.web.CorrelationFilter;
@@ -26,6 +30,8 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -34,6 +40,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -141,6 +148,68 @@ public class ProviderClient {
         return execute("retry-void", () -> request("/v1/payments/" + providerPaymentId + "/retry-void")
                 .header("Content-Type", "application/json").header("Idempotency-Key", idempotencyKey)
                 .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8)), false);
+    }
+
+    // ---- reads for the admin's view of one booking -------------------------------------------------------------
+
+    public ProviderRead<PaymentReport> inspectPayment(String reference) {
+        return read("inspect-payment", "/v1/payments/by-reference/" + segment(reference), true, json -> {
+            ProviderPayment p = payment(json);
+            return p == null ? null : new PaymentReport(p.paymentId(), p.status(), p.amountMinor(), p.currency(),
+                    json.path("amountRefundedMinor").asLong(0), p.ledgerTransactionId(), p.failureCode(),
+                    p.attention());
+        });
+    }
+
+    public ProviderRead<ProviderRefund> inspectRefund(String reference) {
+        return read("inspect-refund", "/v1/refunds/by-reference/" + segment(reference), true, ProviderClient::refund);
+    }
+
+    /** {@code GET /v1/reports/transactions}; {@code after} is the previous page's {@code next}, else null. */
+    public ProviderRead<PostingPage> postings(String after) {
+        return read("report-transactions",
+                "/v1/reports/transactions?limit=500" + (after == null ? "" : "&after=" + segment(after)), false,
+                ProviderClient::page);
+    }
+
+    /** The page, or null when any part of it is not one: half a report is not shown. */
+    static PostingPage page(JsonNode json) {
+        if (!json.path("items").isArray()) {
+            return null;
+        }
+        List<Listed> items = new ArrayList<>();
+        try {
+            for (JsonNode item : json.get("items")) {
+                if (!item.path("type").isTextual() || !item.path("amountMinor").canConvertToLong()
+                        || !item.path("ledgerTransactionId").isTextual()) {
+                    return null;
+                }
+                items.add(new Listed(item.path("reference").asText(null), uuid(item.path("paymentId")),
+                        new Posting(uuid(item.path("ledgerTransactionId")), item.path("type").asText(),
+                                item.path("amountMinor").asLong(), item.path("currency").asText(null),
+                                item.path("createdAt").asText(null))));
+            }
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+        return new PostingPage(items, json.path("next").isTextual() ? json.path("next").asText() : null);
+    }
+
+    private <T> ProviderRead<T> read(String operation, String path, boolean missingOn404,
+                                     Function<JsonNode, T> value) {
+        return this.<ProviderRead<T>>exchange(operation, () -> request(path).GET(), (status, body) -> {
+            if (missingOn404 && status == 404) {
+                return new ProviderRead.Missing<>();
+            }
+            JsonNode json = parse(body);
+            if (status / 100 != 2) {
+                String code = json != null && json.path("code").isTextual() ? json.path("code").asText() : null;
+                return new ProviderRead.Unavailable<>(status + ":" + code, status < 500 && status != 429);
+            }
+            T found = json == null ? null : value.apply(json);
+            return found == null ? new ProviderRead.Unavailable<>(status + ":BAD_BODY", true)
+                    : new ProviderRead.Found<>(found);
+        }, ProviderRead.Unavailable::new);
     }
 
     private RefundAnswer executeRefund(String operation, Supplier<HttpRequest.Builder> request, boolean query) {

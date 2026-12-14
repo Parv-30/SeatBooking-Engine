@@ -4,9 +4,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.seatflow.payment.app.AdminActions;
 import dev.seatflow.payment.app.AdminIdempotency.Response;
+import dev.seatflow.payment.app.BookingMoney;
 import dev.seatflow.payment.app.PolicyService;
 import dev.seatflow.payment.store.RefundStore;
 import dev.seatflow.platform.admin.AdminGuard;
+import dev.seatflow.platform.admin.ApiException;
 import dev.seatflow.platform.admin.RecentLogin;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -39,7 +41,11 @@ public class AdminController {
 
     private final PolicyService policies;
 
-    public AdminController(AdminGuard guard, AdminActions actions, RefundStore refunds, PolicyService policies) {
+    private final BookingMoney money;
+
+    public AdminController(AdminGuard guard, AdminActions actions, RefundStore refunds, PolicyService policies,
+                           BookingMoney money) {
+        this.money = money;
         this.guard = guard;
         this.actions = actions;
         this.refunds = refunds;
@@ -56,6 +62,19 @@ public class AdminController {
             EscalatedList list = new EscalatedList(refunds.escalated(100));
             guard.viewed(auth, "ListEscalatedRefunds", "escalated-refunds");
             return list;
+        });
+    }
+
+    /** One booking's payment and refund beside the provider's records of them. */
+    @GetMapping("/payments/by-booking/{id}")
+    public BookingMoney.View money(@PathVariable("id") String id, Authentication auth) {
+        return guard.run(auth, "ViewBookingMoney", target(id), null, () -> {
+            if ("invalid-id".equals(target(id))) {
+                throw new ApiException(400, "BAD_BOOKING_ID");
+            }
+            BookingMoney.View view = money.read(java.util.UUID.fromString(id));
+            guard.viewed(auth, "ViewBookingMoney", target(id));
+            return view;
         });
     }
 

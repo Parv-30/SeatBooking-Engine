@@ -72,6 +72,7 @@ export function TracePage() {
       <Link to="/" viewTransition className="back">Back to search</Link>
       <h1>Booking trace</h1>
       <p className="admin-note num">{bookingId}</p>
+      <p><Link to={`/bookings/${bookingId}/money`} viewTransition className="button quiet small">Payment and Ledger records</Link></p>
       {/* keyed, so one booking never shows another's rows */}
       <Trace key={bookingId} bookingId={bookingId} />
     </main>
