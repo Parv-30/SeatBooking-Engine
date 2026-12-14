@@ -3,8 +3,8 @@
 .printer { display: flex; flex-direction: column; align-items: center; text-align: center; transition: --poster-a 600ms, --poster-b 600ms; }
 .printer > header h1 { margin: 0 0 8px; font-size: 56px; font-weight: 800; font-stretch: 82%; }
 .printer > header p { margin: 0; color: var(--muted); }
-.slot { position: relative; z-index: 1; width: min(100%, 1040px); height: 22px; margin-top: 22px; background: var(--band); border-radius: 99px; }
-.slot::after { content: ""; position: absolute; inset: 9px 24px; background: color-mix(in srgb, var(--band-ink) 24%, transparent); border-radius: 99px; }
+.ticket-slot { position: relative; z-index: 1; width: min(100%, 1040px); height: 22px; margin-top: 22px; background: var(--band); border-radius: 99px; }
+.ticket-slot::after { content: ""; position: absolute; inset: 9px 24px; background: color-mix(in srgb, var(--band-ink) 24%, transparent); border-radius: 99px; }
 .mouth { width: 100%; margin-top: -10px; }
 .feed { display: flex; flex-wrap: wrap; justify-content: center; align-items: stretch; gap: 28px; margin: 0; padding: 0; list-style: none; }
 /* the ticket comes down out of the slot: it moves and is cut at the slot's line by the same amount */
