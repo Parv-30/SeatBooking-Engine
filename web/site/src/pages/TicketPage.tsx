@@ -9,12 +9,14 @@ import { Link, useLocation, useParams } from "react-router";
 import { type Booking, tickets, type TicketToken } from "../api/bookings";
 import { ApiError } from "../api/http";
 import { RequireAuth, useAuth } from "../auth/auth";
+import { PaymentJourney } from "../components/PaymentJourney";
 import { Failed, Notice } from "../components/State";
 import { TicketStub } from "../components/TicketStub";
 import { showById } from "../data/catalog";
 import { useCredit, useLoad } from "../data/store";
 import { outcomeOf } from "../lib/checkout";
 import { dayName, timeOfDay } from "../lib/format";
+import { journeyOf } from "../lib/journey";
 import { phaseOf } from "../lib/phase";
 import { useBooking } from "../lib/useBooking";
 import { usePalette, usePosterSrc } from "../lib/usePoster";
@@ -135,9 +137,14 @@ function Ticket({ bookingId }: { bookingId: string }) {
           <Loading />
           {shaky && <p role="status">The box office is not answering. Asking again.</p>}
         </>
-      ) : phaseOf(booking) === "confirmed"
-        ? <Tickets booking={booking} fresh={fresh} recheck={check} />
-        : <NotConfirmed booking={booking} />}
+      ) : (
+        <>
+          {phaseOf(booking) === "confirmed"
+            ? <Tickets booking={booking} fresh={fresh} recheck={check} />
+            : <NotConfirmed booking={booking} />}
+          <PaymentJourney compact steps={journeyOf(booking)} />
+        </>
+      )}
     </main>
   );
 }

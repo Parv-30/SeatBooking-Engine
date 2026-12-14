@@ -1,0 +1,49 @@
+.journey { text-align: left; }
+.journey header { display: flex; align-items: baseline; gap: 16px; margin-bottom: 10px; }
+.journey h2 { margin: 0; font-size: 28px; font-weight: 800; font-stretch: 85%; }
+.journey header p { margin: 0; color: var(--muted); font-size: 14px; }
+
+/* one row per system; a step sits in the lane of whoever does it */
+.journey-lanes { display: grid; grid-template-rows: auto auto; column-gap: 10px; row-gap: 8px; }
+.journey-lanes ol { display: contents; list-style: none; }
+.journey-lane {
+  display: flex; flex-direction: column; justify-content: center; margin: 0; padding: 10px 18px; font-size: 13px;
+}
+.journey-lane b { font: 800 22px/1.1 var(--font-display); font-stretch: 85%; }
+.journey-lane.seatflow { grid-area: 1 / 1; background: var(--tomato); color: var(--on-accent); border-radius: 24px 6px 6px 24px; }
+.journey-lane.ledger { grid-area: 2 / 1; background: var(--sky); color: var(--on-accent); border-radius: 24px 6px 6px 24px; }
+/* each lane's floor, behind its steps: SeatFlow's is a well, Ledger's is outlined as somewhere else */
+.journey-lanes::before, .journey-lanes::after { content: ""; grid-column: 2 / -1; border-radius: 6px 24px 24px 6px; }
+.journey-lanes::before { grid-row: 1; background: var(--sunk); }
+.journey-lanes::after { grid-row: 2; border: 2px dashed var(--sky); background: color-mix(in srgb, var(--sky) 10%, transparent); }
+
+.journey li { z-index: 1; display: flex; gap: 10px; align-items: flex-start; padding: 10px 10px 10px 12px; }
+.journey li[data-by="seatflow"] { grid-row: 1; }
+.journey li[data-by="ledger"] { grid-row: 2; }
+.journey li h3 { margin: 0 0 2px; font-size: 17px; line-height: 1.2; font-weight: 750; }
+.journey li p { margin: 0; font-size: 13px; line-height: 1.35; color: var(--muted); }
+.journey li p.journey-state { margin-top: 3px; font-weight: 750; color: var(--ink); }
+
+.journey-mark {
+  flex: none; display: grid; place-items: center; width: 34px; height: 34px; font: 800 17px var(--font-display);
+  border: 2px dashed var(--muted); border-radius: 50%; color: var(--muted); animation: journey-pop 420ms var(--ease-spring);
+}
+.journey li[data-state="done"] .journey-mark { border: 0; background: var(--lime); color: var(--on-accent); border-radius: 14px 4px; }
+.journey li[data-state="active"] .journey-mark {
+  border: 3px solid var(--ink); color: var(--ink);
+  animation: journey-pop 420ms var(--ease-spring), journey-breathe 1100ms 420ms ease-in-out infinite alternate;
+}
+.journey li[data-state="unsure"] .journey-mark { border: 2px solid var(--ink); background: var(--sun); color: var(--on-accent); border-radius: 10px; }
+.journey li[data-state="stopped"] .journey-mark { border: 0; background: var(--tomato); color: var(--on-accent); border-radius: 4px; }
+.journey li[data-state="skipped"] .journey-mark { border-style: solid; text-decoration: line-through; }
+@keyframes journey-pop { from { scale: 0.5; } }
+@keyframes journey-breathe { to { scale: 1.14; border-radius: 12px; } }
+
+/* on the ticket: the same lanes, lower, with a sentence only where something is not simply done */
+.journey[data-compact] { width: min(100%, 1040px); margin: 40px auto 0; }
+.journey[data-compact] header h2 { font-size: 22px; }
+.journey[data-compact] li { padding-block: 7px; align-items: center; }
+.journey[data-compact] li[data-state="done"] .journey-text,
+.journey[data-compact] .journey-state { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.journey[data-compact] .journey-lane { padding-block: 6px; }
+.journey[data-compact] .journey-lane b { font-size: 18px; }

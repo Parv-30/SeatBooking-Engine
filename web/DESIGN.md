@@ -141,6 +141,7 @@ Under the dev server only: if nothing answers at the gateway's address, the page
 - The receipt carries the film's colour across its head, lists each seat in its tier's shape and ends in a torn edge. It feeds in from the top; the till slides in beside it.
 - The card fields are plain inputs with `autocomplete="cc-*"`, no names and no React state.
 - Silence is never a failure: an unanswered booking or payment says so and offers to send the same request again. Only an answer from Booking says a payment did not go through, and then it says nothing was charged.
+- Checkout and the booking page show the payment's journey as two lanes, SeatFlow above and Ledger (the payment provider) below. A step changes only on what the booking or the card service answered, never on a timer; what the API cannot tell apart is one step, and an unanswered or unknown step says so. The booking page shows the low version, with sentences only for steps that are not simply done. The mapping is `lib/journey.ts`.
 - One booking takes one payment. There is no second card after a decline; the way on is "Choose seats again".
 
 ## Tickets and history
