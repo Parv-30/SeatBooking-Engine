@@ -30,7 +30,8 @@ export function TimeBlock({ show, label, note, order, intro }: Props) {
       <Link to={`/shows/${show.showId}${show.hot ? "/queue" : ""}`} viewTransition className="time" data-shape={order % 3}
         data-hot={show.hot || undefined} onPointerEnter={point} onPointerMove={point}
         style={{ "--fill": order % 2 ? palette.b : palette.a } as CSSProperties}>
-        <span className="time-art" aria-hidden="true" style={{ backgroundImage: `url("${src}")` }} />
+        {/* an <img>, not a CSS background: TMDB's cached copy of a no-CORS load is refused to the CORS ones after it */}
+        <span className="time-art" aria-hidden="true"><img src={src} alt="" crossOrigin="anonymous" /></span>
         <span className="time-clock num">{timeOfDay(show.startsAt, show.venueTz)}</span>
         <span className="time-film">{label}</span>
         <span className="time-price num">{note}</span>
