@@ -1,20 +1,24 @@
 import { UserManager } from "oidc-client-ts";
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
 import { useLocation } from "react-router";
+import { registrationSettings } from "./registration";
 import { accessToken, type SessionUser, userName } from "./session";
 
 const AUTHORITY = import.meta.env.VITE_KEYCLOAK_AUTHORITY ?? "http://localhost:8080/realms/seatflow";
 /** Keycloak's own page for the name, email and password. */
 export const ACCOUNT_URL = `${AUTHORITY}/account`;
 
-export const manager = new UserManager({
+const SETTINGS = {
   authority: AUTHORITY,
   client_id: "seatflow-site",
   redirect_uri: `${location.origin}/auth/callback`,
   post_logout_redirect_uri: `${location.origin}/`,
   response_type: "code",
   scope: "openid profile email",
-});
+};
+
+export const manager = new UserManager(SETTINGS);
+const registration = new UserManager(registrationSettings(SETTINGS));
 
 interface Auth {
   /** `name` is the first name, for the header; `fullName` is for the profile. */
@@ -68,7 +72,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
     return {
       signIn: (returnTo = here()) => attempt(() => manager.signinRedirect({ state: returnTo })),
-      register: () => attempt(() => manager.signinRedirect({ prompt: "create", state: here() })),
+      register: () => attempt(() => registration.signinRedirect({ state: here() })),
       signOut: () => { manager.signoutRedirect().catch(() => manager.removeUser()); },
       token: () => accessToken(manager),
     };
