@@ -48,7 +48,7 @@ printf '{"smtpServer":%s}' "$smtp" | kcadm update realms/seatflow -m -f - >/dev/
 # The mailed links live 30 minutes: Keycloak's default of 5 is too short for real mail.
 kcadm update realms/seatflow -s registrationAllowed=true -s bruteForceProtected=true -s verifyEmail=true \
   -s resetPasswordAllowed=true -s actionTokenGeneratedByUserLifespan=1800 -s displayName=SeatFlow \
-  -s loginTheme=seatflow >/dev/null
+  -s loginTheme=seatflow -s emailTheme=seatflow >/dev/null
 kcadm create groups -r seatflow -s name=customers >/dev/null 2>&1 || true
 group_id="$(kcadm get groups -r seatflow -q search=customers --fields id --format csv --noquotes | tr -d '\r' | head -n 1)"
 kcadm add-roles -r seatflow --gname customers --rolename customer >/dev/null
