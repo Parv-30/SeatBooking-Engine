@@ -24,7 +24,7 @@ export interface Step {
  */
 export type CardSignal = "sending" | "tokenized" | "unanswered";
 
-type Booked = Pick<Booking, "status" | "paymentRequested" | "refund" | "amountPaise">;
+type Booked = Pick<Booking, "status" | "paymentRequested" | "refund" | "amountPaise" | "showCancelled">;
 
 const step = (id: Step["id"], state: StepState, title: string, text: string): Step =>
   ({ id, by: id === "seats" || id === "ticket" ? "seatflow" : "ledger", state, title, text });
@@ -109,7 +109,7 @@ export function journeyOf(booking: Booked, signal?: CardSignal): Step[] {
       return [RESERVED(), CARD_SENT(), CHARGED(), ticket("done", "Ticket issued", "Seats confirmed by SeatFlow.")];
     case "expired":
       return [
-        seats("stopped", "Seats released", "The time to pay ran out."),
+        seats("stopped", "Seats released", booking.showCancelled ? "The show was cancelled." : "The time to pay ran out."),
         CARD_NOT_SENT(), NOT_CHARGED(), NO_TICKET(),
       ];
     case "failed":

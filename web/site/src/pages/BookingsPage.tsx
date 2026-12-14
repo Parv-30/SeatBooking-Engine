@@ -146,7 +146,7 @@ function Upcoming({ booking, detail, onCancelled, onStale }: { booking: Booking;
 function Row({ booking, detail }: { booking: Booking; detail?: ShowDetail }) {
   const look = useLook(booking, detail);
   const phase = phaseOf(booking);
-  const open = phase === "pay" || phase === "reserving" || phase === "processing";
+  const open = !booking.showCancelled && (phase === "pay" || phase === "reserving" || phase === "processing");
   return (
     <motion.li layout="position" className="row" data-booking={booking.bookingId}>
       <img src={look.src} alt="" crossOrigin="anonymous" onError={look.onError} />
@@ -156,7 +156,7 @@ function Row({ booking, detail }: { booking: Booking; detail?: ShowDetail }) {
       </div>
       <p className="row-seats num">{booking.seats.map((s) => s.seatId).join(", ")}</p>
       <p className="row-amount num">{formatPaise(booking.amountPaise)}</p>
-      <p><span className="status" data-tone={toneOf(booking)}>{phase === "pay" ? "Not paid yet" : statusWords(booking)}</span></p>
+      <p><span className="status" data-tone={toneOf(booking)}>{open && phase === "pay" ? "Not paid yet" : statusWords(booking)}</span></p>
       {open ? (
         <Link to={`/checkout/${booking.bookingId}`} viewTransition
           className={phase === "pay" ? "button small" : "button quiet small"}>

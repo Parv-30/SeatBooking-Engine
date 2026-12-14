@@ -94,3 +94,15 @@ test("waiting never says the money arrived: the request was only accepted", () =
     expect(waitingOf(phase)).toBeNull();
   }
 });
+
+test("says that a show was cancelled, and keeps a customer's own cancel as it was", () => {
+  const paid = (feePaise: number) => booking("CANCELLED", {
+    showCancelled: true, refund: { status: "PENDING", amountPaise: 45_000, feePaise },
+  });
+  expect(outcomeOf(booking("EXPIRED", { showCancelled: true })))
+    .toEqual({ title: "The show was cancelled", text: "Nothing was charged." });
+  expect(outcomeOf(paid(0))).toEqual({ title: "The show was cancelled", text: "₹450 is going back to your card." });
+  expect(outcomeOf(paid(5_000))?.title).toBe("This booking was cancelled");
+  expect(payFailure(error(409, "SHOW_CANCELLED")))
+    .toEqual({ unsent: false, text: "This show was cancelled, so payment is closed." });
+});

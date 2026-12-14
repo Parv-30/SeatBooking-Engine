@@ -81,6 +81,9 @@ final class MailTemplate {
             title = title.substring(0, title.offsetByCodePoints(0, MAX_IN_SUBJECT)).stripTrailing() + "...";
         }
         String of = title == null ? "" : " for " + title;
+        if (offShow()) {
+            return "SeatFlow: your booking" + of + ": the show was cancelled";
+        }
         return "SeatFlow: " + switch (kind) {
             case CONFIRMED -> "your tickets" + of;
             case FAILED -> "your booking" + of + " did not go through";
@@ -119,10 +122,33 @@ final class MailTemplate {
         return name == null ? "Hello," : "Hello " + name + ",";
     }
 
+    /**
+     * The cancelled show is why this mail is written. A customer's own cancel that cost a fee stays their own cancel,
+     * and the two refund mails keep their words.
+     */
+    private boolean offShow() {
+        return booking.showCancelled() && switch (kind) {
+            case CANCELLED -> fullRefund();
+            case FAILED, EXPIRED, COMPENSATING -> true;
+            case CONFIRMED, REFUNDED, REFUND_SETTLED -> false;
+        };
+    }
+
+    private boolean fullRefund() {
+        return booking.refundPaise() != null && Long.valueOf(0).equals(booking.feePaise());
+    }
+
     private String message(boolean plain) {
         String charged = "Any amount that was charged is returned to your card in full.";
         Long refund = booking.refundPaise();
         Long fee = booking.feePaise();
+        if (offShow()) {
+            return kind == NotificationKind.CANCELLED
+                    ? "The show was cancelled and your tickets are no longer valid. The full amount of "
+                            + amount(refund, plain) + " goes back to your card."
+                    : "The show was cancelled, so no ticket was issued. "
+                            + "Any amount that was charged is returned to your card in full.";
+        }
         return switch (kind) {
             case CONFIRMED -> "Your booking is confirmed. "
                     + (plain ? "One QR code per seat is attached." : "Each seat has its own QR code below.");
@@ -178,6 +204,9 @@ final class MailTemplate {
     }
 
     private String headline() {
+        if (offShow()) {
+            return "The show was cancelled.";
+        }
         return switch (kind) {
             case CONFIRMED -> "You are in.";
             case FAILED -> "That did not go through.";
@@ -366,7 +395,7 @@ final class MailTemplate {
                 .append(RAISED).append(";border-radius:0 0 20px 20px;\">").append(TABLE);
         boolean cancelled = kind == NotificationKind.CANCELLED || kind == NotificationKind.REFUND_SETTLED;
         row(out, "Booking amount", booking.amountPaise(), false);
-        if (cancelled && booking.feePaise() != null) {
+        if (cancelled && booking.feePaise() != null && !(booking.showCancelled() && fullRefund())) {
             row(out, "Cancellation fee", booking.feePaise(), false);
         }
         if (cancelled && booking.refundPaise() != null) {

@@ -133,7 +133,8 @@ public class BookingStore {
             + "amount_paise, currency, reserved_until, pay_by, refund_status, "
             + numberOf(CANCELLATION_REFUND_KEY, "refund_paise") + ", "
             + numberOf(CANCELLATION_FEE_KEY, "fee_paise")
-            + ", payment_requested_at IS NOT NULL AS payment_requested FROM booking ";
+            + ", payment_requested_at IS NOT NULL AS payment_requested, "
+            + "EXISTS (SELECT 1 FROM cancelled_show c WHERE c.show_id = booking.show_id) AS show_cancelled FROM booking ";
 
     /** One booking for a read, with its seats (no row lock). */
     public Optional<BookingDetail> detail(UUID bookingId) {
@@ -153,7 +154,7 @@ public class BookingStore {
                 instant(rs, "show_starts_at"), List.of(), rs.getLong("amount_paise"), rs.getString("currency"),
                 instant(rs, "reserved_until"), instant(rs, "pay_by"), rs.getString("refund_status"),
                 (Long) rs.getObject("refund_paise"), (Long) rs.getObject("fee_paise"),
-                rs.getBoolean("payment_requested"));
+                rs.getBoolean("payment_requested"), rs.getBoolean("show_cancelled"));
     }
 
     private List<BookingDetail> withSeats(List<BookingDetail> details) {
@@ -170,7 +171,7 @@ public class BookingStore {
         return details.stream().map(d -> new BookingDetail(d.bookingId(), d.userId(), d.status(), d.statusReason(),
                 d.showId(), d.showStartsAt(), seats.getOrDefault(d.bookingId(), List.of()), d.amountPaise(),
                 d.currency(), d.reservedUntil(), d.payBy(), d.refundStatus(), d.refundPaise(), d.feePaise(),
-                d.paymentRequested())).toList();
+                d.paymentRequested(), d.showCancelled())).toList();
     }
 
     /** The customer's contact data and what the mail prints about the show, for the mail only (never logged). */

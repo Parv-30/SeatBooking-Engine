@@ -50,7 +50,7 @@ class MailComposerTest {
         return new BookingContext(UUID.randomUUID(), "CONFIRMED", name, email, "show-1",
                 Instant.parse("2026-12-20T13:30:00Z"), "Asia/Kolkata", movie, venue, screen,
                 List.of(new BookingContext.Seat("A1", "GOLD"), new BookingContext.Seat("B1", "SILVER")), 40000, 30000L,
-                10000L, tickets);
+                10000L, false, tickets);
     }
 
     private static List<BookingContext.Ticket> twoTickets() {
@@ -159,6 +159,43 @@ class MailComposerTest {
         assertThat(MailComposer.money(5)).isEqualTo("INR 0.05");
     }
 
+    private static BookingContext offShow(Long refund, Long fee) {
+        return new BookingContext(UUID.randomUUID(), "CANCELLED", NAME, ADDRESS, "show-1",
+                Instant.parse("2026-12-20T13:30:00Z"), "Asia/Kolkata", "The Long Night", "Orion Cinemas", "Screen 2",
+                List.of(new BookingContext.Seat("A1", "GOLD")), 40000, refund, fee, true, List.of());
+    }
+
+    @Test
+    void aShowCancelSaysSoAndNamesNoFee() throws Exception {
+        MimeMessage mail = wire(compose(NotificationKind.CANCELLED, offShow(40000L, 0L)));
+        String body = "The show was cancelled and your tickets are no longer valid. "
+                + "The full amount of %s goes back to your card.";
+        assertThat(text(mail)).contains(body.formatted("INR 400.00")).doesNotContain("fee", "INR 0.00");
+        assertThat(html(mail)).contains(body.formatted("\u20b9400.00"), "The show was cancelled.")
+                .doesNotContain("Cancellation fee", "\u20b90.00");
+        assertThat(mail.getSubject()).isEqualTo("SeatFlow: your booking for The Long Night: the show was cancelled");
+        assertThat(html(wire(compose(NotificationKind.REFUND_SETTLED, offShow(40000L, 0L)))))
+                .doesNotContain("Cancellation fee");
+
+        for (NotificationKind kind : List.of(NotificationKind.FAILED, NotificationKind.EXPIRED,
+                NotificationKind.COMPENSATING)) {
+            MimeMessage none = wire(compose(kind, offShow(null, null)));
+            assertThat(text(none)).as(kind.name()).contains("The show was cancelled, so no ticket was issued. "
+                    + "Any amount that was charged is returned to your card in full.");
+            assertThat(html(none)).as(kind.name()).contains("The show was cancelled.");
+            assertThat(none.getSubject()).as(kind.name()).endsWith("the show was cancelled");
+        }
+    }
+
+    @Test
+    void aCustomersOwnCancelWithAFeeKeepsItsWordsOnACancelledShow() throws Exception {
+        MimeMessage mail = wire(compose(NotificationKind.CANCELLED, offShow(30000L, 10000L)));
+        assertThat(text(mail)).contains("Your booking is cancelled and its tickets are no longer valid.",
+                "the cancellation fee is INR 100.00").doesNotContain("show was cancelled");
+        assertThat(html(mail)).contains("Cancellation fee", "Booking cancelled.");
+        assertThat(mail.getSubject()).isEqualTo("SeatFlow: your booking for The Long Night is cancelled");
+    }
+
     @Test
     void aConfirmationWithoutTicketsIsNeverWritten() {
         assertThatThrownBy(() -> compose(NotificationKind.CONFIRMED, booking(NAME, ADDRESS, List.of())))
@@ -255,7 +292,7 @@ class MailComposerTest {
         String hostile = "<img src=x onerror=a()>&\"'";
         BookingContext booking = new BookingContext(UUID.randomUUID(), "CONFIRMED", hostile, ADDRESS, "show-1",
                 Instant.parse("2026-12-20T13:30:00Z"), "Asia/Kolkata", hostile, hostile, hostile,
-                List.of(new BookingContext.Seat(hostile, hostile)), 40000, null, null,
+                List.of(new BookingContext.Seat(hostile, hostile)), 40000, null, null, false,
                 List.of(new BookingContext.Ticket(UUID.randomUUID(), hostile, TOKEN_1)));
         for (NotificationKind kind : NotificationKind.values()) {
             String html = html(wire(compose(kind, booking)));

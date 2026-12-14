@@ -128,7 +128,8 @@ function Picker({ detail, owner, sample, refresh }: Props) {
       dispatch({ type: "failed", text: named ? "" : failure.text, settled: failure.settled });
       if (named) dispatch({ type: "taken", seatIds: failure.seats });
       if (failure.then === "closed") setClosed(true);
-      if (failure.then === "refetch") refresh();
+      // a closed show may be a cancelled one: the fresh detail says so
+      if (failure.then === "refetch" || failure.then === "closed") refresh();
       if (failure.then === "refetch" || failure.then === "taken") reload();
     }
   };
@@ -360,6 +361,16 @@ export function SeatPickerPage() {
       <main className="picker-wait" role="status" aria-label="Loading seats">
         <i className="skel wait-stage" />
         <div className="room"><div className="floor"><i className="skel wait-screen" /><i className="skel wait-seats" /></div><i className="skel wait-rail" /></div>
+      </main>
+    );
+  }
+  if (data.cancelled) {
+    return (
+      <main className="notice-page">
+        <Notice title="This show was cancelled"
+          action={<Link to={`/movies/${data.show.movieId}`} viewTransition className="button">Other showtimes</Link>}>
+          Anyone who booked it gets the full amount back.
+        </Notice>
       </main>
     );
   }

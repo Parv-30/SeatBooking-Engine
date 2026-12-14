@@ -33,7 +33,7 @@ import org.springframework.stereotype.Component;
  * A process that dies between the SMTP accept and the {@code SENT} update sends that mail again: at least once.
  *
  * <p>Two mails are closed unsent when the booking's state shows they are not wanted: a confirmation of a booking no
- * longer {@code CONFIRMED}, and {@code REFUND_SETTLED} of a booking the customer did not cancel (a compensation's
+ * longer {@code CONFIRMED} or whose show was cancelled, and {@code REFUND_SETTLED} of a booking the customer did not cancel (a compensation's
  * refund is announced by {@code REFUNDED}).
  *
  * <p>Logs carry ids, kinds and exception types only: a mail exception's message can quote the address.
@@ -117,7 +117,7 @@ public class SendWorker {
 
     private void send(NotificationStore.Pending row) {
         BookingContext booking = bookings.context(row.bookingId());
-        if (!wanted(row.kind(), booking.status())) {
+        if (!wanted(row.kind(), booking.status(), booking.showCancelled())) {
             notifications.sent(row.id(), owner);
             LOG.atInfo().addKeyValue("bookingId", row.bookingId()).addKeyValue("kind", row.kind().name())
                     .log("mail no longer wanted, closed");
@@ -143,10 +143,10 @@ public class SendWorker {
         LOG.atInfo().addKeyValue("bookingId", row.bookingId()).addKeyValue("kind", row.kind().name()).log("mail sent");
     }
 
-    private static boolean wanted(NotificationKind kind, String status) {
+    static boolean wanted(NotificationKind kind, String status, boolean showCancelled) {
         return switch (kind) {
             // cancelled before the ticket mail went out: the cancellation mail is the one that matters now
-            case CONFIRMED -> "CONFIRMED".equals(status);
+            case CONFIRMED -> "CONFIRMED".equals(status) && !showCancelled;
             // "not cancelled" rather than "is REFUNDED": Booking may not have processed the settlement yet
             case REFUND_SETTLED -> "CANCELLATION_PENDING".equals(status) || "CANCELLED".equals(status);
             default -> true;

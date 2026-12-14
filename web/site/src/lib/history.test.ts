@@ -55,3 +55,25 @@ test("asks again every 2 s while a cancel is pending, every 5 s while something 
     at("EXPIRED"), at("REFUNDED"),
   ])).toBeNull();
 });
+
+const off = (status: string, fee: number | null, extra: Partial<Booking> = {}) => at(status, {
+  showCancelled: true, refund: fee === null ? null : { status: "PENDING", amountPaise: 45_000, feePaise: fee }, ...extra,
+});
+
+test.each([
+  [off("CANCELLATION_PENDING", 0), "Show cancelled. Refund of ₹450 on its way"],
+  [off("CANCELLED", 0), "Show cancelled. Refund of ₹450 on its way"],
+  [off("CANCELLED", 5_000), "Cancelled. Refund of ₹450 on its way"],
+  [off("REFUNDED", 0), "Show cancelled. Refund of ₹450 on its way"],
+  [off("EXPIRED", null), "Show cancelled"],
+  [off("AWAITING_PAYMENT", null, { paymentRequested: false }), "Show cancelled"],
+  [off("CONFIRMED", null), "Show cancelled"],
+])("says that the show was cancelled: $1", (booking, words) => {
+  expect(statusWords(booking)).toBe(words);
+});
+
+test("nothing of a cancelled show is still to pay or coming up", () => {
+  const unpaid = off("AWAITING_PAYMENT", null, { paymentRequested: false });
+  const confirmed = off("CONFIRMED", null);
+  expect(groupBookings([unpaid, confirmed], NOW)).toEqual({ unfinished: [], upcoming: [], past: [unpaid, confirmed] });
+});
