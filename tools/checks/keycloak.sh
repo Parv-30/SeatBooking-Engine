@@ -63,6 +63,13 @@ kcadm() { compose exec -T keycloak /opt/keycloak/bin/kcadm.sh "$@"; }
 kcadm config credentials --server http://localhost:8080 --realm master \
   --user "$KEYCLOAK_ADMIN" --password "$KEYCLOAK_ADMIN_PASSWORD" >/dev/null 2>&1
 
+# Keycloak's own mails (set up by tools/keycloak/seed-dev-users.sh). The smoke run is refused on a real-mail stack
+# (make mail-guard), so MailHog is the only server expected here.
+realm="$(kcadm get realms/seatflow)"
+assert_eq "sign-up addresses are verified" "true" "$(printf '%s' "$realm" | jget verifyEmail)"
+assert_eq "password reset is offered" "true" "$(printf '%s' "$realm" | jget resetPasswordAllowed)"
+assert_eq "Keycloak mails go to MailHog" "mailhog" "$(printf '%s' "$realm" | jget smtpServer.host)"
+
 for svc in booking payment notification; do
   client="seatflow-$svc"
   secret_var="$(echo "$svc" | tr '[:lower:]' '[:upper:]')_CLIENT_SECRET"

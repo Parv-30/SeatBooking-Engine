@@ -131,10 +131,11 @@ web-env: env ## write web/site/.env.local: the card simulator's publishable test
 >    p="$$(val KEYCLOAK_HOST_PORT)"; [ -z "$$p" ] || echo "VITE_KEYCLOAK_AUTHORITY=http://localhost:$$p/realms/seatflow"; \
 >    p="$$(val SIM_PUBLIC_HOST_PORT)"; [ -z "$$p" ] || echo "VITE_TOKENIZE_URL=http://127.0.0.1:$$p"; } > web/site/.env.local
 
-web-e2e: env web-env mail-guard ## Playwright book and cancel flows on the real stack (make up-ledger seed first)
+web-e2e: env web-env mail-guard ## Playwright sign-up, book and cancel flows on the real stack (make up-ledger seed first)
 > mkdir -p "$(DEV_CACHE)/tmp"
 > @p="$$(sed -n 's/^DEV_USER_PASSWORD=//p' "$(ENV_PATH)" | head -n 1 | tr -d '\r')"; \
->  cd web/site && npm ci && npx playwright install chromium && DEV_USER_PASSWORD="$$p" npm run e2e
+>  m="$$(sed -n 's/^MAILHOG_HOST_PORT=//p' "$(ENV_PATH)" | head -n 1 | tr -d '\r')"; \
+>  cd web/site && npm ci && npx playwright install chromium && DEV_USER_PASSWORD="$$p" MAILHOG_HOST_PORT="$$m" npm run e2e
 
 web-dev: ## run the customer site on http://localhost:5173
 > mkdir -p "$(DEV_CACHE)/tmp"
