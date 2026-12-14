@@ -84,7 +84,12 @@ export function outcomeOf(booking: Booking): { title: string; text: string } | n
       return { title: "We could not give you these seats", text: `${amount} is going back to your card.${late}` };
     case "refunded":
       return { title: "We could not give you these seats", text: `${amount} has gone back to your card.` };
-    case "cancelled": return { title: "This booking was cancelled", text: "There is nothing to pay." };
+    case "cancelled": {
+      const status = booking.refund?.status;
+      const text = !status ? "There is nothing to pay."
+        : status === "SETTLED" ? `${amount} has gone back to your card.` : `${amount} is going back to your card.${late}`;
+      return { title: "This booking was cancelled", text };
+    }
     default: return null;
   }
 }

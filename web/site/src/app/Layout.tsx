@@ -6,7 +6,7 @@ import { useAuth } from "../auth/auth";
 import { reload, useAttribution, useSampleMode } from "../data/store";
 import "./Layout.css";
 
-const LINKS = ["Browse", "My bookings"];
+const LINKS = [{ name: "Browse", to: "/movies" }, { name: "My bookings", to: "/bookings" }];
 
 function Account() {
   const { user, ready, problem, signIn, register, signOut } = useAuth();
@@ -15,7 +15,7 @@ function Account() {
     <div className="account">
       {user ? (
         <>
-          <span className="who" title={user.email}>{user.name}</span>
+          <Link to="/profile" viewTransition className="who" title={`Your profile, ${user.email}`}>{user.name}</Link>
           <button type="button" className="button quiet small" onClick={signOut}>Sign out</button>
         </>
       ) : (
@@ -56,15 +56,13 @@ export function Layout() {
           SeatFlow
         </Link>
         <nav onPointerLeave={() => setOver(null)}>
-          {LINKS.map((name) => (
+          {LINKS.map(({ name, to }) => (
             <span key={name} className="navlink" onPointerEnter={() => setOver(name)}>
               {over === name && (
                 <motion.span layoutId="navpill" className="navpill"
                   transition={{ type: "spring", stiffness: 420, damping: 30 }} />
               )}
-              {name === "Browse"
-                ? <Link to="/movies" viewTransition>{name}</Link>
-                : <button type="button" title="Coming soon">{name}</button>}
+              <Link to={to} viewTransition>{name}</Link>
             </span>
           ))}
         </nav>

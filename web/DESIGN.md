@@ -136,6 +136,12 @@ Under the dev server only: if nothing answers at the gateway's address, the page
 - Silence is never a failure: an unanswered booking or payment says so and offers to send the same request again. Only an answer from Booking says a payment did not go through, and then it says nothing was charged.
 - One booking takes one payment. There is no second card after a decline; the way on is "Choose seats again".
 
+## Tickets and history
+
+- A ticket is a stub in two parts: the code, which is kept, and a counterfoil below the punched line, which tears off. The code is dark on light in both themes.
+- My bookings starts with what is not finished, then upcoming shows in show order, then everything else as rows. A row says where it stands in words; its colour only repeats that.
+- Cancel shows the refund share, the amount and the fee as Booking quotes them, before the confirm button. The site does no sum of its own.
+
 ## Attribution and images
 
 Any page showing TMDB data shows the string the Catalog API returns in `attribution` in the footer: "This product uses the TMDB API but is not endorsed or certified by TMDB." A movie without a poster gets a generated typographic poster (title in the display face over large flat shapes in a hue derived from the title). No stock photos, no hand-drawn SVG illustrations.

@@ -3,8 +3,12 @@ import { createContext, type ReactNode, useContext, useEffect, useMemo, useState
 import { useLocation } from "react-router";
 import { accessToken, type SessionUser, userName } from "./session";
 
+const AUTHORITY = import.meta.env.VITE_KEYCLOAK_AUTHORITY ?? "http://localhost:8080/realms/seatflow";
+/** Keycloak's own page for the name, email and password. */
+export const ACCOUNT_URL = `${AUTHORITY}/account`;
+
 export const manager = new UserManager({
-  authority: import.meta.env.VITE_KEYCLOAK_AUTHORITY ?? "http://localhost:8080/realms/seatflow",
+  authority: AUTHORITY,
   client_id: "seatflow-site",
   redirect_uri: `${location.origin}/auth/callback`,
   post_logout_redirect_uri: `${location.origin}/`,
@@ -13,7 +17,8 @@ export const manager = new UserManager({
 });
 
 interface Auth {
-  user: { id: string; name: string; email: string } | null;
+  /** `name` is the first name, for the header; `fullName` is for the profile. */
+  user: { id: string; name: string; fullName: string; email: string } | null;
   ready: boolean;
   /** Set when Keycloak could not be reached. */
   problem: string | null;
@@ -71,7 +76,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const profile = session.user?.profile;
   const value: Auth = {
-    user: profile ? { id: profile.sub ?? profile.email ?? "", name: userName(profile), email: profile.email ?? "" } : null,
+    user: profile ? {
+      id: profile.sub ?? profile.email ?? "", name: userName(profile), fullName: profile.name ?? userName(profile),
+      email: profile.email ?? "",
+    } : null,
     ready: session.ready,
     problem,
     ...actions,

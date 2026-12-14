@@ -74,3 +74,12 @@ test("tells what became of a booking", () => {
     .toBe("₹500 is going back to your card. It is delayed, and our team is on it.");
   expect(outcomeOf(booking("CONFIRMED"))).toBeNull();
 });
+
+test("a cancelled booking says where its refund is", () => {
+  const cancelled = (status: string) =>
+    outcomeOf(booking("CANCELLED", { refund: { status, amountPaise: 45_000, feePaise: 5_000 } }));
+  expect(cancelled("PENDING")).toEqual({ title: "This booking was cancelled", text: "₹450 is going back to your card." });
+  expect(cancelled("SETTLED")?.text).toBe("₹450 has gone back to your card.");
+  expect(cancelled("FAILED_ESCALATED")?.text).toBe("₹450 is going back to your card. It is delayed, and our team is on it.");
+  expect(outcomeOf(booking("CANCELLED"))?.text).toBe("There is nothing to pay.");
+});

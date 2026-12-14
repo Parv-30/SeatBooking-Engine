@@ -5,7 +5,7 @@
  */
 import { type CSSProperties, type FormEvent, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { Link, Navigate, useParams } from "react-router";
-import { type Booking, getBooking, pay } from "../api/bookings";
+import { type Booking, pay } from "../api/bookings";
 import { ApiError } from "../api/http";
 import { tokenize } from "../api/tokenize";
 import type { Tier } from "../api/types";
@@ -14,12 +14,12 @@ import { Countdown } from "../components/Countdown";
 import { Failed, Notice } from "../components/State";
 import { showById } from "../data/catalog";
 import { useCredit, useLoad } from "../data/store";
-import { type BookingView, watchBooking } from "../lib/bookingWatch";
 import { outcomeOf, payFailure, readCard, tokenizeFailure } from "../lib/checkout";
 import { dayName, relativeDay, timeOfDay } from "../lib/format";
 import { clearBooked } from "../lib/holding";
 import { formatPaise } from "../lib/money";
 import { type Phase, phaseOf } from "../lib/phase";
+import { useBooking } from "../lib/useBooking";
 import { usePalette, usePosterSrc } from "../lib/usePoster";
 import "./CheckoutPage.css";
 
@@ -28,29 +28,6 @@ const TIER_NAMES: Record<Tier, string> = { PREMIUM: "Premium", GOLD: "Gold", SIL
 const PAY_MS = 9 * 60_000;
 
 const failureOf = (cause: unknown) => (cause instanceof ApiError ? cause : new ApiError(-1, "BUG", {}));
-
-function useBooking(bookingId: string) {
-  const { token } = useAuth();
-  const [view, setView] = useState<BookingView>({ shaky: false });
-  const watch = useRef<ReturnType<typeof watchBooking> | null>(null);
-
-  const read = useEffectEvent(async () => {
-    const bearer = await token();
-    if (!bearer) throw new ApiError(401, "UNAUTHORIZED", {});
-    return getBooking(bearer, bookingId);
-  });
-  useEffect(() => {
-    const started = watchBooking({ get: () => read(), emit: setView });
-    watch.current = started;
-    return () => started.stop();
-  }, [bookingId]);
-
-  return {
-    ...view,
-    set: (booking: Booking) => watch.current?.set(booking),
-    check: () => watch.current?.check(),
-  };
-}
 
 function Receipt({ booking, phase }: { booking: Booking; phase: Phase }) {
   const { data } = useLoad(`show:${booking.showId}`, () => showById(booking.showId));

@@ -32,7 +32,8 @@ export const pay = (token: string, bookingId: string, cardToken: string) =>
 
 export const getBooking = (token: string, bookingId: string) => request<Booking>(one(bookingId), { token });
 
-export const listBookings = (token: string) => request<Booking[]>("/v1/bookings", { token });
+/** Booking gives 100 at most, newest first. */
+export const listBookings = (token: string) => request<Booking[]>("/v1/bookings?limit=100", { token });
 
 export const quote = (token: string, bookingId: string) =>
   request<Quote>(`${one(bookingId)}/cancellation-quote`, { token });

@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { cancel, createBooking, pay } from "./bookings";
+import { cancel, createBooking, listBookings, pay } from "./bookings";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -36,4 +36,11 @@ test("pay and cancel are keyed by the booking, so a reload reuses the key", asyn
     { path: "/v1/bookings/b1/pay", key: "pay-b1", body: { cardToken: "tok_abcdef0123" } },
     { path: "/v1/bookings/b1/cancel", key: "cancel-b1", body: { expectedRefundPaise: 900 } },
   ]);
+});
+
+test("the list asks for as many as Booking gives at once", async () => {
+  const fetch = vi.fn(async () => new Response("[]", { status: 200 }));
+  vi.stubGlobal("fetch", fetch);
+  await listBookings("t");
+  expect((fetch.mock.calls as unknown as [string][])[0][0]).toContain("/v1/bookings?limit=100");
 });
