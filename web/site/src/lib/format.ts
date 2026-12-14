@@ -17,3 +17,9 @@ export function relativeDay(iso: string, zone: string): string {
   if (day(new Date(iso)) === day(new Date(Date.now() + 86_400_000))) return "Tomorrow";
   return make(zone, { weekday: "long" }).format(new Date(iso));
 }
+
+/** "Tomorrow, Tuesday, 15 December"; further out just the dated day, which already names the weekday. */
+export function longDay(iso: string, zone: string): string {
+  const near = relativeDay(iso, zone);
+  return near === "Today" || near === "Tomorrow" ? `${near}, ${dayName(iso, zone)}` : dayName(iso, zone);
+}

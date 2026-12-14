@@ -15,7 +15,7 @@ import { Failed, Notice } from "../components/State";
 import { showById } from "../data/catalog";
 import { useCredit, useLoad } from "../data/store";
 import { outcomeOf, payFailure, readCard, tokenizeFailure } from "../lib/checkout";
-import { dayName, relativeDay, timeOfDay } from "../lib/format";
+import { longDay, timeOfDay } from "../lib/format";
 import { clearBooked } from "../lib/holding";
 import { formatPaise } from "../lib/money";
 import { type Phase, phaseOf } from "../lib/phase";
@@ -48,7 +48,7 @@ function Receipt({ booking, phase }: { booking: Booking; phase: Phase }) {
             <h1>{show?.movieTitle ?? "Your booking"}</h1>
             {show && <p>{show.venueName}, {show.screenName}, {show.city}</p>}
             <p>
-              {relativeDay(booking.showStartsAt, zone)}, {dayName(booking.showStartsAt, zone)} at{" "}
+              {longDay(booking.showStartsAt, zone)} at{" "}
               {timeOfDay(booking.showStartsAt, zone)}
             </p>
           </div>

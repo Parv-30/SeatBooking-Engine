@@ -16,7 +16,7 @@ import { showById, showList } from "../data/catalog";
 import { useCredit, useLoad } from "../data/store";
 import { createFailure } from "../lib/checkout";
 import { burst, flyTo } from "../lib/effects";
-import { dayName, relativeDay, timeOfDay } from "../lib/format";
+import { longDay, relativeDay, timeOfDay } from "../lib/format";
 import {
   askingHold, type Attempt, attemptFor, bookedHold, clearAdmission, clearHold, holdFailure, loadAdmission, loadHold, saveHold,
   type StoredHold, unaskedHold,
@@ -211,8 +211,7 @@ function Picker({ detail, owner, sample, refresh }: Props) {
             <Link to={`/movies/${show.movieId}`} viewTransition className="back">All showtimes</Link>
             <h1><SplitText text={show.movieTitle} delay={160} step={24} /></h1>
             <p>
-              {show.venueName}, {show.screenName}, {show.city}. {relativeDay(show.startsAt, show.venueTz)},{" "}
-              {dayName(show.startsAt, show.venueTz)} at {timeOfDay(show.startsAt, show.venueTz)}
+              {show.venueName}, {show.screenName}, {show.city}. {longDay(show.startsAt, show.venueTz)} at {timeOfDay(show.startsAt, show.venueTz)}
               {show.hot && <strong className="hot">High demand</strong>}
             </p>
             <nav className="times" aria-label="Other times for this film">

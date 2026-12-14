@@ -11,7 +11,7 @@ import { RollingNumber } from "../components/RollingNumber";
 import { Failed, Notice } from "../components/State";
 import { showById } from "../data/catalog";
 import { useCredit, useLoad } from "../data/store";
-import { dayName, relativeDay, timeOfDay } from "../lib/format";
+import { longDay, timeOfDay } from "../lib/format";
 import { saveAdmission } from "../lib/holding";
 import { dotKeys, ordinal, type QueueView, waitText, watchQueue } from "../lib/queueWatch";
 import { usePalette, usePosterSrc } from "../lib/usePoster";
@@ -138,8 +138,7 @@ function Room({ detail }: { detail: ShowDetail }) {
           <Link to={`/movies/${show.movieId}`} viewTransition className="back">All showtimes</Link>
           <h1>{show.movieTitle}</h1>
           <p>
-            {show.venueName}, {show.screenName}, {show.city}. {relativeDay(show.startsAt, show.venueTz)},{" "}
-            {dayName(show.startsAt, show.venueTz)} at {timeOfDay(show.startsAt, show.venueTz)}
+            {show.venueName}, {show.screenName}, {show.city}. {longDay(show.startsAt, show.venueTz)} at {timeOfDay(show.startsAt, show.venueTz)}
           </p>
         </div>
       </header>
