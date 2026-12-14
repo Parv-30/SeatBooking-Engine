@@ -55,7 +55,8 @@ public final class PayloadValidator {
             entry("RefundPolicyPublished", "payment.refund-policy-published.v1.json"),
             entry("PaymentVoidRetried", "payment.payment-void-retried.v1.json"),
             entry("AdminActionDenied", "admin.admin-action-denied.v1.json"),
-            entry("AdminActionFailed", "admin.admin-action-failed.v1.json"));
+            entry("AdminActionFailed", "admin.admin-action-failed.v1.json"),
+            entry("AdminViewed", "admin.admin-viewed.v1.json"));
 
     // Compiled at class load: a missing or broken schema file fails at once, not on first use.
     private static final Map<String, JsonSchema> SCHEMAS = SCHEMA_FILES.entrySet().stream()

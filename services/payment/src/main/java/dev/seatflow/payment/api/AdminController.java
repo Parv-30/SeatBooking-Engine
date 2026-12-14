@@ -4,9 +4,12 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.seatflow.payment.app.AdminActions;
 import dev.seatflow.payment.app.AdminIdempotency.Response;
+import dev.seatflow.payment.store.RefundStore;
 import dev.seatflow.platform.admin.AdminGuard;
+import dev.seatflow.platform.admin.RecentLogin;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -17,9 +20,10 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * The admin endpoints of Payment (RFC 0002 11). The platform requires the {@code admin} role on {@code /admin/**} and
  * audits a refused caller as {@code AdminActionDenied}. Everything else runs inside {@link AdminGuard}, so a refusal
- * or failure is audited as {@code AdminActionFailed}; a success is audited by its business event. Path ids and the
- * body are read as text and parsed inside the guard, so even a malformed request is audited. {@code Idempotency-Key}
- * is required on every endpoint.
+ * or failure is audited as {@code AdminActionFailed}; a success is audited by its business event, a read by
+ * {@code AdminViewed} before it is answered. Path ids and the body are read as text and parsed inside the guard, so
+ * even a malformed request is audited. {@code Idempotency-Key} is required on every write, and a retry also needs a
+ * recent sign-in ({@link RecentLogin}).
  */
 @RestController
 @RequestMapping("/admin/v1")
@@ -30,9 +34,25 @@ public class AdminController {
     private final AdminGuard guard;
     private final AdminActions actions;
 
-    public AdminController(AdminGuard guard, AdminActions actions) {
+    private final RefundStore refunds;
+
+    public AdminController(AdminGuard guard, AdminActions actions, RefundStore refunds) {
         this.guard = guard;
         this.actions = actions;
+        this.refunds = refunds;
+    }
+
+    public record EscalatedList(java.util.List<RefundStore.Escalated> items) {
+    }
+
+    /** The refunds that wait for a person, oldest first. */
+    @GetMapping("/refunds/escalated")
+    public EscalatedList escalated(Authentication auth) {
+        return guard.run(auth, "ListEscalatedRefunds", "escalated-refunds", null, () -> {
+            EscalatedList list = new EscalatedList(refunds.escalated(100));
+            guard.viewed(auth, "ListEscalatedRefunds", "escalated-refunds");
+            return list;
+        });
     }
 
     @PostMapping("/refunds/{id}/retry")
@@ -40,7 +60,10 @@ public class AdminController {
                                                 @RequestHeader(value = "Idempotency-Key", required = false) String key,
                                                 @RequestBody(required = false) String body, Authentication auth) {
         return respond(guard.run(auth, "RetryRefund", target(id), reasonOf(body),
-                () -> actions.retryRefund(auth.getName(), key, id, body)));
+                () -> {
+                    RecentLogin.require(auth);
+                    return actions.retryRefund(auth.getName(), key, id, body);
+                }));
     }
 
     @PostMapping("/payments/{id}/retry-void")
@@ -48,7 +71,10 @@ public class AdminController {
                                               @RequestHeader(value = "Idempotency-Key", required = false) String key,
                                               @RequestBody(required = false) String body, Authentication auth) {
         return respond(guard.run(auth, "RetryVoid", target(id), reasonOf(body),
-                () -> actions.retryVoid(auth.getName(), key, id, body)));
+                () -> {
+                    RecentLogin.require(auth);
+                    return actions.retryVoid(auth.getName(), key, id, body);
+                }));
     }
 
     @PostMapping("/refund-policies")

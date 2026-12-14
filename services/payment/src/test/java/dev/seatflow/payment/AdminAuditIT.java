@@ -90,4 +90,20 @@ class AdminAuditIT {
 
         assertThat(events("AdminActionFailed", unknown)).isEqualTo(3);
     }
+
+    @Test
+    void aRetryOnAnOldSignInIsRefusedAndAuditedAndNothingChanges() throws Exception {
+        UUID b = r.booking(45000);
+        UUID id = r.refund(b, 75);
+        r.jdbc.update("UPDATE refund SET status = 'FAILED_ESCALATED', escalation_reason = 'X' WHERE booking_id = ?", b);
+
+        var reply = PaymentStack.call(r.w.app, "POST", "/admin/v1/refunds/" + id + "/retry",
+                PaymentStack.staleToken("seatflow-admin", "admin"), "k-stale-0001", "{\"reasonCode\":\"TRY\"}");
+
+        assertThat(reply.status()).isEqualTo(403);
+        assertThat(reply.body()).contains("REAUTH_REQUIRED");
+        assertThat(events("AdminActionFailed", id)).isEqualTo(1);
+        assertThat(r.status(b)).isEqualTo("FAILED_ESCALATED");
+        assertThat(r.paymentEvents("RefundRetried", b)).isZero();
+    }
 }

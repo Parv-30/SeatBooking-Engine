@@ -18,7 +18,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  *
  * <p>Wraps the work of an admin endpoint. A failure is audited as {@code AdminActionFailed} in a new
  * transaction (so it survives the rollback of the business one), then rethrown. Success is audited
- * by the business event itself; denials by {@link AdminDeniedAuditor}.
+ * by the business event itself (a read calls {@link #viewed}); denials by {@link AdminDeniedAuditor}.
  */
 public final class AdminGuard {
 
@@ -50,6 +50,14 @@ public final class AdminGuard {
             }
             throw e;
         }
+    }
+
+    /**
+     * Records that an admin read data ({@code AdminViewed}). Call it before returning the data: if it cannot be
+     * written this throws and nothing is returned.
+     */
+    public void viewed(Authentication auth, String action, String targetId) {
+        audit.viewed(actor(auth), action, targetId);
     }
 
     private static Actor actor(Authentication auth) {
