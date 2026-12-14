@@ -1,18 +1,66 @@
 # Ledger (SeatFlow's payment provider)
 
-A fork of Ledger Platform V6, cut down to what SeatFlow uses. SeatFlow treats it as an external
-payment provider.
+[Back to the main README](../../README.md)
+
+A fork of Ledger Platform V6, cut down to what SeatFlow uses. It plays the part of a payment
+provider and bank ("Razorpay plus bank"): SeatFlow calls its public API with a secret key and
+receives signed webhooks. No database, queue or topic is shared. All money is simulated.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  Payment["SeatFlow Payment"] -- "API key" --> API["Merchant API /v1"]
+  Browser["Browser"] -- "card number" --> Tok["public tokenize route"]
+  subgraph provider["Provider network"]
+    API --> Obj["Payment, refund and void state, recovery sweeps"]
+    Obj --> Post["Posting: double-entry, zero-sum, refund cap"]
+    Obj -- "authorize, capture, void, refund" --> Sim["gateway-simulator"]
+    Tok --- Sim
+    Post --> DB[("ledger Postgres")]
+    Obj --> DB
+    DB --> WH["Webhook dispatcher (SKIP LOCKED)"]
+  end
+  WH -- "signed webhook, retried" --> Payment
+```
+
+A card payment authorizes and captures at the simulator, then posts to the ledger:
+
+```mermaid
+sequenceDiagram
+  participant M as Merchant
+  participant L as ledger-service
+  participant G as gateway-simulator
+  M->>L: POST /v1/payments (Idempotency-Key, reference)
+  L->>G: authorize, capture
+  alt answered
+    L->>L: post the charge, double entry
+    L-->>M: succeeded
+  else no definitive answer
+    L-->>M: processing
+    Note over L,G: a sweep repeats the call with the same key
+  end
+  L-->>M: signed webhook
+```
+
+Why it is shaped this way (from [RFC 0002](../../docs/rfcs/0002-booking-and-payment-saga.md)): a
+separate provider forces SeatFlow to handle what a real one does (timeouts, unknown outcomes, lost
+and repeated webhooks). Webhooks with retries replaced a planned Kafka bridge, and delivery uses
+`SKIP LOCKED` polling so any number of replicas can send. A captured payment that cannot be posted is
+voided, tracked and escalated. The failure suite that kills containers on purpose and checks the
+money is recorded in [provider-failure-tests.md](../../docs/ledger/provider-failure-tests.md).
 
 ## What is kept
 
 | Part | Contents |
 |---|---|
-| `ledger-service` | double-entry accounts, transactions, reversals, reconciliation |
-| `gateway-simulator` | card tokenization ([its README](gateway-simulator/README.md)) and the upstream bank rail (deposits, withdrawals); charges are not built yet |
+| `ledger-service` | double-entry accounts, transactions, reversals, reconciliation, the merchant payments API and webhooks |
+| `gateway-simulator` | card tokenization and charges ([its README](gateway-simulator/README.md)), and the upstream bank rail (deposits, withdrawals) |
 
-The Compose stack is these two services, their Postgres databases and RabbitMQ. The Holds, FX and
-Transaction Processor integrations stay in the code, switched off by `HOLDS_ENABLED`,
-`FX_ENABLED`, `FX_TRANSFER_SWEEP_ENABLED` and `LEDGER_OUTBOX_ENABLED`.
+The standalone Compose stack is these two services, their Postgres databases and RabbitMQ (used by
+the legacy flows; SeatFlow's deployment turns those off). The Holds, FX and Transaction Processor
+integrations stay in the code, switched off by `HOLDS_ENABLED`, `FX_ENABLED`,
+`FX_TRANSFER_SWEEP_ENABLED` and `LEDGER_OUTBOX_ENABLED`.
 
 ## Merchant API and legacy API
 
@@ -129,7 +177,8 @@ fails and revokes nothing; give it a key with a new id.
 
 ## Run
 
-From Git Bash, in this directory:
+Inside SeatFlow, `make up-ledger` from the repository root starts it with the rest of the stack.
+On its own, from Git Bash, in this directory:
 
 ```
 make env up smoke-test

@@ -92,6 +92,9 @@ class NotificationContextIT {
         assertThat(context.path("showId").asText()).isEqualTo("show-1");
         assertThat(context.path("showStartsAt").asText()).matches("\\d{4}-\\d\\d-\\d\\dT.*Z");
         assertThat(context.path("venueTz").asText()).isEqualTo("Asia/Kolkata");
+        assertThat(context.path("movieTitle").asText()).isEqualTo("The Long Night");
+        assertThat(context.path("venueName").asText()).isEqualTo("Orion Cinemas");
+        assertThat(context.path("screenName").asText()).isEqualTo("Screen 2");
         assertThat(context.path("amountPaise").asLong()).isEqualTo(40000);
         assertThat(context.path("refundPaise").isNull()).isTrue();
         assertThat(context.path("feePaise").isNull()).isTrue();

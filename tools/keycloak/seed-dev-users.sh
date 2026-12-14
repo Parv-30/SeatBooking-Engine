@@ -48,7 +48,7 @@ printf '{"smtpServer":%s}' "$smtp" | kcadm update realms/seatflow -m -f - >/dev/
 # The mailed links live 30 minutes: Keycloak's default of 5 is too short for real mail.
 kcadm update realms/seatflow -s registrationAllowed=true -s bruteForceProtected=true -s verifyEmail=true \
   -s resetPasswordAllowed=true -s actionTokenGeneratedByUserLifespan=1800 -s displayName=SeatFlow \
-  -s loginTheme=seatflow >/dev/null
+  -s loginTheme=seatflow -s emailTheme=seatflow >/dev/null
 kcadm create groups -r seatflow -s name=customers >/dev/null 2>&1 || true
 group_id="$(kcadm get groups -r seatflow -q search=customers --fields id --format csv --noquotes | tr -d '\r' | head -n 1)"
 kcadm add-roles -r seatflow --gname customers --rolename customer >/dev/null
@@ -57,4 +57,7 @@ site_id="$(kcadm get clients -r seatflow -q clientId=seatflow-site --fields id -
 # baseUrl gives Keycloak's information and error pages their way back to the site
 kcadm update "clients/$site_id" -r seatflow -s 'attributes."post.logout.redirect.uris"=+' \
   -s baseUrl=http://localhost:5173/ >/dev/null
+admin_id="$(kcadm get clients -r seatflow -q clientId=seatflow-admin --fields id --format csv --noquotes | tr -d '\r')"
+kcadm update "clients/$admin_id" -r seatflow -s 'attributes."post.logout.redirect.uris"=+' \
+  -s baseUrl=http://localhost:5174/admin/ >/dev/null
 echo "sign-up enabled (new accounts get role customer)"

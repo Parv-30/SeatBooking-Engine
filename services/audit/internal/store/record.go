@@ -21,7 +21,7 @@ const (
 
 // Access is one request to the admin API.
 type Access struct {
-	Action  string // SEARCH or TIMELINE
+	Action  string // SEARCH, TIMELINE or RECENT
 	Filter  string // the filter's name
 	Value   string // not kept for userId
 	Limit   int

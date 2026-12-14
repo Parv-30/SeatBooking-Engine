@@ -1,5 +1,7 @@
 # Shared contract fixtures
 
+[Back to the main README](../../README.md)
+
 One set of HTTP examples for the two neighbours SeatFlow's Java services call. Stubs in module tests load them (`StubSeat`, `StubProvider`); `tests/e2e-checkout` (`ContractParityIT`) replays the same files against the real services and compares status, `code` and field names (D8).
 
 | Folder | Contract | Source of truth |

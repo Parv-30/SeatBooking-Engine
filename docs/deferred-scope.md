@@ -40,7 +40,7 @@ Gaps noted while building sub-project 4, not yet decided by the owner:
 
 | # | Cut | What we do instead | To bring it back later |
 |---|---|---|---|
-| 18 | Admin screens and APIs to create or edit venues, screens and shows | `seed-plan.json` and the hourly seeder | Admin APIs with the admin console (sub-project 7) |
+| 18 | Admin screens and APIs to create or edit venues and screens, and to edit shows (adding a show was built on 2026-12-14) | `seed-plan.json`, the hourly seeder and the console's Shows page | Admin APIs with the admin console (sub-project 7) |
 | 19 | Editing or cancelling a show on sale (see also 6) | Shows are insert-only, `show_version` stays 1, Catalog never publishes `ShowCancelled` | As in row 6 |
 | 20 | A separate search read model or search engine | Queries over the Catalog tables, full-text on the title only | A read table or OpenSearch if search gets slow |
 | 21 | Closing a show in Seat at the booking cutoff | Booking refuses it (`SHOW_CHANGED`); Seat still accepts a hold, which expires | Publish `CLOSED` with a new version at the cutoff |
@@ -48,6 +48,16 @@ Gaps noted while building sub-project 4, not yet decided by the owner:
 | 23 | Hosting posters | The browser loads them from TMDB's image host | Download and serve them |
 | 24 | Caching browse answers for when search is down | None | A short-lived cache in the gateway or the site |
 | 25 | Show name, venue and time in the mails | Unchanged mails | Notification reads them from Catalog |
+
+## Payment provider view in the admin console (owner, 2026-12-14)
+
+The owner approved it on 2026-12-14: per booking, SeatFlow's payment and refund beside the provider's own records, read through the Ledger's public API only (built: `/admin/bookings/{bookingId}/money`). Row 2 still stands for the Ledger's old screens, its login and customer names in the Ledger. Not shown, because the merchant API does not expose them: the debit and credit lines per account. To add them later, the Ledger's public contract would have to change.
+
+## Dropped by the owner (2026-12-14)
+
+| # | Dropped | What we do instead | To bring it back later |
+|---|---|---|---|
+| 26 | Kubernetes: Helm charts, kind/k3d, HPA on Seat, Waiting Room and Booking, the replica-scaling results, the kind smoke test in CI and mTLS between services | Docker Compose is the only deployment. The load test publishes throughput and p95/p99 hold latency on Compose | Charts under `deploy/helm` with probes, limits and an HPA, then repeat the load test on the cluster |
 
 ## Suggested, not decided (still in the plan)
 

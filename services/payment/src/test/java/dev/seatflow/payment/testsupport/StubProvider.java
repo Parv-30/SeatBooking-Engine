@@ -161,6 +161,15 @@ public final class StubProvider implements AutoCloseable {
         return out;
     }
 
+    /** Bodies of {@code GET /v1/reports/transactions}, in order; the last one repeats. */
+    public synchronized void reports(String... bodies) {
+        Deque<Reply> queue = new ArrayDeque<>();
+        for (String body : bodies) {
+            queue.add(new Reply(200, body));
+        }
+        routes.put("report", queue);
+    }
+
     /** A raw answer, for cases no fixture covers (a status with a body of the test's choosing). */
     public synchronized void raw(String route, int status, String body) {
         routes.put(route, new ArrayDeque<>(List.of(new Reply(status, body))));
@@ -230,7 +239,9 @@ public final class StubProvider implements AutoCloseable {
         Map<String, String> headers = new LinkedHashMap<>();
         exchange.getRequestHeaders().forEach((k, v) -> headers.put(k.toLowerCase(Locale.ROOT), v.get(0)));
         String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-        calls.add(new Call(method, path, headers, body));
+        // a report call is kept with its query, so a test sees the cursor
+        calls.add(new Call(method, path.startsWith("/v1/reports/") ? exchange.getRequestURI().toString() : path,
+                headers, body));
         try {
             if (delayMillis > 0) {
                 Thread.sleep(delayMillis);
@@ -287,6 +298,8 @@ public final class StubProvider implements AutoCloseable {
             } else {
                 reply = next("refund-by-reference");
             }
+        } else if (method.equals("GET") && path.equals("/v1/reports/transactions")) {
+            reply = next("report");
         } else if (method.equals("POST") && path.startsWith("/v1/refunds/") && path.endsWith("/retry")) {
             reply = next("refund-retry");
         } else if (method.equals("POST") && path.startsWith("/v1/payments/") && path.endsWith("/retry-void")) {

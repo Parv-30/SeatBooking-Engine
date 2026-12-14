@@ -86,6 +86,44 @@ func MaskAll(rows []store.Row) []Item {
 	return items
 }
 
+// Activity is one row of a recent list: what to pick and enough to recognise it. No payload.
+type Activity struct {
+	BookingID     string    `json:"bookingId,omitempty"`
+	ShowID        string    `json:"showId,omitempty"`
+	Customer      string    `json:"customer,omitempty"` // masked, in the customer list only
+	CorrelationID string    `json:"correlationId,omitempty"`
+	Type          string    `json:"type"`
+	OccurredAt    time.Time `json:"occurredAt"`
+}
+
+// Activities shows the rows of one recent list, masked like every other answer.
+func Activities(by string, rows []store.Row) []Activity {
+	ids := masker{}
+	for _, r := range rows {
+		if r.UserID != "" {
+			ids[r.UserID] = true
+		}
+	}
+	out := make([]Activity, len(rows))
+	for i, item := range MaskAll(rows) {
+		r := rows[i]
+		a := Activity{Type: item.Type, OccurredAt: item.OccurredAt}
+		switch by {
+		case "booking":
+			a.BookingID, a.ShowID = ids.text(r.BookingID), ids.text(r.ShowID)
+		case "show":
+			a.ShowID = ids.text(r.ShowID)
+		case "customer":
+			a.BookingID, a.ShowID = ids.text(r.BookingID), ids.text(r.ShowID)
+			a.Customer = hidden(r.UserID)
+		case "request":
+			a.CorrelationID = ids.text(r.CorrelationID)
+		}
+		out[i] = a
+	}
+	return out
+}
+
 func collectUserIDs(v any, ids map[string]bool) {
 	switch t := v.(type) {
 	case map[string]any:

@@ -15,7 +15,7 @@ var newContractTypes = []string{
 	"PaymentInitiated", "PaymentCaptured", "PaymentOutcomeUnknown", "LedgerTransactionPosted", "PaymentSettled",
 	"PaymentMismatched", "PaymentFailed", "RefundCreated", "RefundUnknown", "RefundRetried", "RefundSettled",
 	"RefundFailedEscalated", "RefundRejected", "RefundPolicyPublished", "PaymentVoidRetried",
-	"AdminActionDenied", "AdminActionFailed",
+	"AdminActionDenied", "AdminActionFailed", "AdminViewed",
 }
 
 // openedTypes existed before these contracts and only gained optional fields.
@@ -136,6 +136,7 @@ func TestContractRequiredFields(t *testing.T) {
 		"PaymentVoidRetried":    {"paymentId", "bookingId", "mode"},
 		"AdminActionDenied":     {"action", "targetId", "resultCode"},
 		"AdminActionFailed":     {"action", "targetId", "resultCode"},
+		"AdminViewed":           {"action", "targetId"},
 	}
 	if want := len(openedTypes) + len(newContractTypes); len(required) != want {
 		t.Fatalf("required table has %d types, want %d", len(required), want)

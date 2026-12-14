@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://seatflow.dev/schemas/payloads/admin.admin-viewed.v1.json",
+  "title": "AdminViewed payload v1 (admin.actions; open to added fields, card data and PII forbidden by name)",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["action", "targetId"],
+  "properties": {
+    "action": { "type": "string", "minLength": 1, "maxLength": 2048 },
+    "targetId": { "type": "string", "minLength": 1, "maxLength": 2048 },
+    "cardNumber": false, "pan": false, "cvv": false, "cvc": false, "cardToken": false,
+    "email": false, "name": false, "contactEmail": false, "contactName": false, "token": false
+  }
+}

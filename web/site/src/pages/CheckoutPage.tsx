@@ -11,12 +11,14 @@ import { tokenize } from "../api/tokenize";
 import type { Tier } from "../api/types";
 import { RequireAuth, useAuth } from "../auth/auth";
 import { Countdown } from "../components/Countdown";
+import { PaymentJourney } from "../components/PaymentJourney";
 import { Failed, Notice } from "../components/State";
 import { showById } from "../data/catalog";
 import { useCredit, useLoad } from "../data/store";
 import { outcomeOf, payFailure, readCard, tokenizeFailure, waitingOf } from "../lib/checkout";
 import { longDay, timeOfDay } from "../lib/format";
 import { clearBooked } from "../lib/holding";
+import { type CardSignal, journeyOf } from "../lib/journey";
 import { formatPaise } from "../lib/money";
 import { type Phase, phaseOf } from "../lib/phase";
 import { useBooking } from "../lib/useBooking";
@@ -74,7 +76,9 @@ function Receipt({ booking, phase }: { booking: Booking; phase: Phase }) {
   );
 }
 
-function PayPanel({ booking, onPaid, onCheck }: { booking: Booking; onPaid(b: Booking): void; onCheck(): void }) {
+interface PayProps { booking: Booking; onPaid(b: Booking): void; onCheck(): void; onCard(signal?: CardSignal): void }
+
+function PayPanel({ booking, onPaid, onCheck, onCard }: PayProps) {
   const { token, signIn } = useAuth();
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
@@ -102,6 +106,7 @@ function PayPanel({ booking, onPaid, onCheck }: { booking: Booking; onPaid(b: Bo
       if (error.status === 401) return signIn();
       const failure = payFailure(error);
       setUnsent(failure.unsent ? cardToken : null);
+      onCard(failure.unsent ? "unanswered" : undefined);
       setProblem(failure.text);
       onCheck();
     }
@@ -129,11 +134,14 @@ function PayPanel({ booking, onPaid, onCheck }: { booking: Booking; onPaid(b: Bo
       });
       if (!card) return setProblem("Check the card details.");
       let cardToken: string;
+      onCard("sending");
       try {
         cardToken = await tokenize(card);
       } catch (cause) {
+        onCard(undefined);
         return setProblem(tokenizeFailure(failureOf(cause)));
       }
+      onCard("tokenized");
       form.reset();
       await send(cardToken);
     });
@@ -197,6 +205,7 @@ const Waiting = ({ title, text }: { title: string; text: string }) => (
 function Checkout({ bookingId }: { bookingId: string }) {
   const { booking, error, shaky, set, check } = useBooking(bookingId);
   const { signIn } = useAuth();
+  const [card, setCard] = useState<CardSignal>();
   const phase = booking && phaseOf(booking);
   const outcome = booking ? outcomeOf(booking) : null;
   const waiting = phase ? waitingOf(phase) : null;
@@ -230,9 +239,10 @@ function Checkout({ bookingId }: { bookingId: string }) {
 
   return (
     <main className="checkout">
+      <PaymentJourney steps={journeyOf(booking, card)} />
       <Receipt booking={booking} phase={phase} />
       <section className="till" aria-label="Payment" data-phase={phase}>
-        {phase === "pay" && <PayPanel booking={booking} onPaid={set} onCheck={check} />}
+        {phase === "pay" && <PayPanel booking={booking} onPaid={set} onCheck={check} onCard={setCard} />}
         {waiting && <Waiting {...waiting} />}
         {outcome && (
           <Notice title={outcome.title} action={

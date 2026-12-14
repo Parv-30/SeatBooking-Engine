@@ -78,7 +78,7 @@ class BookingApplicationIT {
     void migrationsApplyAsOwnerAndASecondStartChangesNothing() throws SQLException {
         start().close();
         List<String> history = history();
-        assertThat(history).hasSize(8);
+        assertThat(history).hasSize(9);
         assertThat(history.get(0)).startsWith("1|messaging|true|");
         assertThat(history.get(1)).startsWith("2|protect schema history|true|");
         assertThat(history.get(2)).startsWith("3|booking|true|");
@@ -87,6 +87,7 @@ class BookingApplicationIT {
         assertThat(history.get(5)).startsWith("6|sweep state|true|");
         assertThat(history.get(6)).startsWith("7|refund obligation sweep|true|");
         assertThat(history.get(7)).startsWith("8|outbox traceparent|true|");
+        assertThat(history.get(8)).startsWith("9|booking show labels|true|");
         assertThat(asAdmin("SELECT tablename || ':' || tableowner FROM pg_tables WHERE schemaname = '"
                 + SERVICE + "' ORDER BY tablename"))
                 .containsExactly(

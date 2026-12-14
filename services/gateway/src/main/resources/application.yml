@@ -61,13 +61,35 @@ spring:
               filters:
                 - name: RequestRateLimiter
                   args: {redis-rate-limiter.replenishRate: 10, redis-rate-limiter.burstCapacity: 20, key-resolver: "#{@caller}"}
+            # admin console: the gateway only authenticates; each service checks the admin role and audits a refusal
+            - id: admin-audit
+              uri: ${AUDIT_URL:http://audit:8080}
+              predicates:
+                - Path=/admin/v1/audit/**
+              filters:
+                - name: RequestRateLimiter
+                  args: {redis-rate-limiter.replenishRate: 10, redis-rate-limiter.burstCapacity: 20, key-resolver: "#{@caller}"}
+            - id: admin-payment
+              uri: ${PAYMENT_URL:http://payment:8080}
+              predicates:
+                - Path=/admin/v1/refunds/**,/admin/v1/refund-policies,/admin/v1/refund-policies/**,/admin/v1/payments/**
+              filters:
+                - name: RequestRateLimiter
+                  args: {redis-rate-limiter.replenishRate: 10, redis-rate-limiter.burstCapacity: 20, key-resolver: "#{@caller}"}
+            - id: admin-catalog
+              uri: ${CATALOG_URL:http://catalog:8080}
+              predicates:
+                - Path=/admin/v1/catalog/**
+              filters:
+                - name: RequestRateLimiter
+                  args: {redis-rate-limiter.replenishRate: 10, redis-rate-limiter.burstCapacity: 20, key-resolver: "#{@caller}"}
 
 server:
   port: 8080
   shutdown: graceful
 
 gateway:
-  allowed-origins: ${GATEWAY_ALLOWED_ORIGINS:http://localhost:5173}
+  allowed-origins: ${GATEWAY_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:5174}
 
 management:
   health:

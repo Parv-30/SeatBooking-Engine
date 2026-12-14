@@ -182,7 +182,8 @@ public class BookingClient {
             }
             return new BookingContext(bookingId, text(json, "status"), text(json, "contactName"),
                     text(json, "contactEmail"), required(json, "showId"),
-                    Instant.parse(required(json, "showStartsAt")), text(json, "venueTz"), List.copyOf(seats),
+                    Instant.parse(required(json, "showStartsAt")), text(json, "venueTz"), text(json, "movieTitle"),
+                    text(json, "venueName"), text(json, "screenName"), List.copyOf(seats),
                     json.path("amountPaise").asLong(), number(json, "refundPaise"), number(json, "feePaise"),
                     List.copyOf(tickets));
         } catch (IOException | IllegalArgumentException | DateTimeParseException e) {

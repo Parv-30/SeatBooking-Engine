@@ -137,7 +137,7 @@ public class CreateBooking {
                 bounded(cmd.contactEmail(), MAX_EMAIL), cmd.showId(), cmd.showVersion(), show.startsAtUtc(),
                 show.venueTz(), amount, show.currency(), cmd.holdId(), cmd.generation(), cmd.counter(),
                 slabsJson(policy), policy.policyId(), policy.version(), cmd.idempotencyKey(), hash, correlationId,
-                traceId, lines);
+                traceId, lines, show.movieTitle(), show.venueName(), show.screenName());
         try {
             tx.executeWithoutResult(status -> {
                 Instant deadline = bookings.create(booking, BookingMachine.created(), RESERVE_WINDOW);

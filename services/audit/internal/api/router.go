@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"time"
 
@@ -28,12 +29,15 @@ const (
 type Store interface {
 	Search(ctx context.Context, f store.Filter) ([]store.Row, error)
 	Timeline(ctx context.Context, bookingID string) ([]store.Row, error)
+	Recent(ctx context.Context, by string, limit int) ([]store.Row, error)
 	Record(ctx context.Context, actor events.Actor, a store.Access) error
 }
 
 var (
 	// filterNames is every search dimension there is.
-	filterNames = []string{"bookingId", "showId", "userId", "correlationId"}
+	filterNames = []string{"bookingId", "showId", "userId", "correlationId", "customerOfBooking"}
+	// recentNames is every recent list there is.
+	recentNames = []string{"booking", "show", "customer", "request"}
 	// Ids only, so that free text such as an e-mail address is never stored.
 	filterValue = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 )
@@ -44,6 +48,7 @@ func NewRouter(st Store, auth func(http.Handler) http.Handler, log *slog.Logger,
 	a := &router{store: st, log: log, grafanaURL: grafanaURL}
 	mux := http.NewServeMux()
 	mux.Handle("GET /admin/v1/audit/events", auth(http.HandlerFunc(a.search)))
+	mux.Handle("GET /admin/v1/audit/recent", auth(http.HandlerFunc(a.recent)))
 	mux.Handle("GET /admin/v1/audit/bookings/{bookingId}/timeline", auth(http.HandlerFunc(a.timeline)))
 	logged := httpx.Middleware(log)(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -105,11 +110,46 @@ func (a *router) timeline(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// recent lists what there is to look at, so that nobody has to know an id first.
+func (a *router) recent(w http.ResponseWriter, r *http.Request) {
+	access := store.Access{Action: "RECENT"}
+	limit := defaultLimit
+	bad := parseRecent(r, &access, &limit)
+	a.answer(w, r, access, bad, func(ctx context.Context) (int, any, error) {
+		rows, err := a.store.Recent(ctx, access.Filter, limit)
+		if err != nil {
+			return 0, nil, err
+		}
+		return len(rows), struct {
+			Items []Activity `json:"items"`
+		}{Activities(access.Filter, rows)}, nil
+	})
+}
+
+// parseRecent reads which list is asked for and how long.
+func parseRecent(r *http.Request, access *store.Access, limit *int) *refusal {
+	access.Limit = *limit
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(q["by"]) != 1 || !slices.Contains(recentNames, q.Get("by")) {
+		return &refusal{http.StatusBadRequest, "BAD_FILTER", "by is booking, show, customer or request"}
+	}
+	access.Filter = q.Get("by")
+	if s := q.Get("limit"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 1 {
+			return badPage
+		}
+		*limit = min(n, maxLimit)
+		access.Limit = *limit
+	}
+	return nil
+}
+
 var (
 	badFilter = &refusal{http.StatusBadRequest, "BAD_FILTER", "a filter is 1 to 128 letters, digits, '.', '_' or '-'"}
 	badPage   = &refusal{http.StatusBadRequest, "BAD_PAGE", "limit must be a positive integer, afterId not negative"}
 	oneFilter = &refusal{http.StatusBadRequest, "ONE_FILTER_REQUIRED",
-		"give exactly one of bookingId, showId, userId, correlationId"}
+		"give exactly one of bookingId, showId, userId, correlationId, customerOfBooking"}
 )
 
 // parseSearch fills in what is recorded and what is queried.
@@ -144,6 +184,8 @@ func parseSearch(r *http.Request, access *store.Access, f *store.Filter) *refusa
 		f.UserID = value
 	case "correlationId":
 		f.CorrelationID = value
+	case "customerOfBooking":
+		f.CustomerOfBooking = value
 	}
 	if s := q.Get("limit"); s != "" {
 		n, err := strconv.Atoi(s)

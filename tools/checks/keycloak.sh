@@ -69,6 +69,7 @@ realm="$(kcadm get realms/seatflow)"
 assert_eq "sign-up addresses are verified" "true" "$(printf '%s' "$realm" | jget verifyEmail)"
 assert_eq "password reset is offered" "true" "$(printf '%s' "$realm" | jget resetPasswordAllowed)"
 assert_eq "Keycloak mails go to MailHog" "mailhog" "$(printf '%s' "$realm" | jget smtpServer.host)"
+assert_eq "Keycloak mails use the SeatFlow theme" "seatflow" "$(printf '%s' "$realm" | jget emailTheme)"
 
 for svc in booking payment notification; do
   client="seatflow-$svc"

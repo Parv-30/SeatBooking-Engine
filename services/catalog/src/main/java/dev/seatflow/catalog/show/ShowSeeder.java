@@ -64,10 +64,14 @@ public class ShowSeeder {
         SeedPlan.Screen screen = show.screen();
         UUID showId = UUID.nameUUIDFromBytes((screen.id() + "|" + show.startsAt()).getBytes(StandardCharsets.UTF_8));
         return Boolean.TRUE.equals(tx.execute(status -> {
+            AdminShows.lockScreen(jdbc, screen.id());
+            // not on top of a show an admin added by hand; seeded slots are at least this far apart
             int inserted = jdbc.update("INSERT INTO show (show_id, movie_id, screen_id, starts_at, booking_cutoff, hot) "
-                    + "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                    + "SELECT ?, ?, ?, ?::timestamptz, ?::timestamptz, ? WHERE NOT EXISTS (SELECT 1 FROM show "
+                    + "WHERE screen_id = ? AND starts_at > ? AND starts_at < ?) ON CONFLICT DO NOTHING",
                     showId, film, screen.id(), Timestamp.from(show.startsAt()), Timestamp.from(show.cutoff()),
-                    show.hot());
+                    show.hot(), screen.id(), Timestamp.from(show.startsAt().minus(AdminShows.GAP)),
+                    Timestamp.from(show.startsAt().plus(AdminShows.GAP)));
             if (inserted == 0) {
                 return false;
             }

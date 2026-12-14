@@ -112,12 +112,22 @@ public final class PaymentStack {
 
     /** A signed token: {@code azp} is the calling client, {@code roles} the realm roles. */
     public static String token(String azp, String... roles) {
+        return token(Instant.now(), azp, roles);
+    }
+
+    /** The same token from a sign-in ten minutes ago: too old for a sensitive admin action. */
+    public static String staleToken(String azp, String... roles) {
+        return token(Instant.now().minusSeconds(600), azp, roles);
+    }
+
+    private static String token(Instant signedIn, String azp, String[] roles) {
         try {
             JWTClaimsSet claims = new JWTClaimsSet.Builder().issuer(ISSUER).audience("seatflow-api")
                     .subject("caller").jwtID(UUID.randomUUID().toString()).claim("azp", azp)
                     .issueTime(Date.from(Instant.now().minusSeconds(5)))
                     .expirationTime(Date.from(Instant.now().plusSeconds(300)))
-                    .claim("realm_access", Map.of("roles", List.of(roles))).build();
+                    .claim("realm_access", Map.of("roles", List.of(roles))).claim("auth_time", signedIn.getEpochSecond())
+                    .build();
             SignedJWT jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(KEY.getKeyID()).build(), claims);
             jwt.sign(new RSASSASigner(KEY));
             return jwt.serialize();

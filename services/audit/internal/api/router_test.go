@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -28,6 +29,7 @@ type fake struct {
 	queryErr, recordErr error
 	filters             []store.Filter
 	timelines           []string
+	recents             []string
 	records             []record
 	onRecord            func()
 }
@@ -39,6 +41,11 @@ func (f *fake) Search(_ context.Context, q store.Filter) ([]store.Row, error) {
 
 func (f *fake) Timeline(_ context.Context, bookingID string) ([]store.Row, error) {
 	f.timelines = append(f.timelines, bookingID)
+	return f.rows, f.queryErr
+}
+
+func (f *fake) Recent(_ context.Context, by string, limit int) ([]store.Row, error) {
+	f.recents = append(f.recents, by+":"+strconv.Itoa(limit))
 	return f.rows, f.queryErr
 }
 
@@ -166,6 +173,7 @@ func TestEachFilterReachesItsColumn(t *testing.T) {
 	for name, want := range map[string]store.Filter{
 		"bookingId": {BookingID: "v", Limit: 50}, "showId": {ShowID: "v", Limit: 50},
 		"userId": {UserID: "v", Limit: 50}, "correlationId": {CorrelationID: "v", Limit: 50},
+		"customerOfBooking": {CustomerOfBooking: "v", Limit: 50},
 	} {
 		h := newHarness(t)
 		if w := h.do("GET", "/admin/v1/audit/events?"+name+"=v", "admin"); w.Code != 200 {
@@ -284,5 +292,62 @@ func TestOnlyGet(t *testing.T) {
 		if w := h.do("POST", path, "admin"); w.Code != 405 {
 			t.Fatalf("%s: %d", path, w.Code)
 		}
+	}
+}
+
+const recent = "/admin/v1/audit/recent?by="
+
+// A recent list names what to search for, never a full customer id and never a payload.
+func TestRecentListsAreMaskedAndRecorded(t *testing.T) {
+	r := row("customer", customer,
+		`{"actor":{"id":"`+customer+`","role":"customer"},"correlationId":"c1","payload":{"note":"SECRET"}}`)
+	r.BookingID, r.ShowID, r.CorrelationID = "b1", "s1", "c1"
+	for by, want := range map[string]string{
+		"booking": `{"bookingId":"b1","showId":"s1"`, "show": `{"showId":"s1"`,
+		"customer": `{"bookingId":"b1","showId":"s1","customer":"3f2a1c9e****"`, "request": `{"correlationId":"c1"`,
+	} {
+		h := newHarness(t)
+		h.store.rows = []store.Row{r}
+		w := h.do("GET", recent+by, "admin")
+		body := w.Body.String()
+		if w.Code != 200 || !strings.Contains(body, `{"items":[`+want) || !strings.Contains(body, `"type":"BookingCreated"`) {
+			t.Fatalf("%s: %d %s", by, w.Code, body)
+		}
+		if strings.Contains(body, "444455556666") || strings.Contains(body, "SECRET") {
+			t.Fatalf("%s leaks: %s", by, body)
+		}
+		if by != "customer" && strings.Contains(body, `"customer"`) {
+			t.Fatalf("%s names a customer: %s", by, body)
+		}
+		if !slices.Equal(h.store.recents, []string{by + ":50"}) {
+			t.Fatalf("%s: recents = %v", by, h.store.recents)
+		}
+		h.recorded(t, store.Access{Action: "RECENT", Filter: by, Limit: 50, Result: "OK", Rows: 1}, "admin")
+	}
+}
+
+func TestRecentLimitAndRefusals(t *testing.T) {
+	h := newHarness(t)
+	if w := h.do("GET", recent+"booking&limit=500", "admin"); w.Code != 200 || h.store.recents[0] != "booking:200" {
+		t.Fatalf("%d %v", w.Code, h.store.recents)
+	}
+	for path, code_ := range map[string]string{
+		"/admin/v1/audit/recent": "BAD_FILTER", recent + "userId": "BAD_FILTER", recent + "booking&limit=0": "BAD_PAGE",
+	} {
+		h = newHarness(t)
+		w := h.do("GET", path, "admin")
+		if w.Code != 400 || code(w) != code_ || len(h.store.recents) != 0 || len(h.store.records) != 1 {
+			t.Fatalf("%s: %d %s %+v", path, w.Code, w.Body, h.store.records)
+		}
+	}
+	h = newHarness(t)
+	if w := h.do("GET", recent+"booking", "support"); w.Code != 403 || len(h.store.recents) != 0 {
+		t.Fatalf("%d %v", w.Code, h.store.recents)
+	}
+	h.recorded(t, store.Access{Action: "RECENT", Filter: "booking", Limit: 50, Result: "FORBIDDEN"}, "support")
+	h = newHarness(t)
+	h.store.recordErr = errors.New("read-only")
+	if w := h.do("GET", recent+"booking", "admin"); w.Code != 503 || strings.Contains(w.Body.String(), "items") {
+		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 }

@@ -1,5 +1,9 @@
 # Load tests
 
+[Back to the main README](../README.md) · [Latest results](results/2026-12-13-checkout.md)
+
+So far the checkout has been run at 50 and 500 virtual users; the 10,000-user target has not been run.
+
 k6 runs outside Compose. Nothing here writes result files by itself: results are committed only from real runs (`loadtest/results/`).
 
 ## Pieces

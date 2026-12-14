@@ -10,7 +10,10 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** Writes {@code AdminActionDenied} / {@code AdminActionFailed} to {@code admin.actions} in their own transaction. */
+/**
+ * Writes {@code AdminActionDenied}, {@code AdminActionFailed} and {@code AdminViewed} to {@code admin.actions} in their
+ * own transaction.
+ */
 final class AdminAudit {
 
     static final String TOPIC = "admin.actions";
@@ -41,6 +44,13 @@ final class AdminAudit {
         String target = cut(targetId);
         transaction.executeWithoutResult(status ->
                 outbox.add(new EventDraft(type, target, actor, null, payload.toString()), TOPIC, target));
+    }
+
+    void viewed(Actor actor, String action, String targetId) {
+        String payload = JSON.createObjectNode().put("action", cut(action)).put("targetId", cut(targetId)).toString();
+        String target = cut(targetId);
+        transaction.executeWithoutResult(status ->
+                outbox.add(new EventDraft("AdminViewed", target, actor, null, payload), TOPIC, target));
     }
 
     private static String cut(String value) {

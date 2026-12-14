@@ -54,6 +54,7 @@ var payloadSchemaFiles = map[string]string{
 	"PaymentVoidRetried":      "payment.payment-void-retried.v1.json",
 	"AdminActionDenied":       "admin.admin-action-denied.v1.json",
 	"AdminActionFailed":       "admin.admin-action-failed.v1.json",
+	"AdminViewed":             "admin.admin-viewed.v1.json",
 }
 
 var (

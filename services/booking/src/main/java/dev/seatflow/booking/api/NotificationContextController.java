@@ -38,9 +38,13 @@ public class NotificationContextController {
         }
     }
 
-    /** {@code refundPaise} and {@code feePaise} are those of a recorded cancel decision, otherwise null. */
+    /**
+     * {@code refundPaise} and {@code feePaise} are those of a recorded cancel decision, otherwise null. The movie,
+     * venue and screen names are those of the booking's creation, null for an older booking.
+     */
     public record Context(UUID bookingId, String status, String contactName, String contactEmail, String showId,
-            Instant showStartsAt, String venueTz, List<Seat> seats, long amountPaise, Long refundPaise, Long feePaise,
+            Instant showStartsAt, String venueTz, String movieTitle, String venueName, String screenName,
+            List<Seat> seats, long amountPaise, Long refundPaise, Long feePaise,
             List<Ticket> tickets) {
         @Override
         public String toString() {
@@ -77,7 +81,8 @@ public class NotificationContextController {
                 : List.of();
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new Context(booking.bookingId(),
                 booking.status(), contact.contactName(), contact.contactEmail(), booking.showId(),
-                booking.showStartsAt(), contact.venueTz(),
+                booking.showStartsAt(), contact.venueTz(), contact.movieTitle(), contact.venueName(),
+                contact.screenName(),
                 booking.seats().stream().map(s -> new Seat(s.seatId(), s.tier())).toList(), booking.amountPaise(),
                 booking.refundPaise(), booking.feePaise(), signed));
     }

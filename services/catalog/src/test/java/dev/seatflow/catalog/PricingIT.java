@@ -12,6 +12,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -46,6 +47,12 @@ class PricingIT {
                 assertThat(pricing.path("currency").asText()).isEqualTo("INR");
                 assertThat(pricing.path("showVersion").asLong()).isEqualTo(1);
                 assertThat(pricing.path("venueTz").asText()).isEqualTo("Asia/Kolkata");
+                Map<String, Object> names = jdbc.queryForMap("SELECT m.title, v.name AS venue, sc.name AS screen "
+                        + "FROM show s JOIN movie m USING (movie_id) JOIN screen sc USING (screen_id) "
+                        + "JOIN venue v USING (venue_id) WHERE s.show_id = ?", show);
+                assertThat(pricing.path("movieTitle").asText()).isEqualTo(names.get("title"));
+                assertThat(pricing.path("venueName").asText()).isEqualTo(names.get("venue"));
+                assertThat(pricing.path("screenName").asText()).isEqualTo(names.get("screen"));
                 assertThat(pricing.path("startsAtUtc").asText()).endsWith("Z");
                 assertThat(pricing.path("seatTiers")).hasSize(120)
                         .allSatisfy(tier -> assertThat(pricing.path("tiers").has(tier.asText())).isTrue());
