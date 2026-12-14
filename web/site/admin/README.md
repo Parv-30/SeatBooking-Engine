@@ -11,8 +11,10 @@ flowchart LR
   A --> GW["Gateway: authenticates /admin/v1"]
   GW --> Audit["Audit: search, timeline, recent"]
   GW --> Pay["Payment: refunds, rules, booking money"]
+  GW --> Cat["Catalog: screens, add a show"]
   Audit -- "records each request" --> T[("audit trail")]
   Pay -- "admin.actions" --> T
+  Cat -- "admin.actions" --> T
 ```
 
 ## Screens
@@ -24,8 +26,9 @@ flowchart LR
 | Money | SeatFlow's payment and refunds beside what the Ledger recorded, with a match check |
 | Stuck refunds | all refunds, stuck ones first; retry with a reason |
 | Refund rules | view the active policy and publish a new version |
+| Shows | list what is on sale by day, and add a show by picking the film and screen |
 
-Adding a show is being built. Cancelling a show is [planned](../../../docs/plans/2026-12-14-cancel-show.md).
+A show cannot be changed or cancelled yet; cancelling is [planned](../../../docs/plans/2026-12-14-cancel-show.md).
 There is no dead-letter replay.
 
 ## Decisions
@@ -36,7 +39,7 @@ are audited.
 
 **Every admin action is recorded, reads included**, and writes are idempotent.
 
-**Sensitive actions need a sign-in from the last 5 minutes** (retries and publishing rules). The server enforces it.
+**Sensitive actions need a sign-in from the last 5 minutes** (retries, publishing rules and adding a show). The server enforces it.
 
 **The session lives in `sessionStorage`**, so closing the tab ends it. A searched customer id is never put in the address
 bar or storage, and customer ids shown are always masked.

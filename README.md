@@ -107,6 +107,7 @@ flowchart TB
   GW --> Booking
   GW -- "admin routes" --> Payment
   GW -- "admin routes" --> Audit
+  GW -- "admin routes" --> Catalog
 
   Booking -- "price lookup" --> Catalog
   Booking -- "reserve, confirm, release" --> Seat
@@ -141,7 +142,7 @@ number straight to the card simulator, so no SeatFlow service ever sees it.
 | Service | Language | Owns |
 |---|---|---|
 | [Gateway](services/gateway/README.md) | Java | the browser's single door: token check, routing, rate limit, correlation id, CORS |
-| [Catalog](services/catalog/README.md) | Java | movies (TMDB), venues, shows, prices, public browse and search |
+| [Catalog](services/catalog/README.md) | Java | movies (TMDB), venues, shows, prices, public browse and search, admin add-show |
 | [Waiting Room](services/waiting-room/README.md) | Go | the queue for hot shows and the signed admission tokens |
 | [Seat](services/seat/README.md) | Go | holds, fencing, seat ownership in Postgres, the live seat feed |
 | [Booking](services/booking/README.md) | Java | booking state machine, checkout and cancel sagas, signed tickets, recovery sweeps |
@@ -524,8 +525,7 @@ starts the stack in Compose and runs the browser flows. The end-to-end suite is 
 | Logs, traces, metrics, dashboard, alerts | built |
 | Catalog and Gateway | built |
 | Customer website, with sign-up, email verification and password reset | built |
-| Admin console: audit search, booking trace, payment against ledger, stuck refunds, refund rules | built |
-| Admin console: adding a show | being built |
+| Admin console: audit search, booking trace, payment against ledger, stuck refunds, refund rules, adding a show | built |
 | Admin cancels a show, with full refunds | **next** ([plan](docs/plans/2026-12-14-cancel-show.md)) |
 | Failure tests with Toxiproxy (Redis loss, Kafka outage, payment timeout, crash mid-checkout) | **next** |
 | The 10,000-user load test with published results | **next** |

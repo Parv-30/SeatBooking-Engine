@@ -14,6 +14,7 @@ flowchart LR
   PG --> Relay["Outbox relay"] --> K[("catalog.events")] --> Seat["Seat: show state and seat layout"]
   Browser["Browser via Gateway"] --> Browse["Public browse and search"] --> PG
   Booking["Booking"] --> Price["Internal pricing"] --> PG
+  Admin["Admin console via Gateway"] --> Add["Screens list and add show"] --> PG
 ```
 
 ## API
@@ -24,6 +25,8 @@ flowchart LR
 | `GET /v1/shows`, `GET /v1/shows/{showId}` | public |
 | `GET /v1/cities` | public |
 | `GET /internal/v1/shows/{showId}/pricing` | Booking only |
+| `GET /admin/v1/catalog/screens` | admin |
+| `POST /admin/v1/catalog/shows` | admin, sign-in under 5 min old |
 
 Public means GET and HEAD without a token.
 
@@ -38,6 +41,11 @@ from screen and start time, so running the seeder again creates nothing twice.
 **Generated venues, real films.** Venues and shows are generated, not typed in. Films come from TMDB when `TMDB_API_KEY` is
 set; without it, or when TMDB fails on an empty table, made-up films are used, so the project runs without any account. A
 TMDB failure keeps the cached rows.
+
+**An admin can add a show.** The `Idempotency-Key` (a UUID) becomes the show id, so a repeat is harmless and the same key
+for a different show is refused. Every tier of the screen needs a price. The start must be before its booking cutoff and
+within 60 days, and no two shows of a screen may start within 3 hours of each other; the seeder follows the same rule under
+the same per-screen database lock.
 
 **Shows are not edited.** `show_version` stays 1. Cancel and reschedule are not built (cancel is planned, see
 [the plan](../../docs/plans/2026-12-14-cancel-show.md)).
