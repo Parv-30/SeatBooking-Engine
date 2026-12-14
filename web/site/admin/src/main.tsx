@@ -13,6 +13,7 @@ import { AuthProvider } from "./auth";
 import { Layout } from "./Layout";
 import { CallbackPage } from "./pages/CallbackPage";
 import { SearchPage } from "./pages/SearchPage";
+import { TracePage } from "./pages/TracePage";
 
 const notFound = (
   <main className="notice-page">
@@ -24,7 +25,14 @@ const notFound = (
 const router = createBrowserRouter(
   [
     { path: "/auth/callback", element: <CallbackPage /> },
-    { element: <Layout />, children: [{ path: "/", element: <SearchPage /> }, { path: "*", element: notFound }] },
+    {
+      element: <Layout />,
+      children: [
+        { path: "/", element: <SearchPage /> },
+        { path: "/bookings/:bookingId", element: <TracePage /> },
+        { path: "*", element: notFound },
+      ],
+    },
   ],
   { basename: import.meta.env.BASE_URL }, // with its slash: a reload of /admin would miss the dev server's base
 );

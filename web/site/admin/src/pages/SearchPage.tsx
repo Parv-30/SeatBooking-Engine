@@ -3,7 +3,8 @@ import { Link } from "react-router";
 import { Pills } from "../../../src/components/Pills";
 import { RollingNumber } from "../../../src/components/RollingNumber";
 import { Notice } from "../../../src/components/State";
-import { type AuditItem, bookingOf, type Filter, FILTERS, ID, searchPath, when } from "../lib/audit";
+import { EventCells } from "../EventCells";
+import { type AuditItem, bookingOf, type Filter, FILTERS, ID, searchPath } from "../lib/audit";
 import { words } from "../lib/words";
 import { useApi } from "../useApi";
 
@@ -73,18 +74,9 @@ export function SearchPage() {
             <tbody>
               {search.items.map((item) => {
                 const booking = bookingOf(item);
-                const gap = item.kind === "GAP";
                 return (
-                  <tr key={item.id} className={gap ? "admin-gap" : undefined}>
-                    <td className="num">{when(item.occurredAt)}</td>
-                    <td>
-                      <details>
-                        <summary>{gap ? `Missing events ${item.aggregateSeq} to ${item.aggregateSeqTo}` : item.type}</summary>
-                        <pre>{JSON.stringify(item.payload ?? {}, null, 2)}</pre>
-                      </details>
-                    </td>
-                    <td>{item.producer}</td>
-                    <td>{item.actor ? `${item.actor.role} ${item.actor.id}` : ""}</td>
+                  <tr key={item.id} className={item.kind === "GAP" ? "admin-gap" : undefined}>
+                    <EventCells item={item} />
                     <td>{booking && <Link to={`/bookings/${booking}`} viewTransition>Trace</Link>}</td>
                   </tr>
                 );
