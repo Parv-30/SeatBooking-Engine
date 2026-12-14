@@ -49,6 +49,7 @@ class GatewayIT {
     static final GenericContainer<?> REDIS = new GenericContainer<>("redis:7.4").withExposedPorts(6379);
     static final HttpClient HTTP = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
     static final String SITE = "http://localhost:5173";
+    static final String CONSOLE = "http://localhost:5174";
     static TestIssuer issuer;
     static ConfigurableApplicationContext app;
     // closed with the others at the end: closing a context disposes Reactor Netty's JVM-wide event loops
@@ -92,7 +93,8 @@ class GatewayIT {
         List<String> args = new ArrayList<>(List.of(issuer.arguments()));
         args.addAll(List.of("--server.port=0", "--REDIS_HOST=" + REDIS.getHost(), "--REDIS_PORT=" + redisPort,
                 "--CATALOG_URL=" + stub("catalog"), "--SEAT_URL=" + stub("seat"),
-                "--WAITING_ROOM_URL=" + stub("waiting-room"), "--BOOKING_URL=" + stub("booking")));
+                "--WAITING_ROOM_URL=" + stub("waiting-room"), "--BOOKING_URL=" + stub("booking"),
+                "--AUDIT_URL=" + stub("audit"), "--PAYMENT_URL=" + stub("payment")));
         return new SpringApplicationBuilder(GatewayApplication.class).run(args.toArray(String[]::new));
     }
 
@@ -212,6 +214,26 @@ class GatewayIT {
             int expected = path.equals("/v1/bookings/") ? 200 : 404;
             assertThat(send(app, "GET", path, "Authorization", bearer).statusCode()).as(path).isEqualTo(expected);
         }
+    }
+
+    @Test
+    void adminPathsNeedATokenAndGoToTheOwningService() throws Exception {
+        String bearer = bearer("u-admin");
+        for (String[] c : new String[][] {
+            {"GET", "/v1/movies", "catalog"}, {"GET", "/admin/v1/audit/events?showId=s1", "audit"},
+            {"GET", "/admin/v1/audit/bookings/b1/timeline", "audit"}, {"GET", "/admin/v1/refunds/escalated", "payment"},
+            {"POST", "/admin/v1/refunds/r1/retry", "payment"}, {"GET", "/admin/v1/refund-policies/active", "payment"},
+            {"POST", "/admin/v1/refund-policies", "payment"}, {"GET", "/admin/v1/catalog/screens", "catalog"},
+            {"POST", "/admin/v1/catalog/shows", "catalog"}}) {
+            assertThat(send(app, c[0], c[1], "Authorization", bearer).body()).as(c[0] + " " + c[1]).isEqualTo(c[2]);
+        }
+        assertThat(send(app, "GET", "/admin/v1/refunds/escalated").statusCode()).isEqualTo(401);
+        assertThat(send(app, "GET", "/admin/v1/other", "Authorization", bearer).statusCode()).isEqualTo(404);
+        var preflight = send(app, "OPTIONS", "/admin/v1/refund-policies", "Origin", CONSOLE,
+                "Access-Control-Request-Method", "POST", "Access-Control-Request-Headers",
+                "authorization,idempotency-key,content-type");
+        assertThat(preflight.statusCode()).isEqualTo(200);
+        assertThat(preflight.headers().firstValue("Access-Control-Allow-Origin")).contains(CONSOLE);
     }
 
     @Test

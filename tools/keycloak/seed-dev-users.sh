@@ -57,4 +57,7 @@ site_id="$(kcadm get clients -r seatflow -q clientId=seatflow-site --fields id -
 # baseUrl gives Keycloak's information and error pages their way back to the site
 kcadm update "clients/$site_id" -r seatflow -s 'attributes."post.logout.redirect.uris"=+' \
   -s baseUrl=http://localhost:5173/ >/dev/null
+admin_id="$(kcadm get clients -r seatflow -q clientId=seatflow-admin --fields id --format csv --noquotes | tr -d '\r')"
+kcadm update "clients/$admin_id" -r seatflow -s 'attributes."post.logout.redirect.uris"=+' \
+  -s baseUrl=http://localhost:5174/admin/ >/dev/null
 echo "sign-up enabled (new accounts get role customer)"
