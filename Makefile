@@ -32,7 +32,7 @@ RACE ?= -race
 GO_MODULES := libs/events libs/platform services/seat services/waiting-room services/audit loadtest tools/reconcile tools/devkeys
 APP_SERVICES := seat waiting-room booking payment notification audit catalog gateway
 
-.PHONY: web-env web-dev web-check web-e2etest-e2ee2e-run e2e-env e2e-guard help env up up-ledger up-obs smoke-obs down reset ps logs smoke smoke-ledger audit-demo seed-dev-users seed test test-go test-int test-java lint test-alerts schema-compat loadtest reconcile
+.PHONY: web-env web-dev web-check web-e2etest-e2ee2e-run e2e-env e2e-guard help env up up-ledger up-realmail mail-guard up-obs smoke-obs down reset ps logs smoke smoke-ledger audit-demo seed-dev-users seed test test-go test-int test-java lint test-alerts schema-compat loadtest reconcile
 
 help: ## list targets
 > @grep -E '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-18s %s\n", $$1, $$2}'
@@ -72,6 +72,13 @@ up-ledger: env ## core plus the ledger profile (the payment provider), then dev 
 > $(COMPOSE) --profile core --profile ledger up -d --build --wait
 > bash tools/keycloak/seed-dev-users.sh
 
+up-realmail: env ## core plus ledger, sending REAL mail through Gmail (GMAIL_* in .env); never for tests
+> $(COMPOSE) -f deploy/compose/docker-compose.realmail.yml --profile core --profile ledger up -d --build --wait
+> bash tools/keycloak/seed-dev-users.sh real
+
+mail-guard: ## fail if the running stack sends real mail
+> @bash tools/mail/require-mailhog.sh
+
 up-obs: env ## core plus observability (tracing on); add --profile ledger by hand only if memory allows
 > OTEL_ENDPOINT=http://otel-collector:4318 OTEL_JAVA_ENABLED=true GRAFANA_BASE_URL=http://localhost:$${GRAFANA_HOST_PORT:-3000} \
 >   $(COMPOSE) --profile core --profile obs up -d --build --wait
@@ -95,7 +102,7 @@ ps: env ## show container status
 logs: env ## follow logs (use SVC=name for one service)
 > $(COMPOSE) --profile core --profile ledger --profile obs logs -f $(SVC)
 
-smoke: env ## run infrastructure and service checks against the running stack
+smoke: env mail-guard ## run infrastructure and service checks against the running stack
 > bash tools/checks/postgres.sh
 > bash tools/checks/redis.sh
 > bash tools/checks/kafka.sh
@@ -124,7 +131,7 @@ web-env: env ## write web/site/.env.local: the card simulator's publishable test
 >    p="$$(val KEYCLOAK_HOST_PORT)"; [ -z "$$p" ] || echo "VITE_KEYCLOAK_AUTHORITY=http://localhost:$$p/realms/seatflow"; \
 >    p="$$(val SIM_PUBLIC_HOST_PORT)"; [ -z "$$p" ] || echo "VITE_TOKENIZE_URL=http://127.0.0.1:$$p"; } > web/site/.env.local
 
-web-e2e: env web-env ## Playwright book and cancel flows on the real stack (make up-ledger seed first)
+web-e2e: env web-env mail-guard ## Playwright book and cancel flows on the real stack (make up-ledger seed first)
 > mkdir -p "$(DEV_CACHE)/tmp"
 > @p="$$(sed -n 's/^DEV_USER_PASSWORD=//p' "$(ENV_PATH)" | head -n 1 | tr -d '\r')"; \
 >  cd web/site && npm ci && npx playwright install chromium && DEV_USER_PASSWORD="$$p" npm run e2e
@@ -149,7 +156,7 @@ test: test-go test-java ## run unit tests in every module
 test-go:
 > set -e; for m in $(GO_MODULES); do test -f $$m/go.mod || continue; echo "== $$m"; (cd $$m && go test $(RACE) ./...); done
 
-test-int: env ## integration tests against the running stack (make up first), then the Java ones (Testcontainers); Go packages run serially (-p 1) as they share one schema; the service containers are stopped meanwhile and restarted after
+test-int: env mail-guard ## integration tests against the running stack (make up first), then the Java ones (Testcontainers); Go packages run serially (-p 1) as they share one schema; the service containers are stopped meanwhile and restarted after
 > set -e; \
 >  running="$$($(COMPOSE) --profile core ps --status running --services $(APP_SERVICES) | tr '\r\n' '  ')"; \
 >  if [ -n "$$(echo $$running)" ]; then echo "stopping $$running during the run (their sweeper, generation manager and relay would race the tests on the same Postgres/Redis)"; $(COMPOSE) --profile core stop $$running; fi; \
@@ -162,7 +169,7 @@ test-java:
 
 lint: env ## gofmt, go vet, shell syntax and compose validation
 > set -e; for m in $(GO_MODULES); do test -f $$m/go.mod || continue; echo "== $$m"; (cd $$m && go vet ./... && test -z "$$(gofmt -l .)"); done
-> bash -n tools/lib.sh tools/seed.sh tools/checks/*.sh tools/demo/*.sh tools/keycloak/*.sh tools/schema-compat.sh deploy/compose/ledger-postgres/init/*.sh
+> bash -n tools/lib.sh tools/seed.sh tools/checks/*.sh tools/demo/*.sh tools/keycloak/*.sh tools/mail/*.sh tools/schema-compat.sh deploy/compose/ledger-postgres/init/*.sh
 > $(COMPOSE) --profile core --profile tools config -q
 > $(COMPOSE) --profile core --profile ledger config -q
 > $(COMPOSE) --profile core --profile obs config -q
@@ -173,6 +180,7 @@ lint: env ## gofmt, go vet, shell syntax and compose validation
 > $(COMPOSE) -f deploy/compose/docker-compose.loadtest.yml --profile core config -q
 > $(COMPOSE) -f deploy/compose/docker-compose.reconcile.yml --profile core --profile ledger config -q
 > $(COMPOSE) -f deploy/compose/docker-compose.e2e.yml --profile core --profile ledger config -q
+> GMAIL_ADDRESS=lint@example.com GMAIL_APP_PASSWORD=lint $(COMPOSE) -f deploy/compose/docker-compose.realmail.yml --profile core config -q
 > if docker info > /dev/null 2>&1; then $(MAKE) --no-print-directory test-alerts; else echo "Docker not available: alert rule tests skipped"; fi
 
 test-e2e: ## end-to-end and contract tests plus reconcile on a throwaway stack (project sf-e2e); needs Docker, ~8 GB
@@ -209,7 +217,7 @@ e2e-run: e2e-env
 schema-compat: ## fail on backward-incompatible event schema changes (BASE=origin/main)
 > bash tools/schema-compat.sh $(or $(BASE),origin/main)
 
-loadtest: ## k6 spike on the hot show (k6 runs outside Compose; needs the loadtest override up, a seeded show, see loadtest/README.md). SCRIPT=hot-show.js|waiting-room.js, VUS=, ...
+loadtest: mail-guard ## k6 spike on the hot show (k6 runs outside Compose; needs the loadtest override up, a seeded show, see loadtest/README.md). SCRIPT=hot-show.js|waiting-room.js, VUS=, ...
 > @command -v k6 >/dev/null || { echo "k6 is not installed (see https://grafana.com/docs/k6/latest/set-up/install-k6/); it runs outside Compose" >&2; exit 1; }
 > @f=loadtest/.generated/users.json; if [ ! -f $$f ] || [ -n "$$(find $$f -mmin +90 2>/dev/null)" ]; then echo "minting loadtest tokens (users.json missing or older than 90 minutes)"; (cd loadtest && go run ./tokens); fi
 > cd loadtest && k6 run $(or $(SCRIPT),hot-show.js)

@@ -28,7 +28,8 @@ import org.springframework.stereotype.Component;
 /**
  * Sends what is owed. Each row is leased (any number of replicas), its facts are read from Booking at send time, and a
  * failure of Booking or SMTP backs the row off (500 ms doubling to 5 min) and alerts. The one thing given up is a mail
- * whose recipient the server refuses for good (550, 551 or 553 to {@code RCPT TO}): it becomes {@code UNDELIVERABLE}.
+ * whose recipient the server refuses for good (550, 551 or 553 to {@code RCPT TO}, unless the answer is about the
+ * sender): it becomes {@code UNDELIVERABLE}.
  * A process that dies between the SMTP accept and the {@code SENT} update sends that mail again: at least once.
  *
  * <p>Two mails are closed unsent when the booking's state shows they are not wanted: a confirmation of a booking no
@@ -152,16 +153,22 @@ public class SendWorker {
         };
     }
 
-    private static boolean recipientRefused(MailSendException failure) {
+    static boolean recipientRefused(MailSendException failure) {
         for (Exception message : failure.getMessageExceptions()) {
             for (Exception next = message; next instanceof MessagingException chain; next = chain.getNextException()) {
                 if (next instanceof SMTPAddressFailedException refused
-                        && NO_SUCH_RECIPIENT.contains(refused.getReturnCode())) {
+                        && NO_SUCH_RECIPIENT.contains(refused.getReturnCode()) && !aboutTheSender(refused)) {
                     return true;
                 }
             }
         }
         return false;
+    }
+
+    /** Gmail answers 550 for its daily limit (5.4.5) and its policy blocks (5.7.x): not a fact about the mailbox. */
+    private static boolean aboutTheSender(SMTPAddressFailedException refused) {
+        String answer = String.valueOf(refused.getMessage());
+        return answer.contains("5.4.5") || answer.contains("5.7.");
     }
 
     private void alert(NotificationStore.Pending row, String type, RuntimeException e) {
