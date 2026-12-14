@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -26,11 +27,14 @@ type Row struct {
 	PaymentID, RefundID, HoldID                  string
 }
 
-// Filter is one search. Exactly one of the four ids is set; rows come after AfterID, at most Limit.
+// Filter is one search. Exactly one of the five ids is set; rows come after AfterID, at most Limit.
 type Filter struct {
 	BookingID, ShowID, UserID, CorrelationID string
-	AfterID                                  int64
-	Limit                                    int
+	// CustomerOfBooking is a booking id: the search is that of the booking's customer, so that a caller can
+	// ask for a customer without ever holding the user id.
+	CustomerOfBooking string
+	AfterID           int64
+	Limit             int
 }
 
 const columns = `e.id, e.producer, e.aggregate_id, e.chain_index, e.kind, e.sequence_number, e.sequence_to,
@@ -66,6 +70,63 @@ var (
 		` AND e.id > $2 ORDER BY e.id LIMIT $3`
 )
 
+// recentWindow bounds what a recent list looks at: the newest rows that could be in it.
+const recentWindow = "5000"
+
+// standIn is the columns of the row that stands for a group, with the group's show and customer in place
+// of the row's own.
+func standIn(show, user string) string {
+	return strings.NewReplacer("coalesce(e.show_id,'')", "coalesce("+show+",'')",
+		"coalesce(e.user_id,'')", "coalesce("+user+",'')").Replace(columns)
+}
+
+func ofBooking(column, booking string) string {
+	return `(SELECT x.` + column + ` FROM audit_event x WHERE x.booking_id = ` + booking + ` AND x.` + column +
+		` IS NOT NULL ORDER BY x.id LIMIT 1)`
+}
+
+// The recent lists, newest activity first. $1 is how many.
+var recentSQL = map[string]string{
+	// one row per booking: its latest event
+	"booking": `WITH w AS (SELECT id, booking_id FROM audit_event WHERE booking_id IS NOT NULL
+			ORDER BY id DESC LIMIT ` + recentWindow + `),
+		g AS (SELECT booking_id AS booking, max(id) AS id FROM w GROUP BY booking_id ORDER BY max(id) DESC LIMIT $1)
+		SELECT ` + standIn(ofBooking("show_id", "g.booking"), ofBooking("user_id", "g.booking")) + `
+		  FROM g JOIN audit_event e USING (id) ORDER BY e.id DESC`,
+	// one row per show: its latest event
+	"show": `WITH w AS (SELECT id, show_id FROM audit_event WHERE show_id IS NOT NULL
+			ORDER BY id DESC LIMIT ` + recentWindow + `),
+		g AS (SELECT max(id) AS id FROM w GROUP BY show_id ORDER BY max(id) DESC LIMIT $1)
+		SELECT ` + standIn("e.show_id", "NULL::text") + ` FROM g JOIN audit_event e USING (id) ORDER BY e.id DESC`,
+	// one row per customer who has a booking: the latest event of their latest active booking
+	"customer": `WITH w AS (SELECT id, booking_id FROM audit_event WHERE booking_id IS NOT NULL
+			ORDER BY id DESC LIMIT ` + recentWindow + `),
+		o AS (SELECT DISTINCT booking_id, user_id FROM audit_event
+			WHERE booking_id IN (SELECT booking_id FROM w) AND user_id IS NOT NULL),
+		g AS (SELECT o.user_id AS customer, max(w.id) AS id FROM w JOIN o USING (booking_id)
+			GROUP BY o.user_id ORDER BY max(w.id) DESC LIMIT $1)
+		SELECT ` + standIn(ofBooking("show_id", "e.booking_id"), "g.customer") + `
+		  FROM g JOIN audit_event e USING (id) ORDER BY e.id DESC`,
+	// one row per request: its first event. Looking at the trail is not listed as a request.
+	"request": `WITH w AS (SELECT id, correlation_id FROM audit_event
+			WHERE correlation_id ~ '^[A-Za-z0-9._-]{1,128}$' AND producer <> '` + accessProducer + `'
+			  AND event_type <> 'AdminViewed' ORDER BY id DESC LIMIT ` + recentWindow + `),
+		g AS (SELECT correlation_id AS request, max(id) AS latest FROM w
+			GROUP BY correlation_id ORDER BY max(id) DESC LIMIT $1)
+		SELECT ` + columns + ` FROM g CROSS JOIN LATERAL (SELECT * FROM audit_event x
+			WHERE x.correlation_id = g.request ORDER BY x.id LIMIT 1) e ORDER BY g.latest DESC`,
+}
+
+// Recent lists the latest bookings, shows, customers or requests (by), one row each, newest first. A
+// booking or customer row carries the group's show and customer; a customer row is one of their bookings'.
+func (s *Store) Recent(ctx context.Context, by string, limit int) ([]Row, error) {
+	sql, ok := recentSQL[by]
+	if !ok {
+		return nil, fmt.Errorf("audit: no recent list by %q", by)
+	}
+	return s.read(ctx, sql, limit)
+}
+
 func columnSQL(column string) string {
 	return `SELECT ` + columns + ` FROM audit_event e WHERE e.` + column + ` = $1 AND e.id > $2 ORDER BY e.id LIMIT $3`
 }
@@ -80,6 +141,8 @@ func (s *Store) Search(ctx context.Context, f Filter) ([]Row, error) {
 		sql, value = columnSQL("show_id"), f.ShowID
 	case f.UserID != "":
 		sql, value = userSQL, f.UserID
+	case f.CustomerOfBooking != "":
+		sql, value = strings.ReplaceAll(userSQL, "$1", "("+ofBooking("user_id", "$1")+")"), f.CustomerOfBooking
 	case f.CorrelationID != "":
 		sql, value = columnSQL("correlation_id"), f.CorrelationID
 	default:
