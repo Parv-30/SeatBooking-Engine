@@ -28,6 +28,11 @@ public class RefundStore {
                             long amountPaise, long reservedPaise) {
     }
 
+    /** A refund as an admin lists it: no user id, no card. {@code reason} is why a stuck one was escalated. */
+    public record Listed(UUID refundId, UUID bookingId, String status, long amountPaise, long feePaise, String trigger,
+                         String reason, Instant createdAt, Instant escalatedAt) {
+    }
+
     /** The slow poll of a FAILED_ESCALATED refund (RFC 0002 5.3). */
     public static final Duration ESCALATED_POLL = Duration.ofMinutes(15);
     private static final Duration GRACE = Duration.ofSeconds(5);
@@ -137,6 +142,23 @@ public class RefundStore {
                         rs.getObject("escalated_at", OffsetDateTime.class) == null ? null
                         : rs.getObject("escalated_at", OffsetDateTime.class).toInstant(), rs.getLong("amount_paise"),
                         rs.getLong("reserved_paise")), limit);
+    }
+
+    /** Every refund: the ones that wait for a person first (longest waiting first), then newest first. */
+    public List<Listed> recent(int limit, long offset) {
+        return jdbc.query("SELECT refund_id, booking_id, status, amount_paise, fee_paise, trigger, escalation_reason, "
+                + "created_at, escalated_at FROM refund ORDER BY status <> 'FAILED_ESCALATED', "
+                + "CASE WHEN status = 'FAILED_ESCALATED' THEN escalated_at END NULLS FIRST, "
+                + "created_at DESC, refund_id LIMIT ? OFFSET ?",
+                (rs, n) -> new Listed(rs.getObject("refund_id", UUID.class), rs.getObject("booking_id", UUID.class),
+                        rs.getString("status"), rs.getLong("amount_paise"), rs.getLong("fee_paise"),
+                        rs.getString("trigger"), rs.getString("escalation_reason"),
+                        instant(rs.getObject("created_at", OffsetDateTime.class)),
+                        instant(rs.getObject("escalated_at", OffsetDateTime.class))), limit, offset);
+    }
+
+    private static Instant instant(OffsetDateTime at) {
+        return at == null ? null : at.toInstant();
     }
 
     // ---- worker: claims and scheduling (no status is written by these) ----------------------------------------

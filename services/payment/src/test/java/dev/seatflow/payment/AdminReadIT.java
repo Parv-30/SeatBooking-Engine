@@ -46,6 +46,55 @@ class AdminReadIT {
     }
 
     @Test
+    void anAdminPagesThroughEveryRefundStuckOnesFirstThenNewest() throws Exception {
+        r.park();
+        r.jdbc.update("UPDATE refund SET status = 'SETTLED', created_at = now() - interval '1 day'");
+        UUID stuck = refundAged("FAILED_ESCALATED", 30);
+        UUID older = refundAged("SETTLED", 20);
+        UUID newer = refundAged("REQUESTED", 10);
+        int before = viewed();
+
+        var first = list("?limit=2");
+
+        assertThat(first.status()).isEqualTo(200);
+        assertThat(first.body()).contains("\"hasMore\":true").contains("\"status\":\"FAILED_ESCALATED\"")
+                .contains("\"reason\":\"X\"").contains("\"createdAt\"").doesNotContain(older.toString())
+                .doesNotContain("tok_").doesNotContain("userId");
+        assertThat(first.body().indexOf(stuck.toString())).isPositive()
+                .isLessThan(first.body().indexOf(newer.toString()));
+        assertThat(list("?limit=2&page=1").body()).contains(older.toString()).doesNotContain(stuck.toString());
+        assertThat(list("").body()).contains(stuck.toString(), older.toString(), newer.toString())
+                .contains("\"hasMore\":false");
+        assertThat(viewed()).isEqualTo(before + 3);
+    }
+
+    @Test
+    void aBadPageIsRefusedAndACustomerSeesNoRefunds() throws Exception {
+        for (String query : new String[] {"?page=-1", "?page=x", "?limit=0", "?limit=101"}) {
+            var reply = list(query);
+            assertThat(reply.status()).as(query).isEqualTo(400);
+            assertThat(reply.body()).contains("BAD_PAGE");
+        }
+        assertThat(PaymentStack.call(r.w.app, "GET", "/admin/v1/refunds",
+                PaymentStack.token("seatflow-web", "customer"), null, null).status()).isEqualTo(403);
+    }
+
+    private static PaymentStack.Reply list(String query) throws Exception {
+        return PaymentStack.call(r.w.app, "GET", "/admin/v1/refunds" + query,
+                PaymentStack.token("seatflow-admin", "admin"), null, null);
+    }
+
+    /** A refund made {@code minutes} ago in {@code status}; answers its refund id. */
+    private static UUID refundAged(String status, int minutes) {
+        UUID booking = r.booking(45000);
+        UUID id = r.refund(booking, 75);
+        r.jdbc.update("UPDATE refund SET status = ?, escalation_reason = ?, "
+                + "created_at = now() - make_interval(mins => ?) WHERE booking_id = ?", status,
+                status.equals("FAILED_ESCALATED") ? "X" : null, minutes, booking);
+        return id;
+    }
+
+    @Test
     void anyoneElseIsRefusedAndNothingIsRecordedAsViewed() throws Exception {
         int before = viewed();
         assertThat(PaymentStack.call(r.w.app, "GET", PATH, PaymentStack.token("seatflow-support", "support"), null,

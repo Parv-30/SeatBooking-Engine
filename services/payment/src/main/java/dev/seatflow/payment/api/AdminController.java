@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -63,6 +64,35 @@ public class AdminController {
             guard.viewed(auth, "ListEscalatedRefunds", "escalated-refunds");
             return list;
         });
+    }
+
+    public record RefundList(java.util.List<RefundStore.Listed> items, int page, boolean hasMore) {
+    }
+
+    /** Every refund, stuck ones first then newest, a page at a time. */
+    @GetMapping("/refunds")
+    public RefundList refunds(@RequestParam(name = "page", defaultValue = "0") String page,
+                              @RequestParam(name = "limit", defaultValue = "50") String limit, Authentication auth) {
+        return guard.run(auth, "ListRefunds", "refunds", null, () -> {
+            int at = number(page, 0, 10_000);
+            int size = number(limit, 1, 100);
+            var rows = refunds.recent(size + 1, (long) at * size);          // one more says there is a next page
+            RefundList list = new RefundList(rows.subList(0, Math.min(size, rows.size())), at, rows.size() > size);
+            guard.viewed(auth, "ListRefunds", "refunds");
+            return list;
+        });
+    }
+
+    private static int number(String text, int min, int max) {
+        try {
+            int value = Integer.parseInt(text);
+            if (value >= min && value <= max) {
+                return value;
+            }
+        } catch (NumberFormatException e) {
+            // refused below, without quoting what was sent
+        }
+        throw new ApiException(400, "BAD_PAGE");
     }
 
     /** One booking's payment and refund beside the provider's records of them. */
