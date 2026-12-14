@@ -29,7 +29,7 @@ seed_user support1 support
 # A default group, not a default role: the service accounts imported with the realm must not become customers.
 # Keycloak also puts every user created from now on into it, admin-created ones and the service account of a
 # client added later included: add service clients to the realm JSON (imported before this runs), not with kcadm.
-kcadm update realms/seatflow -s registrationAllowed=true -s bruteForceProtected=true >/dev/null
+kcadm update realms/seatflow -s registrationAllowed=true -s bruteForceProtected=true -s loginTheme=seatflow >/dev/null
 kcadm create groups -r seatflow -s name=customers >/dev/null 2>&1 || true
 group_id="$(kcadm get groups -r seatflow -q search=customers --fields id --format csv --noquotes | tr -d '\r' | head -n 1)"
 kcadm add-roles -r seatflow --gname customers --rolename customer >/dev/null
