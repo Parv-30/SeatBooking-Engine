@@ -58,7 +58,7 @@ Principles that every cell must respect: Postgres is the final authority on seat
 | consumers (booking and catalog events) | Duplicate `eventId` is a no-op (inbox row in the same transaction); poison messages go to the DLQ with the original `eventId`; a DLQ produce failure does not commit the offset. | `seat/internal/inbox/inbox_test.go`: `TestDoRunsOnce`, `TestDoConcurrentSameEventRunsOnce`, `TestDoDedupesPerConsumer`; `kafka_test.go`: `TestPoisonMessageLandsOnDLQWithOriginalEventID`, `TestDLQProduceFailureDoesNotCommit` (int). |
 | expiry vs payment unknown | A reservation flagged payment-unknown is skipped until `reserved_until` + hard cap. | `seat/internal/reserve/sweeper_test.go`: `TestSweepSkipsPaymentUnknownUntilHardCap`, `TestHeldBackRowsDoNotStarveTheBatch`; `seat/internal/inbox/booking_consumer_test.go` `TestBookingConsumerSetsAndClearsTheFlag` (int). |
 | show changed/cancelled (catalog event) | Holds of that show only are invalidated; redelivery heals; old `showVersion` is refused by reserve. | `seat/internal/inbox/catalog_consumer_test.go`: `TestInvalidationOnlyTouchesTargetShow`, `TestInvalidationHealsOnRedelivery`; `reserve_test.go` `TestOutdatedShowVersionRejected` (int). |
-| Kafka outage while `make loadtest` runs | Seat hold path is unaffected (holds do not touch Kafka); backlog drains afterwards. | `pending`: sub-project 8 chaos suite (Toxiproxy). |
+| Kafka outage while `make loadtest` runs | Seat hold path is unaffected (holds do not touch Kafka); backlog drains afterwards. | Proven by `tests/chaos` (`KafkaChaosIT`, 2026-12-15): outbox backlog grows during a SIGKILL and a graceful stop, drains to 0, all journeys CONFIRMED, audit has no gap; the run is under 90 journeys, not the k6 spike. |
 
 ### 2.5 Keycloak / JWKS unavailable
 
@@ -204,7 +204,7 @@ Path prefixes (the class name is the file name, plus `.java`):
 
 | Dependency x step | Owner | Status |
 |---|---|---|
-| Kafka outage with the full stack under load, Redis loss under load, kill-mid-reserve under load | Sub-project 8 (chaos tests, Toxiproxy) | pending |
+| Kafka outage with the full stack under load, Redis loss under load, kill-mid-reserve under load | `tests/chaos` (`make test-chaos`; killed with `docker kill` under 60-90 journeys, not Toxiproxy and not the k6 spike); three consecutive green passes 2026-12-15 | done at that scale; under the full k6 spike not run |
 | HPA scale-out of Seat/Waiting Room/Booking while the spike runs | Sub-project 8 | pending |
 | Audit consumption of Seat events including gaps (`GAP` records) | Sub-project 4 (Audit) | pending |
 | Show cancelled in Catalog: bookings in the lag window compensated | Booking | built: `ShowCancelledIT` (sweep, RFC 0002 7.3) |

@@ -55,7 +55,7 @@ A worker that lost its lease can write nothing: the lease owner is checked on ev
 
 | Sweep | Covers |
 |---|---|
-| saga | due steps: reserve, start payment, confirm, release |
+| saga | due steps: reserve, start payment, confirm, release. Claims up to 16 steps and runs them on 8 threads; a full batch is followed at once by the next pass, and scheduling a confirm step wakes the sweep after the commit. A step that waited more than half its lease for a thread is handed back unrun |
 | deadlines | seat flag 45 s before the reservation ends, unknown-payment deadline, unpaid expiry, reserve deadline |
 | missing events | asks Payment 60 s after a payment request with no outcome; re-drives a confirm older than 10 s |
 | show cancelled | bookings of a show in `cancelled_show`: unpaid expires, paid is compensated, confirmed is cancelled at 100% with no fee (trigger `SHOW_CANCELLED`) |
@@ -89,7 +89,7 @@ it; the manual steps are in RFC 0002 section 6.6.
 ## Configuration
 
 `BOOKING_DB_URL`, `BOOKING_DB_PASSWORD` and the migration pair, `KAFKA_BROKERS`, `KEYCLOAK_ISSUER`, `KEYCLOAK_JWKS_URL`,
-`TICKET_KEYS_JSON_B64` (required), `SEAT_BASE_URL`, `PAYMENT_BASE_URL`, `CATALOG_BASE_URL`. See
+`TICKET_KEYS_JSON_B64` (required), `SEAT_BASE_URL`, `PAYMENT_BASE_URL`, `CATALOG_BASE_URL`. Saga sweep: `BOOKING_SAGA_THREADS` (8), `BOOKING_SAGA_BATCH` (16, at most 3 times the threads), `BOOKING_SAGA_WAKE` (true); `BOOKING_PAYMENT_BULKHEAD` (24). See
 [application.yml](src/main/resources/application.yml). Health: `/actuator/health/readiness` (Postgres only).
 
 ## Test

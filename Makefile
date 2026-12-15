@@ -174,7 +174,7 @@ test-java:
 
 lint: env ## gofmt, go vet, shell syntax and compose validation
 > set -e; for m in $(GO_MODULES); do test -f $$m/go.mod || continue; echo "== $$m"; (cd $$m && go vet ./... && test -z "$$(gofmt -l .)"); done
-> bash -n tools/lib.sh tools/seed.sh tools/checks/*.sh tools/demo/*.sh tools/keycloak/*.sh tools/mail/*.sh tools/schema-compat.sh deploy/compose/ledger-postgres/init/*.sh
+> bash -n tools/lib.sh tools/seed.sh tools/checks/*.sh tools/demo/*.sh tools/keycloak/*.sh tools/mail/*.sh tools/schema-compat.sh tests/chaos/*.sh deploy/compose/ledger-postgres/init/*.sh
 > $(COMPOSE) --profile core --profile tools config -q
 > $(COMPOSE) --profile core --profile ledger config -q
 > $(COMPOSE) --profile core --profile obs config -q
@@ -185,6 +185,7 @@ lint: env ## gofmt, go vet, shell syntax and compose validation
 > $(COMPOSE) -f deploy/compose/docker-compose.loadtest.yml --profile core config -q
 > $(COMPOSE) -f deploy/compose/docker-compose.reconcile.yml --profile core --profile ledger config -q
 > $(COMPOSE) -f deploy/compose/docker-compose.e2e.yml --profile core --profile ledger config -q
+> $(COMPOSE) -f deploy/compose/docker-compose.chaos.yml --profile core --profile ledger config -q
 > GMAIL_ADDRESS=lint@example.com GMAIL_APP_PASSWORD=lint $(COMPOSE) -f deploy/compose/docker-compose.realmail.yml --profile core config -q
 > if docker info > /dev/null 2>&1; then $(MAKE) --no-print-directory test-alerts; else echo "Docker not available: alert rule tests skipped"; fi
 
@@ -218,6 +219,35 @@ e2e-run: e2e-env
 > $(MAKE) --no-print-directory reconcile
 > $(MAKE) --no-print-directory reconcile MONEY=1
 > mvn -B $(MAVEN_ARGS) -Pe2e -pl tests/e2e-checkout -am verify -Dit.test=ContractParityIT   # no matching class is a failure
+
+# make test-chaos: failure tests on their own throwaway project (sf-chaos*), env file and override, never the default stack.
+# CHAOS_PASSES=3 runs the whole suite three times, each on a fresh stack; ONLY=redis|kafka|crash runs one scenario.
+CHAOS_PROJECT ?= sf-chaos
+CHAOS_ENV ?= $(CURDIR)/.tmp/chaos.env
+CHAOS_PASSES ?= 1
+.PHONY: test-chaos chaos-guard chaos-env chaos-run
+
+test-chaos: ## Redis loss, Kafka outage and killed services on a throwaway stack (project sf-chaos, ~8 GB); CHAOS_PASSES=3, ONLY=redis|kafka|crash
+> @case "$(CHAOS_PROJECT)" in sf-chaos*) ;; *) echo "CHAOS_PROJECT must start with sf-chaos: test-chaos wipes that project's volumes" >&2; exit 1 ;; esac
+> @:$(if $(strip $(foreach v,$(E2E_CLEAR),$(findstring command line,$(origin $(v))))),$(error test-chaos takes its settings from CHAOS_ENV only; do not pass any of: $(E2E_CLEAR)))
+> env $(addprefix -u ,$(E2E_CLEAR)) $(MAKE) --no-print-directory chaos-run "SEATFLOW_PROJECT=$(CHAOS_PROJECT)" "SEATFLOW_ENV_FILE=$(CHAOS_ENV)" "SEATFLOW_COMPOSE_OVERRIDE=deploy/compose/docker-compose.chaos.yml"
+
+chaos-guard:
+> @case "$(SEATFLOW_PROJECT)" in sf-chaos*) ;; *) echo "run make test-chaos" >&2; exit 1 ;; esac
+> @f="$(ENV_PATH)"; case "$${f##*/}" in *chaos*.env) ;; *) echo "CHAOS_ENV must be a file named like *chaos*.env, not $$f" >&2; exit 1 ;; esac; \
+>  if [ "$$f" -ef deploy/compose/.env ]; then echo "CHAOS_ENV must not be deploy/compose/.env" >&2; exit 1; fi
+
+# Its own host ports (3xxxx), so it can sit beside the default stack and the e2e stack.
+chaos-env: chaos-guard env
+> @f="$(ENV_PATH)"; for kv in POSTGRES_HOST_PORT=35432 REDIS_HOST_PORT=36379 KAFKA_HOST_PORT=39094 KEYCLOAK_HOST_PORT=38080 \
+>  SEAT_HOST_PORT=38090 WAITING_ROOM_HOST_PORT=38091 BOOKING_HOST_PORT=38092 PAYMENT_HOST_PORT=38093 NOTIFICATION_HOST_PORT=38094 \
+>  MAILHOG_HOST_PORT=38025 AUDIT_HOST_PORT=38096 CATALOG_HOST_PORT=38098 GATEWAY_HOST_PORT=38088 SIM_PUBLIC_HOST_PORT=38095 RECONCILE_LEDGER_HOST_PORT=38097; do \
+>  grep -q "^$${kv%%=*}=" "$$f" || echo "$$kv" >> "$$f"; done
+
+# Run through test-chaos only: tests/chaos/run.sh starts the stack of each pass, runs the scenarios and reconciles after each.
+chaos-run: chaos-env
+> @$(COMPOSE) --profile core --profile ledger config | grep -x "name: $(SEATFLOW_PROJECT)" > /dev/null || { echo "Compose did not resolve project $(SEATFLOW_PROJECT); stopping" >&2; exit 1; }
+> CHAOS_PASSES="$(CHAOS_PASSES)" ONLY="$(ONLY)" bash tests/chaos/run.sh
 
 schema-compat: ## fail on backward-incompatible event schema changes (BASE=origin/main)
 > bash tools/schema-compat.sh $(or $(BASE),origin/main)

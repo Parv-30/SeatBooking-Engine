@@ -43,9 +43,13 @@ public class SagaRunner {
     private final Duration lease;
     private final String owner;
     private final java.util.concurrent.atomic.AtomicLong claims = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicInteger inFlight = new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.concurrent.ThreadPoolExecutor pool;
+    private volatile boolean stopping;
 
     public SagaRunner(SagaStore sagas, BookingStore bookings, List<SagaStepHandler> handlers, PlatformTransactionManager transactions,
-            MeterRegistry meters, SagaAlerts alerts, @Value("${booking.saga.lease:30s}") Duration lease) {
+            MeterRegistry meters, SagaAlerts alerts, @Value("${booking.saga.lease:30s}") Duration lease,
+            @Value("${booking.saga.sweep.threads:8}") int threads) {
         this.sagas = sagas;
         this.bookings = bookings;
         for (SagaStepHandler handler : handlers) {
@@ -57,7 +61,25 @@ public class SagaRunner {
         this.meters = meters;
         this.alerts = alerts;
         this.lease = lease;
+        this.pool = newPool(threads);
+        meters.gauge("saga_steps_in_flight", inFlight);
         this.owner = host() + "-" + UUID.randomUUID();
+    }
+
+    /** {@code threads} daemon workers for the sweep's claimed steps; one thread (or fewer) means they run on the caller. */
+    private static java.util.concurrent.ThreadPoolExecutor newPool(int threads) {
+        if (threads <= 1) {
+            return null;
+        }
+        java.util.concurrent.atomic.AtomicInteger n = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.ThreadPoolExecutor created = new java.util.concurrent.ThreadPoolExecutor(threads, threads, 60,
+                java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.LinkedBlockingQueue<>(), r -> {
+                    Thread t = new Thread(r, "saga-step-" + n.incrementAndGet());
+                    t.setDaemon(true);
+                    return t;
+                });
+        created.allowCoreThreadTimeOut(true);
+        return created;
     }
 
     private static String host() {
@@ -115,20 +137,96 @@ public class SagaRunner {
         }
     }
 
-    /** One sweep pass: claims up to {@code limit} due steps and runs them. @return how many ran */
+    /**
+     * One sweep pass: claims up to {@code limit} due steps and runs them on the step pool ({@code booking.saga.sweep.threads}
+     * threads), returning when all are finished. The rows share one lease token, which is safe because every write is
+     * keyed by booking and step. A row that waited more than half the lease for a thread, or that was claimed as the
+     * service stopped, is handed back unrun (its lease cleared) so another worker takes it at once instead of two
+     * workers running it after the lease lapsed. @return how many were claimed
+     */
     public int sweepOnce(int limit) {
-        int ran = 0;
-        String token = newClaimToken();
-        for (Claimed claimed : sagas.claimDue(token, lease, limit, handlers.keySet())) {
-            try {
-                execute(claimed, token);
-            } catch (RuntimeException e) {
-                LOG.atWarn().addKeyValue("bookingId", claimed.bookingId())
-                        .addKeyValue("exceptionType", e.getClass().getSimpleName()).log("saga step failed to apply");
-            }
-            ran++;
+        if (stopping) {
+            return 0;
         }
-        return ran;
+        String token = newClaimToken();
+        long claimedAt = System.nanoTime();
+        List<Claimed> claimed = sagas.claimDue(token, lease, limit, handlers.keySet());
+        if (claimed.isEmpty()) {
+            return 0;
+        }
+        if (claimed.size() == 1 || pool == null) {
+            for (Claimed one : claimed) {
+                runClaimed(one, token, claimedAt);
+            }
+            return claimed.size();
+        }
+        List<java.util.concurrent.Future<?>> futures = new java.util.ArrayList<>(claimed.size());
+        for (Claimed one : claimed) {
+            try {
+                futures.add(pool.submit(() -> runClaimed(one, token, claimedAt)));
+            } catch (java.util.concurrent.RejectedExecutionException e) {
+                giveBack(one, token); // the pool is closing
+            }
+        }
+        boolean interrupted = false;
+        for (java.util.concurrent.Future<?> future : futures) {
+            while (true) {
+                try {
+                    future.get();
+                    break;
+                } catch (InterruptedException e) {
+                    interrupted = true; // keep waiting: the steps already started must finish and write their outcome
+                } catch (java.util.concurrent.ExecutionException e) {
+                    break; // runClaimed catches everything it can; the lease expiry is the net
+                }
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        return claimed.size();
+    }
+
+    private void runClaimed(Claimed claimed, String token, long claimedAt) {
+        if (stopping || System.nanoTime() - claimedAt > lease.toNanos() / 2) {
+            giveBack(claimed, token);
+            return;
+        }
+        inFlight.incrementAndGet();
+        try {
+            execute(claimed, token);
+        } catch (RuntimeException e) {
+            LOG.atWarn().addKeyValue("bookingId", claimed.bookingId())
+                    .addKeyValue("exceptionType", e.getClass().getSimpleName()).log("saga step failed to apply");
+        } finally {
+            inFlight.decrementAndGet();
+        }
+    }
+
+    private void giveBack(Claimed claimed, String token) {
+        try {
+            sagas.release(claimed.bookingId(), claimed.step(), token);
+        } catch (RuntimeException e) {
+            LOG.atWarn().addKeyValue("bookingId", claimed.bookingId())
+                    .addKeyValue("exceptionType", e.getClass().getSimpleName()).log("could not hand a saga step back; its lease expires");
+        }
+    }
+
+    /** Stops claiming; steps already running finish and write their outcome, the rest go back. */
+    @jakarta.annotation.PreDestroy
+    void stop() {
+        stopping = true;
+        if (pool != null) {
+            pool.shutdown();
+            try {
+                if (!pool.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS)) {
+                    pool.shutdownNow();
+                }
+            } catch (InterruptedException e) {
+                pool.shutdownNow();
+                Thread.currentThread().interrupt();
+            }
+        }
     }
 
     /** @return true when the step finished, so the next one it scheduled may be due */

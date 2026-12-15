@@ -40,6 +40,13 @@
         <module>tests/e2e-checkout</module>
       </modules>
     </profile>
+    <!-- Failure (chaos) tests against a throwaway stack (make test-chaos); never part of a plain mvn verify. -->
+    <profile>
+      <id>chaos</id>
+      <modules>
+        <module>tests/chaos</module>
+      </modules>
+    </profile>
   </profiles>
 
   <properties>

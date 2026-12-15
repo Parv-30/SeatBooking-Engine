@@ -1,8 +1,8 @@
 # Load tests
 
-[Back to the main README](../README.md) · [Latest results](results/2026-12-13-checkout.md)
+[Back to the main README](../README.md) · [Latest results](results/2026-12-15-after-fixes.md) · [Hot-show runs and first 2026-12-15 checkout runs](results/2026-12-15-final-load-tests.md) · [Earlier checkout run](results/2026-12-13-checkout.md)
 
-So far the checkout has been run at 50 and 500 virtual users; the 10,000-user target has not been run.
+Status (2026-12-15, after the Payment, Booking and Seat fixes, commit `dd07a27`): the checkout was rerun at 500, 1,000 and 2,000 VUs and in the 1,000-VU burst, all with zero reconcile discrepancies (`make reconcile`, `MONEY=1` and a Postgres-to-Redis seat check). Pay to `CONFIRMED` median is 1.6 s at 500 VUs, 8.7 s at 1,000 and 18.7 s in the burst, and the burst no longer produces conflicts (500 holds for 500 seats, none failed). Hold p99 < 150 ms is met at 500 and 1,000 VUs and missed in the burst and at 2,000 VUs; the next bottleneck is Payment to the Ledger. The hot-show hold runs (500 to 10,000 VUs) are from the earlier run: p99 < 150 ms holds up to 500 VUs (1,000 VUs once of two), not above. See the results files.
 
 k6 runs outside Compose. Nothing here writes result files by itself: results are committed only from real runs (`loadtest/results/`).
 

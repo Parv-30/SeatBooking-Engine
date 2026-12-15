@@ -52,8 +52,21 @@ public class SagaStore {
 
     private final JdbcTemplate jdbc;
 
-    public SagaStore(JdbcTemplate jdbc) {
+    private final SagaWake wake;
+
+    public SagaStore(JdbcTemplate jdbc, SagaWake wake) {
         this.jdbc = jdbc;
+        this.wake = wake;
+    }
+
+    /**
+     * Gives the lease back unrun (a claimed step this worker will not start: it waited too long for a thread, or the
+     * service is stopping). Only the holder's own lease is cleared; the retry time and count are untouched, so the step is
+     * due again at once for any worker.
+     */
+    public boolean release(UUID bookingId, Step step, String owner) {
+        return jdbc.update("UPDATE saga_state SET lease_owner = NULL, lease_expires_at = NULL, version = version + 1 "
+                + "WHERE booking_id = ? AND step = ? AND lease_owner = ?", bookingId, step.name(), owner) == 1;
     }
 
     /**
@@ -70,6 +83,10 @@ public class SagaStore {
                 + "last_error_code = NULL, lease_owner = NULL, lease_expires_at = NULL, "
                 + "version = saga_state.version + 1",
                 bookingId, saga.name(), step.name(), SagaStatus.ACTIVE.name(), releaseReason, at(deadline));
+        if (step == Step.CONFIRM_SEATS) {
+            // the settlement is the one step with no request waiting on it (the consumer scheduled it): run it now
+            wake.afterCommit();
+        }
     }
 
     /** {@link #claimDue(String, Duration, int, Collection)} over every step. */

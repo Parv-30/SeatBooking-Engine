@@ -26,11 +26,20 @@ public final class WorkerFixture implements AutoCloseable {
     private final PaymentCreator creator;
 
     public WorkerFixture(String... extra) throws IOException {
+        this(false, extra);
+    }
+
+    /** The same application with the real 1 s schedule running, for measuring what the scheduler does. */
+    public static WorkerFixture scheduled(String... extra) throws IOException {
+        return new WorkerFixture(true, extra);
+    }
+
+    private WorkerFixture(boolean schedule, String... extra) throws IOException {
         stub = StubProvider.start();
         String[] args = new String[extra.length + 4];
         args[0] = "--provider.base-url=" + stub.baseUrl();
         args[1] = "--PROVIDER_API_KEY=" + StubProvider.API_KEY;
-        args[2] = "--payment.worker.schedule=false";
+        args[2] = "--payment.worker.schedule=" + schedule;
         args[3] = "--payment.worker.sweep-every-ticks=1";
         System.arraycopy(extra, 0, args, 4, extra.length);
         app = PaymentStack.start(args);

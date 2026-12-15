@@ -327,6 +327,14 @@ func (s *Service) Reserve(ctx context.Context, req Request) (Result, error) {
 		}
 	}
 
+	// From here on the handoff belongs to Seat, not to the caller: the hold is RESERVING and
+	// only the RESERVING_TTL (10 s) stands between it and a free seat. A caller that gives up
+	// (Booking's 3.5 s timeout) must not cancel the COMMIT, which would answer "outcome unknown"
+	// and leave the hold to expire before Booking's backed-off retry arrives. The transaction is
+	// still bounded by TxTimeout, and the retry replays the rows by bookingId, so finishing it is
+	// never wasted work. Values (trace and correlation ids) are kept.
+	ctx = context.WithoutCancel(ctx)
+
 	// Stage 2: the Postgres transaction.
 	res, unknownCommit, err := s.runTx(ctx, req, info.SeatIDs, gen, ttl)
 	if err != nil {

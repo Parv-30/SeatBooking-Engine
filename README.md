@@ -28,17 +28,20 @@ that is part of this repository; no real money is involved, and it is not deploy
 | Observability | OpenTelemetry traces, Prometheus metrics, Loki logs, one Grafana dashboard, three tested alerts |
 
 **Measured so far** (one laptop running the whole stack and the load generator, one run each,
-[full report](loadtest/results/2026-12-13-checkout.md)):
+[full report](loadtest/results/2026-12-15-after-fixes.md)):
 
-| Card checkout on one 500-seat show | 50 virtual users | 500 virtual users |
-|---|---|---|
-| Seats sold | 76 | 498 |
-| Seats sold twice, money discrepancies, 5xx | 0 | 0 |
-| Hold p99 (target under 150 ms) | 22 ms | **170 ms, target missed** |
-| Pay to confirmed, p99 | 8.2 s | **40.4 s, slow** |
+| Card checkout on one 500-seat show | 500 users, first run (12-13) | 500 users, after fixes | 1,000-user burst, after fixes |
+|---|---|---|---|
+| Seats sold twice, money discrepancies, 5xx | 0 | 0 | 0 |
+| Hold p99 (target under 150 ms) | **170 ms, missed** | 18.6 ms | **1.07 s, missed** |
+| Pay to confirmed, median | 28.2 s | 1.6 s | 18.7 s |
 
-The headline goal, no double booking under **10,000** concurrent users, **has not been run yet**. See
-[Results](#results) for what that means and [What comes next](#what-is-built-and-what-is-not).
+**10,000 concurrent users on one hot show** (seat holds, 2026-12-15, [full report](loadtest/results/2026-12-15-final-load-tests.md)):
+the run finished with **0 server errors and 0 discrepancies, no seat sold twice**. Latency is high (hold p99 9.7 s),
+and the evidence points at the single laptop running the load generator and the whole stack together, not at the
+services: throughput stayed flat at about 1,100 requests a second from 1,000 users upward with the CPU at 93-100%, and
+Seat's own timing had 99% of holds under 150 ms at 5,000 users. See [Results](#results) for the numbers and what was not
+isolated.
 
 **Services:** [Gateway](services/gateway/README.md) ·
 [Catalog](services/catalog/README.md) ·
@@ -448,7 +451,7 @@ its alert has nothing to scrape and stays silent.
 
 | Failure | Result |
 |---|---|
-| Redis down | new holds answer 503; existing reservations and confirmations are unaffected |
+| Redis down | new holds answer 503; existing reservations and confirmations are unaffected (tested by `make test-chaos`) |
 | Redis restarted or failed over | generation bump voids old holds; Postgres reservations are unaffected |
 | Card declined | seats released, booking `FAILED_PAYMENT` |
 | Payment outcome unknown | reconciled by the same idempotency key; after a hard cap the seats are released and late money is refunded |
@@ -488,7 +491,50 @@ unknown. Source: [the 2026-12-13 checkout report](loadtest/results/2026-12-13-ch
 - A separate hold-and-reserve spike without payments, run while the audit service was being built (1,000 users, one run,
   no result file committed), measured hold p99 at 119.6 ms with no 5xx. All 1,119 events Seat wrote reached the audit
   trail with no gap.
-- **The 10,000-user test has not been run.**
+- This table is the 2026-12-13 run. The payment worker has since been made parallel; the rerun is in the next section.
+
+#### 10,000 users on one hot show (hold only, 2026-12-15)
+
+Same laptop, one run of each size. Source: [the 2026-12-15 report](loadtest/results/2026-12-15-final-load-tests.md).
+
+| Users | Requests/s | Hold p99 | 5xx |
+|---|---|---|---|
+| 500 | 234 | 13 ms | 0 |
+| 1,000 | 1,030 (full stack), 1,092 (reduced stack) | 168 ms, 80 ms | 0 |
+| 3,000 | 1,123 | 1.8 s | 0 (327 fail-closed 503s) |
+| 5,000 | 1,172 | 3.1 s | 0 |
+| 10,000 | 1,078 | 9.7 s | 0 |
+
+`make reconcile` reported 0 discrepancies after every run, including 10,000 users.
+
+**Why it slows down above 1,000 users: the machine, on the evidence we have.** Throughput does not rise with more
+users; it stays at about 1,100 requests a second while the host CPU sits at 93-100% on all 20 threads, because k6 (4 GB at
+10,000 users) and the whole stack share one laptop. Seat's own latency histogram has 99.35% of holds under 150 ms at
+5,000 users while k6 sees a 2.6 s median: the rest is queueing on the host. Redis peaked at 52% of one core and Postgres
+at 32%. A real deployment runs the load generator elsewhere. What was **not** isolated: which part of the host path is the
+exact limit (that needs k6 inside the Docker network), and at 10,000 users Seat itself also degrades (504% CPU, 9% of
+holds over 150 ms server-side). The 10,000-user run is therefore not a clean pass: 5 responses had an unexpected status
+that the script does not record. The 150 ms target holds at 500 users, and at 1,000 only in one of two runs.
+
+#### Checkout again, after three fixes (2026-12-15)
+
+Source: [the after-fixes report](loadtest/results/2026-12-15-after-fixes.md). Each run was done once on freshly emptied
+volumes; variance is unknown.
+
+| Card checkout | 12-13, 500 users | **500 users** | **1,000 users** | **1,000-user burst** | **2,000 users** |
+|---|---|---|---|---|---|
+| Confirmed | 376 | 389 | 387 | 500 | 391 |
+| Hold p99 (target 150 ms) | 170 ms | 18.6 ms | 64 ms | **1.07 s, missed** | **1.2 s, missed** |
+| Pay to confirmed, p50 | 28.2 s | 1.6 s | 8.7 s | 18.7 s | 19.1 s |
+| 5xx | 0 | 0 | 0 | 0 | 0 |
+| Seat and money reconciliation | 0 | 0 | 0 | 0 | 0 |
+
+Three fixes went in between the runs: the payment charge worker and Booking's saga sweep each run on a bounded pool, and
+Seat now finishes a reservation when Booking hangs up on it. That last one was a real bug: in the first burst, 505 holds
+were granted for 500 seats and 5 customers lost seats they held (the primary key stopped any double booking, nobody was
+charged). After the fix the same burst gives 500 holds and 0 failed bookings, from one run. The slowest stage now is the
+payment call to the Ledger (13.8 s median in the burst), and Booking's 20-connection database pool waited heavily in the
+burst; neither was isolated. A repeat of the hold-only runs was not done.
 
 ### Tests
 
@@ -500,6 +546,13 @@ unknown. Source: [the 2026-12-13 checkout report](loadtest/results/2026-12-13-ch
   ([record](docs/ledger/provider-failure-tests.md)).
 - **End to end:** checkout, cancellation, payment scenarios, crashes and contract replay on a throwaway stack, followed by
   both reconciliations.
+- **Failure tests (`make test-chaos`, [details](tests/chaos/README.md)):** Redis killed (data kept and wiped), Kafka killed
+  and stopped, Booking, Payment and Seat killed in the middle of bookings, each under 60-90 concurrent bookings. After each
+  scenario the audit chain, seat reconciliation and money reconciliation are checked. Three consecutive full passes on
+  2026-12-15 (46 minutes in total). Not covered: duplicate delivery induced on purpose, a crash in the webhook window or a
+  refund path, a full k6-sized spike during the failure. One finding it reports: after Redis restarts with its data kept, a
+  customer whose booking confirmed during the outage cannot take a new hold on that show for about 7 minutes (seats are
+  never given away).
 - **Browser:** Playwright signs up, books two seats (checking that the card number went only to the card service) and
   cancels until the refund arrives.
 
@@ -533,7 +586,7 @@ starts the stack in Compose and runs the browser flows. The end-to-end suite is 
 | Admin console: audit search, booking trace, payment against ledger, stuck refunds, refund rules, adding and cancelling a show | built |
 | Admin cancels a show, with full refunds ([plan](docs/plans/2026-12-14-cancel-show.md)) | built; its end-to-end case is written but has not run |
 | Failure tests with Toxiproxy (Redis loss, Kafka outage, payment timeout, crash mid-checkout) | **next** |
-| The 10,000-user load test with published results | **next** |
+| The 10,000-user load test with published results | hold-only run done, see Results; not run on a second machine |
 
 **Dropped:** Kubernetes (Helm, autoscaling). Docker Compose is the only deployment.
 **Never in scope:** real payments, cloud deployment, multiple regions, partial-seat cancellation, a service mesh.
