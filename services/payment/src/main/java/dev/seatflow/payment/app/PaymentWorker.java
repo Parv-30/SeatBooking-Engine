@@ -18,9 +18,14 @@ import java.util.UUID;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
+import java.util.ArrayList;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -41,6 +46,11 @@ import org.springframework.stereotype.Component;
  *   <li>CAPTURED older than 5 s: query by reference and apply.</li>
  * </ul>
  *
+ * <p>The claimed rows of a pass are handled by a small bounded pool ({@code payment.worker.threads}), because a
+ * pass spends nearly all its time waiting for the provider. Each row is still handled by exactly one thread, from
+ * its own lease, so the semantics of one row are those of the single-threaded worker; the pass returns when every
+ * row of it is finished. While a pass finds a full batch the next one starts at once, instead of waiting a second.
+ *
  * <p>It also runs {@link MismatchVerifier#sweep} on every tick and {@link OwedRefunds#sweep} every few ticks. A provider outage only leaves payments UNKNOWN: the
  * lease, the retry time and the status change are all committed before and after the call, never during it.
  */
@@ -49,7 +59,13 @@ public class PaymentWorker implements SmartLifecycle {
 
     private static final Logger LOG = LoggerFactory.getLogger(PaymentWorker.class);
     static final Duration LEASE = Duration.ofSeconds(30);
-    private static final int BATCH = 10;         // each row extends its own lease before a provider call; see handle()
+    /** Rows that wait for a thread must still have their lease: waves of provider timeouts (8.5 s) fit in {@link #LEASE}. */
+    private static final int MAX_WAVES = 3;
+    /** Back-to-back passes before the scheduler gives control back (the sweeps run on every pass anyway). */
+    private static final int MAX_BACK_TO_BACK = 20;
+    /** Provider calls left for the refund worker, the verifier and the owed-refund sweep within the bulkhead. */
+    private static final int BULKHEAD_RESERVE = 2;
+    private static final int SWEEP_BATCH = 10;
     private static final int WARN_EVERY_SECONDS = 60;
     private static final Duration SLOW = Duration.ofSeconds(5);
 
@@ -64,6 +80,10 @@ public class PaymentWorker implements SmartLifecycle {
     private final Counter disabledTicks;
     private final int sweepEvery;
     private final String owner = hostName() + "-" + UUID.randomUUID();
+    private final int threads;
+    private final int batch;
+    private final ExecutorService pool;
+    private final AtomicInteger inFlight = new AtomicInteger();
 
     private volatile boolean stopping;
     private ScheduledExecutorService executor;
@@ -73,7 +93,11 @@ public class PaymentWorker implements SmartLifecycle {
                          OwedRefunds owedRefunds, MismatchVerifier verifier,
                          @Value("${payment.worker.schedule:true}") boolean schedule,
                          @Value("${payment.worker.sweep-every-ticks:5}") int sweepEvery,
-                         @Value("${payment.worker.required:true}") boolean required, MeterRegistry meters,
+                         @Value("${payment.worker.required:true}") boolean required,
+                         @Value("${payment.worker.threads:8}") int threads,
+                         @Value("${payment.worker.batch:16}") int batch,
+                         @Value("${resilience4j.bulkhead.instances.provider.max-concurrent-calls:10}") int bulkhead,
+                         MeterRegistry meters,
                          @Value("${provider.base-url:}") String baseUrl, @Value("${provider.api-key:}") String apiKey) {
         this.payments = payments;
         this.transitions = transitions;
@@ -82,6 +106,17 @@ public class PaymentWorker implements SmartLifecycle {
         this.verifier = verifier;
         this.schedule = schedule;
         this.sweepEvery = Math.max(1, sweepEvery);
+        // never more concurrent charges than the provider bulkhead lets through: a refused call would only turn
+        // into an UNKNOWN payment that has to be queried again
+        int allowed = Math.max(1, bulkhead - BULKHEAD_RESERVE);
+        int wanted = Math.max(1, threads);
+        this.threads = Math.min(wanted, allowed);
+        if (this.threads < wanted) {
+            LOG.atWarn().addKeyValue("requested", wanted).addKeyValue("used", this.threads)
+                    .log("payment.worker.threads is above the provider bulkhead less {}, using fewer", BULKHEAD_RESERVE);
+        }
+        this.batch = Math.max(1, Math.min(batch, this.threads * MAX_WAVES));
+        this.pool = this.threads > 1 ? newPool(this.threads) : null;
         this.configured = !baseUrl.isBlank() && !apiKey.isBlank();
         this.disabled = schedule && !configured;
         if (disabled && required) {
@@ -91,6 +126,19 @@ public class PaymentWorker implements SmartLifecycle {
         // 1 while the worker is meant to run but cannot: alert on it (readiness stays Postgres-only by design)
         Gauge.builder("payment_worker_disabled", this, w -> w.disabled ? 1 : 0).register(meters);
         this.disabledTicks = Counter.builder("payment_worker_disabled_ticks_total").register(meters);
+        Gauge.builder("payment_worker_in_flight", inFlight, AtomicInteger::get).register(meters);
+    }
+
+    private static ExecutorService newPool(int threads) {
+        AtomicInteger n = new AtomicInteger();
+        var executor = new java.util.concurrent.ThreadPoolExecutor(threads, threads, 30, TimeUnit.SECONDS,
+                new java.util.concurrent.LinkedBlockingQueue<>(), r -> {
+                    Thread thread = new Thread(r, "payment-charge-" + n.incrementAndGet());
+                    thread.setDaemon(true);
+                    return thread;
+                });
+        executor.allowCoreThreadTimeOut(true);
+        return executor;
     }
 
     private static String hostName() {
@@ -102,27 +150,80 @@ public class PaymentWorker implements SmartLifecycle {
 
     /** One pass: due payments, then the owed-refund sweep every few passes. Returns the payments handled. */
     public int tick() {
-        List<UUID> claimed = payments.claimDue(owner, LEASE, BATCH);
-        int handled = 0;
-        for (UUID id : claimed) {
-            if (stopping) {
-                payments.releaseLease(id, owner);              // not started: hand it back at once
-                continue;
-            }
-            handle(id);
-            handled++;
-        }
+        List<UUID> claimed = payments.claimDue(owner, LEASE, batch);
+        int handled = handleAll(claimed);
         if (!stopping) {
             try {
-                verifier.sweep(BATCH);                         // wrong-amount payments whose verifying query is due
+                verifier.sweep(SWEEP_BATCH);                         // wrong-amount payments whose verifying query is due
             } catch (RuntimeException e) {
                 LOG.atError().setCause(e).log("mismatch verification pass failed, will retry");
             }
         }
         if (ticks++ % sweepEvery == 0) {
-            owedRefunds.sweep(BATCH);
+            owedRefunds.sweep(SWEEP_BATCH);
         }
         return handled;
+    }
+
+    /**
+     * Handles the claimed rows, in parallel when there is a pool, and returns when all are done. A row that was not
+     * started because the worker is stopping gets its lease back at once. One failing row never stops the others.
+     */
+    private int handleAll(List<UUID> claimed) {
+        if (pool == null || pool.isShutdown() || stopping || claimed.size() < 2) {
+            int handled = 0;
+            for (UUID id : claimed) {
+                if (runOne(id)) {
+                    handled++;
+                }
+            }
+            return handled;
+        }
+        List<Future<Boolean>> futures = new ArrayList<>(claimed.size());
+        for (UUID id : claimed) {
+            futures.add(pool.submit(() -> runOne(id)));
+        }
+        int handled = 0;
+        for (Future<Boolean> future : futures) {
+            try {
+                if (future.get()) {
+                    handled++;
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;                                         // the rows left keep their leases and expire
+            } catch (ExecutionException e) {
+                LOG.atError().setCause(e.getCause()).log("payment step crashed, its lease will expire");
+            }
+        }
+        return handled;
+    }
+
+    private boolean runOne(UUID id) {
+        if (stopping) {
+            payments.releaseLease(id, owner);                  // not started: hand it back at once
+            return false;
+        }
+        inFlight.incrementAndGet();
+        try {
+            handle(id);
+            return true;
+        } catch (RuntimeException e) {
+            LOG.atError().addKeyValue("paymentId", id).setCause(e).log("payment step failed, its lease will expire");
+            return true;
+        } finally {
+            inFlight.decrementAndGet();
+        }
+    }
+
+    /** Passes until the claim finds less than a full batch (or a cap, so the sweeps and a stop are never starved). */
+    void drain() {
+        for (int pass = 0; pass < MAX_BACK_TO_BACK; pass++) {
+            int handled = tick();
+            if (stopping || handled < batch) {
+                return;
+            }
+        }
     }
 
     /**
@@ -252,7 +353,7 @@ public class PaymentWorker implements SmartLifecycle {
         }
         executor.scheduleWithFixedDelay(() -> {
             try {
-                tick();
+                drain();
             } catch (RuntimeException e) {
                 LOG.atError().setCause(e).log("payment worker pass failed");
             }
@@ -274,6 +375,17 @@ public class PaymentWorker implements SmartLifecycle {
                 executor.shutdownNow();
             }
             executor = null;
+        }
+        if (pool != null) {
+            pool.shutdown();                                   // the pass above has already waited for its rows
+            try {
+                if (!pool.awaitTermination(5, TimeUnit.SECONDS)) {
+                    pool.shutdownNow();
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                pool.shutdownNow();
+            }
         }
     }
 

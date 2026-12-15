@@ -76,6 +76,10 @@ payment:
     schedule: true   # tests turn the 1 s tick off and call tick() themselves
     # true: start-up fails when provider.base-url or PROVIDER_API_KEY is empty (the test config turns this off)
     required: true
+    # Charges in flight at once per replica (PAYMENT_WORKER_THREADS). Held below the provider bulkhead less 2.
+    threads: ${PAYMENT_WORKER_THREADS:8}
+    # Rows claimed per pass (PAYMENT_WORKER_BATCH); at most 3 per thread, so a waiting row keeps its 30 s lease.
+    batch: ${PAYMENT_WORKER_BATCH:16}
 
 resilience4j:
   circuitbreaker:
@@ -93,5 +97,6 @@ resilience4j:
   bulkhead:
     instances:
       provider:
-        max-concurrent-calls: 10
+        # worker threads (8) plus the refund worker, the verifier, the owed-refund sweep and the admin calls
+        max-concurrent-calls: 16
         max-wait-duration: 0
