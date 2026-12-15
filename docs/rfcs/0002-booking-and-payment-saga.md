@@ -33,7 +33,7 @@ A customer who holds seats must pay and receive a ticket, with these properties 
 | D15 | A posted record with a wrong amount or currency never confirms: after the authenticated status query verifies it, refund automatically exactly what was taken, release the seats, alert. |
 | D18 | A cached refund policy is usable while Payment is down only if it is less than 24 h old; otherwise new bookings are refused until Payment is back. |
 | D19 | Scope cut: card payments only (no wallet); no Ledger admin screens or login, and no customer name or email sent to the Ledger; no door scanning. Signed QR tickets are still issued. See `docs/deferred-scope.md`. |
-| D20 | Scope cut: no admin single-booking cancel, no top-up refund, no show cancel or reschedule (a show on sale is not changed). Customer cancel on the slabs, the automatic 100% refund when paid but seats cannot be confirmed, the refund obligation sweep and Seat's `show_version` check stay. |
+| D20 | Scope cut: no admin single-booking cancel, no top-up refund, no show reschedule (show cancel was brought back by the owner on 2026-12-14, section 7.3). Customer cancel on the slabs, the automatic 100% refund when paid but seats cannot be confirmed, the refund obligation sweep and Seat's `show_version` check stay. |
 | D21 | Scope cut: no standalone Ledger load test or hot-account decision; network (Toxiproxy) failure tests move to sub-project 8. The Ledger failure-test gate (D11), reconciliation, end-to-end tests and the checkout load run stay. |
 
 ## 3. Terminology
@@ -127,13 +127,13 @@ Terminal for the checkout: FS, FP, EX, CA, RD. FS, FP and EX are left only when 
 | B6 | AP, PU -> CS | `PaymentSettled` matches booking, amount, currency, without `refundForced`; sets `payment_settled_at`; step `CONFIRM_SEATS` | |
 | B7 | AP, PU -> FP | `PaymentFailed`, or a payment-create answer in the closed list of 6.4; release | `BookingFailed` |
 | B8 | AP -> PU | `PaymentOutcomeUnknown`, or `payment_requested_at` set and `now >= reservedUntil - flag-lead` | `PaymentUnknown` (once; sets `seat_flagged_at`) |
-| B9 | AP -> EX | no payment requested and (`SeatsExpired` or `now > reservedUntil + 30 s`); release | `BookingExpired` |
-| B12 | AP, PU -> CM | `SeatsExpired` with a payment requested (seats are gone) | `BookingCompensating` |
+| B9 | AP -> EX | no payment requested and (`SeatsExpired`, `ShowCancelled` or `now > reservedUntil + 30 s`); release | `BookingExpired` |
+| B12 | AP, PU -> CM | `SeatsExpired` or `ShowCancelled` with a payment requested (seats are gone, or the show is off) | `BookingCompensating` |
 | B13 | PU -> CM | `now >= unknownDeadline`; release | `BookingCompensating` |
 | B14 | CS -> CO | Seat confirm 200 or `SeatsConfirmed`; same tx inserts tickets | `BookingConfirmed`, `TicketsIssued` |
 | B15 | CS -> CM | Seat 409 `RESERVATION_LOST` | `BookingCompensating` |
 | B16 | AP, PU, FS, FP, EX -> CM | `PaymentMismatched` (D15); or money settled for a dead booking or payment (`refundForced`); or a `PaymentSettled` with the wrong amount or currency (defence in depth). Sets `payment_settled_at`; release from AP and PU; alert | `BookingCompensating` |
-| B17 | CO -> CP | customer cancel (7.2); tickets `VOID` | `CancellationDecided`, `RefundRequested` |
+| B17 | CO -> CP | customer cancel (7.2), or the show was cancelled (7.3, at 100%); tickets `VOID` | `CancellationDecided`, `RefundRequested` |
 | B19 | CP -> CA | Seat release 200 or `SeatsReleased` | `BookingCancelled` |
 | B20 | CM, FS, FP, EX -> RP | `RefundCreated` | |
 | B21 | CM -> FP | `PaymentFailed` (nothing was taken) and `payment_settled_at` is null, else `-` | `BookingFailed` |
@@ -159,6 +159,7 @@ Terminal for the checkout: FS, FP, EX, CA, RD. FS, FP and EX are left only when 
 | `SeatsExpired` | - | B4 | B9 or B12 | B12 | - | ! | - | - | - | - | - | ! | - | - |
 | confirm 200 / `SeatsConfirmed` | ! | ! | ! | ! | B14 | - | ! | ! | - | - | - | - | - | ! |
 | confirm `RESERVATION_LOST` | - | - | - | - | B15 | - | - | - | - | - | - | - | - | - |
+| show cancelled (sweep) | - | - | B9 or B12 | B12 | - | B17 | - | - | - | - | - | - | - | - |
 | customer cancel (API) | 409 | 409 | 409 | 409 | 409 | B17 | 409 | 409 | 409 | 409 | 409 | replay | replay | 409 |
 | release 200 / `SeatsReleased` | - | - | - | - | - | - | - | - | - | - | - | B19 | - | - |
 | `RefundCreated` | ! | ! | - | - | ! | ! | B20 | B20 | B20 | - | - | m | m | B20 |
@@ -352,7 +353,7 @@ All sweeps claim work with `FOR UPDATE SKIP LOCKED`, lease 30 s, tick 1 s for pa
 
 | Service | Sweeps |
 |---|---|
-| Booking | due saga steps; flag-lead (B8 and CS flag); unknown deadline (B13); unpaid expiry (B9); reserve deadline (B4); confirm (older than 10 s); **missing event**: `AP`/`PU` with a payment requested over 60 s ago reads `GET /internal/v1/payments/by-booking/{id}` and applies the same trigger as the event (`CAPTURED` with `escalation_reason=MISMATCH` is `PaymentMismatched`); **refund obligation**: `CM`, `RP`, and `CP`/`CA` with an unsettled refund, older than 60 s, read the same endpoint, apply what it shows, and if Payment has no record of an expected refund write the request again (`BookingCompensating` or `RefundRequested`, new `eventId`, `reissue: true`; back-off to 5 min) |
+| Booking | due saga steps; flag-lead (B8 and CS flag); unknown deadline (B13); unpaid expiry (B9); reserve deadline (B4); **show cancelled** (a booking of a show in `cancelled_show`, state AP, PU or CO: B9, B12 or B17, fed by the consumer group `booking-service-catalog`); confirm (older than 10 s); **missing event**: `AP`/`PU` with a payment requested over 60 s ago reads `GET /internal/v1/payments/by-booking/{id}` and applies the same trigger as the event (`CAPTURED` with `escalation_reason=MISMATCH` is `PaymentMismatched`); **refund obligation**: `CM`, `RP`, and `CP`/`CA` with an unsettled refund, older than 60 s, read the same endpoint, apply what it shows, and if Payment has no record of an expected refund write the request again (`BookingCompensating` or `RefundRequested`, new `eventId`, `reissue: true`; back-off to 5 min) |
 | Payment | due payments and refunds (5.2, 5.3); slow query of escalated refunds; verification of quarantined amount mismatches (`verify_due_at`) |
 | ledger-service | unfinished provider payments, refunds, voids; webhook delivery |
 
@@ -393,15 +394,17 @@ With `t = showStartsAt - decisionTime` (UTC): `t > 48 h` 90%; `12 h <= t <= 48 h
 
 The refund never gates `CANCELLED` or the release (D9, "save, then free"). The release step is idempotent, is retried for as long as the booking is `CANCELLATION_PENDING`, and is alerted when that exceeds 60 s.
 
-### 7.3 (removed)
+### 7.3 Show cancelled
 
-Was the admin single-booking cancel; deferred (D20, `docs/deferred-scope.md`). Only the customer cancels a booking.
+Catalog marks the show cancelled and publishes `ShowCancelled` (admin only, until the show starts). Booking records it in `cancelled_show` (consumer group `booking-service-catalog`, inbox as always) and the deadline sweep moves each booking of that show down a path that already exists: AP without a payment request is B9 (`EXPIRED`, reason `SHOW_CANCELLED`); AP with one, and PU, is B12 (`COMPENSATING`, Payment refunds whatever settles, now or later); CO is B17 with a decision of trigger `SHOW_CANCELLED`, 100%, fee 0, actor `booking` (role `system`), and `RefundRequested` carries that trigger. PE, RS and CS are left alone: Seat refuses the reserve (B4), or the confirm finishes and the next sweep takes the booking. A booking the customer already cancelled keeps its slab decision. After the cancel, pay, quote and cancel answer `409 SHOW_CANCELLED`, and a create is refused by pricing (`SHOW_CHANGED`). No Payment or Ledger change: the refund is the ordinary `refund:{bookingId}`, capped by the payment. Tests: `ShowCancelledIT`, `CancelShowE2EIT`.
+
+The admin single-booking cancel stays deferred (D20, `docs/deferred-scope.md`).
 
 ### 7.4 Compensation
 
 `BookingCompensating` makes Payment refund 100% of whatever settled, now or later (5.2). Event order does not matter (`CompensationEventOrderingIT`, all permutations of compensating, settled, failed).
 
-Show cancel and reschedule are deferred (D20): a show on sale is not changed. Seat still rejects an outdated `showVersion` at reserve (`SHOW_VERSION_MISMATCH`, `SHOW_NOT_BOOKABLE`: B4, 6.3).
+Show reschedule is deferred (D20); a show cancel is 7.3. Seat still rejects an outdated `showVersion` at reserve (`SHOW_VERSION_MISMATCH`, `SHOW_NOT_BOOKABLE`: B4, 6.3).
 
 ### 7.5 Refunds return to the source
 

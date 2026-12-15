@@ -147,6 +147,10 @@ final class Stack {
         return url("PAYMENT_HOST_PORT");
     }
 
+    String catalogUrl() {
+        return url("CATALOG_HOST_PORT");
+    }
+
     String auditUrl() {
         return url("AUDIT_HOST_PORT");
     }
@@ -223,6 +227,56 @@ final class Stack {
     String customerToken(String user) {
         return token(user, Map.of("grant_type", "password", "client_id", "seatflow-dev-cli", "username", user,
                 "password", env("DEV_USER_PASSWORD")));
+    }
+
+    /**
+     * An admin's token from a real sign-in on Keycloak's login page (code flow with PKCE, as the console does). The
+     * password grant carries no {@code auth_time}, and a sensitive admin action needs a sign-in of the last 5 minutes.
+     */
+    String adminToken() {
+        try {
+            String base = url("KEYCLOAK_HOST_PORT").replace("127.0.0.1", "localhost")
+                    + "/realms/seatflow/protocol/openid-connect";
+            String redirect = "http://localhost:5174/admin/auth/callback";
+            byte[] random = new byte[32];
+            new java.security.SecureRandom().nextBytes(random);
+            String verifier = Base64.getUrlEncoder().withoutPadding().encodeToString(random);
+            String challenge = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                    java.security.MessageDigest.getInstance("SHA-256").digest(verifier.getBytes(StandardCharsets.US_ASCII)));
+            HttpResponse<String> page = client.send(HttpRequest.newBuilder(URI.create(base + "/auth?client_id=seatflow-admin"
+                    + "&response_type=code&scope=openid%20profile&state=e2e&code_challenge_method=S256&code_challenge="
+                    + challenge + "&redirect_uri=" + URLEncoder.encode(redirect, StandardCharsets.UTF_8)))
+                    .timeout(Duration.ofSeconds(20)).build(), HttpResponse.BodyHandlers.ofString());
+            assertThat(page.statusCode()).as("login page").isEqualTo(200);
+            java.util.regex.Matcher form = java.util.regex.Pattern.compile("action=\"([^\"]+)\"").matcher(page.body());
+            assertThat(form.find()).as("login form").isTrue();
+            // the cookies are Secure, which the client would not send over http
+            String cookies = String.join("; ", page.headers().allValues("set-cookie").stream()
+                    .map(c -> c.substring(0, c.indexOf(';') < 0 ? c.length() : c.indexOf(';'))).toList());
+            HttpResponse<String> login = client.send(HttpRequest.newBuilder(URI.create(form.group(1).replace("&amp;", "&")))
+                    .timeout(Duration.ofSeconds(20)).header("Cookie", cookies)
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .POST(HttpRequest.BodyPublishers.ofString("username=admin1&password="
+                            + URLEncoder.encode(env("DEV_USER_PASSWORD"), StandardCharsets.UTF_8) + "&credentialId=")).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertThat(login.statusCode()).as("sign-in answers a redirect").isEqualTo(302);
+            String location = login.headers().firstValue("location").orElse("");
+            java.util.regex.Matcher code = java.util.regex.Pattern.compile("[?&]code=([^&]+)").matcher(location);
+            assertThat(code.find()).as("authorization code in the redirect").isTrue();
+            Response token = http("POST", base + "/token", null, "grant_type=authorization_code&client_id=seatflow-admin"
+                    + "&code=" + code.group(1) + "&code_verifier=" + verifier + "&redirect_uri="
+                    + URLEncoder.encode(redirect, StandardCharsets.UTF_8),
+                    Map.of("Content-Type", "application/x-www-form-urlencoded"));
+            assertThat(token.status()).as("code exchange").isEqualTo(200);
+            return token.text("access_token");
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     String bookingClientToken() {

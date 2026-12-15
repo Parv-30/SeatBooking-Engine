@@ -32,7 +32,8 @@ public final class Events {
     public static ConsumerRecord<String, byte[]> record(String topic, UUID eventId, String type, String aggregateId,
             ObjectNode payload) {
         try {
-            String producer = topic.startsWith("seat") ? "seat-service" : "payment-service";
+            String producer = topic.startsWith("seat") ? "seat-service"
+                    : topic.startsWith("catalog") ? "catalog" : "payment-service";
             Envelope envelope = new Envelope(eventId.toString(), type, 1, producer, Instant.now(), aggregateId, 1,
                     new Actor(producer, "system"), "corr-" + eventId, "cause-" + eventId,
                     eventId.toString().replace("-", ""), payload);
@@ -40,6 +41,12 @@ public final class Events {
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    /** Catalog's {@code ShowCancelled}. */
+    public static ConsumerRecord<String, byte[]> showCancelled(UUID eventId, String showId) {
+        return record("catalog.events", eventId, "ShowCancelled", showId,
+                object().put("showId", showId).put("showVersion", 2).put("reason", "VENUE_CANCELLED"));
     }
 
     private static ConsumerRecord<String, byte[]> payment(String type, UUID paymentId, ObjectNode payload) {

@@ -12,6 +12,6 @@ export interface Show {
 }
 export interface SeatDef { seatId: string; row: string; number: number; tier: Tier }
 export interface ShowDetail {
-  show: Show; prices: Record<Tier, number>; seats: SeatDef[]; attribution: string | null;
+  show: Show; prices: Record<Tier, number>; seats: SeatDef[]; attribution: string | null; cancelled?: boolean;
 }
 export interface Page<T> { items: T[]; page: number; size: number; hasMore: boolean; attribution: string | null }

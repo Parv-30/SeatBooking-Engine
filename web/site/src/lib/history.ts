@@ -14,8 +14,12 @@ function refundWords({ status, amountPaise }: NonNullable<Booking["refund"]>): s
   return amount ? `Refund of ${amount} on its way` : "Refund on its way";
 }
 
-export function statusWords(booking: Pick<Booking, "status" | "paymentRequested" | "refund">): string {
+export function statusWords(booking: Pick<Booking, "status" | "paymentRequested" | "refund" | "showCancelled">): string {
   const { status, refund } = booking;
+  // a customer's own cancel that cost a fee stays their own cancel
+  if (booking.showCancelled && (phaseOf(booking) !== "cancelled" || refund?.feePaise === 0)) {
+    return refund ? `Show cancelled. ${refundWords(refund)}` : "Show cancelled";
+  }
   switch (phaseOf(booking)) {
     case "pay": return "Finish payment";
     case "reserving": return "Reserving your seats";
@@ -43,7 +47,9 @@ export function groupBookings(list: readonly Booking[], now = Date.now()): Group
   const groups: Groups = { unfinished: [], upcoming: [], past: [] };
   for (const booking of list) {
     const phase = phaseOf(booking);
-    if (phase === "pay" || phase === "reserving" || phase === "processing") groups.unfinished.push(booking);
+    // nothing is left to pay for or to go to at a cancelled show
+    if (booking.showCancelled) groups.past.push(booking);
+    else if (phase === "pay" || phase === "reserving" || phase === "processing") groups.unfinished.push(booking);
     else if (phase === "confirmed" && Date.parse(booking.showStartsAt) > now) groups.upcoming.push(booking);
     else groups.past.push(booking);
   }

@@ -20,6 +20,7 @@ create seat-service-catalog.dlq 1
 create seat-service-booking.dlq 1
 create booking-service-payment.dlq 1
 create booking-service-seat.dlq 1
+create booking-service-catalog.dlq 1
 create payment-service-booking.dlq 1
 create notification-service.dlq 1
 create audit-service.dlq 1

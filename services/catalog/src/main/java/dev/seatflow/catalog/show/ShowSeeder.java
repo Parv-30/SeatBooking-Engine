@@ -83,14 +83,27 @@ public class ShowSeeder {
         }));
     }
 
-    /** Sends every upcoming show again, same version: repairs a Seat that lost its rows. Seat ignores the rest. */
+    /**
+     * Sends every upcoming show again, same version: repairs a Seat that lost its rows. Seat ignores the rest. A cancelled
+     * show is sent as cancelled: an {@code OPEN} snapshot would open it again in a Seat that has no row for it.
+     */
     public int republish() {
-        List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT show_id, screen_id, hot FROM show WHERE booking_cutoff > ? ORDER BY starts_at, show_id",
+        List<UUID> shows = jdbc.queryForList(
+                "SELECT show_id FROM show WHERE booking_cutoff > ? ORDER BY starts_at, show_id", UUID.class,
                 Timestamp.from(clock.instant()));
-        rows.forEach(row -> tx.executeWithoutResult(status -> publish((UUID) row.get("show_id"),
-                (String) row.get("screen_id"), (Boolean) row.get("hot"))));
-        return rows.size();
+        // read again under the row lock: a cancel running now either went first or follows on the same partition
+        shows.forEach(showId -> tx.executeWithoutResult(status -> {
+            Map<String, Object> show = jdbc.queryForMap(
+                    "SELECT screen_id, hot, cancelled_at, show_version FROM show WHERE show_id = ? FOR SHARE", showId);
+            if (show.get("cancelled_at") == null) {
+                publish(showId, (String) show.get("screen_id"), (Boolean) show.get("hot"));
+                return;
+            }
+            long version = ((Number) show.get("show_version")).longValue();
+            outbox.add(new EventDraft("ShowCancelled", showId.toString(), SYSTEM, null,
+                    cancelledPayload(showId, version, "REPUBLISH")), TOPIC, showId.toString());
+        }));
+        return shows.size();
     }
 
     /** Inside the caller's transaction. */
@@ -99,6 +112,11 @@ public class ShowSeeder {
                 + "ORDER BY row_label, seat_number", String.class, screenId);
         outbox.add(new EventDraft("ShowUpserted", showId.toString(), SYSTEM, null, payload(showId, hot, seats)),
                 TOPIC, showId.toString());
+    }
+
+    static String cancelledPayload(UUID showId, long showVersion, String reason) {
+        return JSON.createObjectNode().put("showId", showId.toString()).put("showVersion", showVersion)
+                .put("reason", reason).toString();
     }
 
     static String payload(UUID showId, boolean hot, List<String> seatIds) {

@@ -2,6 +2,7 @@ package dev.seatflow.booking.app;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import dev.seatflow.booking.cancel.CancelDecision;
 import dev.seatflow.booking.domain.BookingMachine;
 import dev.seatflow.booking.domain.BookingStatus;
 import dev.seatflow.booking.domain.Code;
@@ -13,6 +14,8 @@ import dev.seatflow.booking.saga.FailPayment;
 import dev.seatflow.booking.saga.SagaAlerts;
 import dev.seatflow.booking.store.Booking;
 import dev.seatflow.booking.store.BookingStore;
+import dev.seatflow.booking.store.Cancellation;
+import dev.seatflow.booking.store.CancelledShowStore;
 import dev.seatflow.booking.store.SagaStore;
 import dev.seatflow.booking.ticket.TicketIssuer;
 import dev.seatflow.events.Actor;
@@ -54,11 +57,14 @@ public class BookingTransitions {
     private final FailPayment failPayment;
     private final SagaAlerts alerts;
     private final MeterRegistry meters;
+    private final CancelDecision cancellations;
+    private final CancelledShowStore shows;
     private final Clock clock;
     private final Duration flagLead;
 
     public BookingTransitions(BookingStore bookings, SagaStore sagas, OutboxWriter outbox, TicketIssuer tickets,
-            FailPayment failPayment, SagaAlerts alerts, MeterRegistry meters, Clock clock,
+            FailPayment failPayment, SagaAlerts alerts, MeterRegistry meters, CancelDecision cancellations,
+            CancelledShowStore shows, Clock clock,
             @Value("${booking.flag-lead:45s}") Duration flagLead) {
         this.bookings = bookings;
         this.sagas = sagas;
@@ -67,6 +73,8 @@ public class BookingTransitions {
         this.failPayment = failPayment;
         this.alerts = alerts;
         this.meters = meters;
+        this.cancellations = cancellations;
+        this.shows = shows;
         this.clock = clock;
         this.flagLead = flagLead;
     }
@@ -149,9 +157,10 @@ public class BookingTransitions {
             case 8 -> unknown(b, trigger, code, data);
             case 9 -> expired(b, trigger, code, data);
             case 12 -> {
-                move(b, trigger, code, ending("SEATS_EXPIRED"));
-                release(b, "SEATS_EXPIRED");
-                compensating(b, "SEATS_EXPIRED", true, data);
+                String why = trigger == Trigger.SHOW_CANCELLED ? "SHOW_CANCELLED" : "SEATS_EXPIRED";
+                move(b, trigger, code, ending(why));
+                release(b, why);
+                compensating(b, why, true, data);
             }
             case 13 -> {
                 move(b, trigger, code, ending("UNKNOWN_DEADLINE"));
@@ -165,6 +174,7 @@ public class BookingTransitions {
                 compensating(b, "RESERVATION_LOST", true, data);
             }
             case 16 -> mismatched(b, trigger, code, data);
+            case 17 -> showCancelled(b, trigger, code);
             case 19 -> {
                 Map<String, Object> columns = new HashMap<>();
                 columns.put("card_token", null);
@@ -178,7 +188,7 @@ public class BookingTransitions {
                 failedEvent(b, code, reason, data);
             }
             case 22 -> refunded(b, trigger, code, data);
-            // B3, B5 and B17 belong to their request or step
+            // B3 and B5 belong to their step and request
             default -> throw new IllegalStateException("no effect for B" + code.transition() + " here");
         }
     }
@@ -231,10 +241,25 @@ public class BookingTransitions {
 
     /** B9: nobody asked to pay and the seats are gone, or about to be. */
     private void expired(Booking b, Trigger trigger, Code code, TriggerData data) {
-        String reason = trigger == Trigger.SEATS_EXPIRED ? "SEATS_EXPIRED" : "UNPAID_EXPIRY";
+        String reason = switch (trigger) {
+            case SEATS_EXPIRED -> "SEATS_EXPIRED";
+            case SHOW_CANCELLED -> "SHOW_CANCELLED";
+            default -> "UNPAID_EXPIRY";
+        };
         move(b, trigger, code, ending(reason));
         release(b, "UNPAID_EXPIRY");
         event("BookingExpired", b, payload(b).put("reason", reason), data);
+    }
+
+    /**
+     * B17 for a cancelled show: the whole amount goes back with no fee, whatever the refund slabs say and however close
+     * the show is. The customer's own cancel is the other way into B17.
+     */
+    private void showCancelled(Booking b, Trigger trigger, Code code) {
+        UUID policy = bookings.policyTerms(b.bookingId()).orElseThrow().policyId();
+        cancellations.record(b, trigger, code, new Cancellation("SHOW_CANCELLED", "show-cancelled:" + b.showId(),
+                100, b.amountPaise(), 0, policy.toString()), SYSTEM,
+                shows.eventId(b.showId()).map(UUID::toString).orElse(null), bookings.dbNow());
     }
 
     /**

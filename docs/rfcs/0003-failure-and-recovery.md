@@ -207,4 +207,4 @@ Path prefixes (the class name is the file name, plus `.java`):
 | Kafka outage with the full stack under load, Redis loss under load, kill-mid-reserve under load | Sub-project 8 (chaos tests, Toxiproxy) | pending |
 | HPA scale-out of Seat/Waiting Room/Booking while the spike runs | Sub-project 8 | pending |
 | Audit consumption of Seat events including gaps (`GAP` records) | Sub-project 4 (Audit) | pending |
-| Show cancelled in Catalog: bookings in the lag window compensated | none | deferred (D20, `docs/deferred-scope.md`) |
+| Show cancelled in Catalog: bookings in the lag window compensated | Booking | built: `ShowCancelledIT` (sweep, RFC 0002 7.3) |

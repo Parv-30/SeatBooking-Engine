@@ -21,6 +21,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -81,6 +82,7 @@ class NotificationIT {
     private static HttpServer booking;
     private static final Map<String, String> STATUS = new ConcurrentHashMap<>();
     private static final Map<String, String> EMAIL = new ConcurrentHashMap<>();
+    private static final Set<String> CANCELLED_SHOWS = ConcurrentHashMap.newKeySet(); // booking ids
     private static final List<String> AUTHORIZATIONS = new CopyOnWriteArrayList<>();
     private static final AtomicInteger CONTEXT_FAILURES = new AtomicInteger();
 
@@ -201,6 +203,15 @@ class NotificationIT {
         await("all kinds", () -> rows(id).equals(List.of("CANCELLED:SENT", "COMPENSATING:SENT", "CONFIRMED:SENT",
                 "EXPIRED:SENT", "FAILED:SENT", "REFUNDED:SENT", "REFUND_SETTLED:SENT")));
         assertThat(messages()).hasSize(6);
+    }
+
+    @Test
+    void aConfirmationOfACancelledShowIsClosedUnsent() throws Exception {
+        UUID id = booking("CONFIRMED", ADDRESS);
+        CANCELLED_SHOWS.add(id.toString());
+        publish("booking.events", UUID.randomUUID(), "BookingConfirmed", id, payload(id));
+        await("the skipped confirmation", () -> rows(id).equals(List.of("CONFIRMED:SENT")));
+        assertThat(messages()).isEmpty();
     }
 
     @Test
@@ -390,7 +401,8 @@ class NotificationIT {
             ObjectNode context = JSON.createObjectNode().put("bookingId", id).put("status", status)
                     .put("contactName", NAME).put("contactEmail", EMAIL.get(id)).put("showId", "show-1")
                     .put("showStartsAt", "2026-12-20T13:30:00Z").put("venueTz", "Asia/Kolkata")
-                    .put("amountPaise", 25000).put("somethingNew", true);
+                    .put("amountPaise", 25000).put("somethingNew", true)
+                    .put("showCancelled", CANCELLED_SHOWS.contains(id));
             context.putArray("seats").addObject().put("seatId", "A1").put("tier", "GOLD");
             var tickets = context.putArray("tickets");
             if (status.equals("CONFIRMED")) {

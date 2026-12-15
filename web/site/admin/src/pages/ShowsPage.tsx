@@ -6,7 +6,7 @@ import { dropDraft, takeDraft, useAuth } from "../auth";
 import { toPaise, zonedIso } from "../lib/show";
 import { words } from "../lib/words";
 import { useApi } from "../useApi";
-import { UpcomingShows } from "./UpcomingShows";
+import { CANCEL_DRAFT, type Cancelling, UpcomingShows } from "./UpcomingShows";
 
 interface Screen { screenId: string; screenName: string; venueName: string; city: string; timezone: string; tiers: string[] }
 interface Draft { movieId: string; screenId: string; local: string; hot: boolean; prices: Record<string, string>; key: string }
@@ -34,7 +34,7 @@ export function ShowsPage() {
   const [draft, setDraft] = useState<Draft>(() => takeDraft<Draft>(DRAFT) ?? fresh());
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [day, setDay] = useState("");
+  const [day, setDay] = useState(() => takeDraft<Cancelling>(CANCEL_DRAFT)?.day ?? new Intl.DateTimeFormat("en-CA").format(new Date()));
   const [added, setAdded] = useState(0);
   useEffect(() => dropDraft(DRAFT), []);
 
@@ -79,7 +79,7 @@ export function ShowsPage() {
   return (
     <main className="admin">
       <h1>Shows</h1>
-      <p className="admin-note">A show on sale cannot be changed or cancelled.</p>
+      <p className="admin-note">A show on sale cannot be changed. Cancelling it refunds every booking in full.</p>
       {message && <p role="status">{message}</p>}
       {failed && <Failed what="The films and screens" onRetry={() => setRound(round + 1)} />}
       {!failed && !choices && (

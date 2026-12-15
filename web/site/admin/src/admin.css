@@ -9,6 +9,7 @@
 .admin th { padding: 0 16px 10px 0; border-bottom: 2px solid var(--ink); font-size: 14px; }
 .admin td { padding: 14px 16px 14px 0; border-bottom: 2px dashed color-mix(in srgb, var(--muted) 28%, transparent); vertical-align: top; overflow-wrap: anywhere; }
 .admin td:first-child { white-space: nowrap; }
+.admin td[colspan] { white-space: normal; }
 .admin td a, .admin summary { color: var(--ink); font-weight: 700; text-underline-offset: 4px; }
 .admin summary { cursor: pointer; }
 .admin pre { max-width: 60ch; margin: 8px 0 0; padding: 14px; overflow: auto; background: var(--sunk); border-radius: 20px 6px; font-size: 13px; }

@@ -185,7 +185,7 @@ public class BookingClient {
                     Instant.parse(required(json, "showStartsAt")), text(json, "venueTz"), text(json, "movieTitle"),
                     text(json, "venueName"), text(json, "screenName"), List.copyOf(seats),
                     json.path("amountPaise").asLong(), number(json, "refundPaise"), number(json, "feePaise"),
-                    List.copyOf(tickets));
+                    json.path("showCancelled").asBoolean(false), List.copyOf(tickets));
         } catch (IOException | IllegalArgumentException | DateTimeParseException e) {
             // a parser message can quote the body
             throw new BookingUnavailableException("BAD_RESPONSE");

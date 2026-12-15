@@ -132,6 +132,20 @@ class RefundCreatorIT {
         assertThat(fx.reserved(b)).isEqualTo(33750L);
     }
 
+    /** A cancelled show: Booking asks for 100% outside any slab, and Payment's own arithmetic agrees. */
+    @Test
+    void aCancelledShowRefundsTheWholePaymentWithNoFee() {
+        UUID b = fx.settled(45001);
+        consumer.on(PaymentStack.bookingEvent("RefundRequested", UUID.randomUUID(), b, "{\"bookingId\":\"" + b
+                + "\",\"amountPaise\":45001,\"slabPercent\":100,\"feePaise\":0,\"policyId\":\"p1\","
+                + "\"trigger\":\"SHOW_CANCELLED\"}"));
+        assertThat(fx.refund(b).get("trigger")).isEqualTo("SHOW_CANCELLED");
+        assertThat(fx.refund(b).get("amount_paise")).isEqualTo(45001L);
+        assertThat(fx.refund(b).get("fee_paise")).isEqualTo(0L);
+        assertThat(fx.events(b, "RefundCreated")).isEqualTo(1);
+        assertThat(fx.reserved(b)).isEqualTo(45001L);
+    }
+
     @Test
     void refundRequestedForAnUnsettledOrMissingPaymentIsImpossibleAndInvalidInputIsRejected() {
         UUID unsettled = fx.payment(1000, "CAPTURED");

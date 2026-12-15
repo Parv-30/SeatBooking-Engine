@@ -9,6 +9,7 @@ import dev.seatflow.booking.domain.Trigger;
 import dev.seatflow.booking.saga.SagaRunner;
 import dev.seatflow.booking.store.Booking;
 import dev.seatflow.booking.store.BookingStore;
+import dev.seatflow.booking.store.CancelledShowStore;
 import dev.seatflow.booking.store.SagaStore;
 import dev.seatflow.events.Actor;
 import dev.seatflow.platform.admin.ApiException;
@@ -44,16 +45,18 @@ public class RequestPayment {
 
     private final BookingStore bookings;
     private final SagaStore sagas;
+    private final CancelledShowStore shows;
     private final OutboxWriter outbox;
     private final TransactionTemplate tx;
     private final SagaRunner runner;
     private final Duration inlineBudget;
 
-    public RequestPayment(BookingStore bookings, SagaStore sagas, OutboxWriter outbox,
+    public RequestPayment(BookingStore bookings, SagaStore sagas, CancelledShowStore shows, OutboxWriter outbox,
             PlatformTransactionManager transactions, SagaRunner runner,
             @Value("${booking.saga.inline-budget:3s}") Duration inlineBudget) {
         this.bookings = bookings;
         this.sagas = sagas;
+        this.shows = shows;
         this.outbox = outbox;
         this.tx = new TransactionTemplate(transactions);
         this.runner = runner;
@@ -79,6 +82,9 @@ public class RequestPayment {
                 .orElseThrow(() -> new ApiException(404, "BOOKING_NOT_FOUND"));
         if (b.paymentRequestedAt() != null) {
             return false;
+        }
+        if (shows.contains(b.showId())) {
+            throw new ApiException(409, "SHOW_CANCELLED");
         }
         Code code = BookingMachine.decide(b.status(), Trigger.PAY, b.facts());
         if (!code.isMove()) {

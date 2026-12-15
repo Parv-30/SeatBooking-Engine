@@ -47,6 +47,7 @@ export function payFailure(error: ApiError): { unsent: boolean; text: string } {
   if (unsure(error)) return { unsent: true, text: "" };
   const text = error.code === "PAY_BY_EXPIRED" ? "The time to pay has passed."
     : error.code === "INVALID_CARD_TOKEN" ? "Check the card details."
+    : error.code === "SHOW_CANCELLED" ? "This show was cancelled, so payment is closed."
     : error.code === "BOOKING_NOT_PAYABLE" ? "" : FAILED;
   return { unsent: false, text };
 }
@@ -81,26 +82,28 @@ export function waitingOf(phase: Phase): { title: string; text: string } | null 
 export function outcomeOf(booking: Booking): { title: string; text: string } | null {
   const amount = formatPaise(booking.refund?.amountPaise ?? booking.amountPaise);
   const late = booking.refund?.status === "FAILED_ESCALATED" ? " It is delayed, and our team is on it." : "";
+  const off = booking.showCancelled ? "The show was cancelled" : null;
   switch (phaseOf(booking)) {
     case "failed":
+      if (off) return { title: off, text: "Nothing was charged." };
       return booking.status === "FAILED_PAYMENT"
         ? { title: "The payment did not go through", text: "Nothing was charged, and your seats have been let go." }
         : { title: "Those seats could not be reserved", text: "Nothing was charged." };
-    case "expired": return { title: "The time to pay ran out", text: "Nothing was charged." };
+    case "expired": return { title: off ?? "The time to pay ran out", text: "Nothing was charged." };
     case "refunding":
       return {
-        title: "We could not give you these seats",
+        title: off ?? "We could not give you these seats",
         // without a refund the server has not said that the card was charged
         text: booking.status === "COMPENSATING" && !booking.refund
           ? "If your card was charged, the full amount comes back." : `${amount} is going back to your card.${late}`,
       };
     case "refunded":
-      return { title: "We could not give you these seats", text: `${amount} has gone back to your card.` };
+      return { title: off ?? "We could not give you these seats", text: `${amount} has gone back to your card.` };
     case "cancelled": {
       const status = booking.refund?.status;
       const text = !status ? "There is nothing to pay."
         : status === "SETTLED" ? `${amount} has gone back to your card.` : `${amount} is going back to your card.${late}`;
-      return { title: "This booking was cancelled", text };
+      return { title: (booking.refund?.feePaise === 0 && off) || "This booking was cancelled", text };
     }
     default: return null;
   }

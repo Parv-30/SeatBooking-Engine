@@ -149,6 +149,7 @@ Under the dev server only: if nothing answers at the gateway's address, the page
 - A ticket is a stub in two parts: the code, which is kept, and a counterfoil below the punched line, which tears off. The code is dark on light in both themes.
 - My bookings starts with what is not finished, then upcoming shows in show order, then everything else as rows. A row says where it stands in words; its colour only repeats that.
 - Cancel shows the refund share, the amount and the fee as Booking quotes them, before the confirm button. The site does no sum of its own.
+- A cancelled show is said plainly: the seat page says "This show was cancelled", and My bookings and checkout say "Show cancelled" with the full refund, never a fee. A cancel that cost a fee before the show was cancelled still reads as the customer's own.
 
 ## Attribution and images
 

@@ -86,3 +86,15 @@ test("an answer that arrives after the panel was closed is dropped", async () =>
   await open;
   expect(h.view()).toEqual({ step: "closed", note: "" });
 });
+
+test.each(["quote", "cancel"])("SHOW_CANCELLED at %s says the full amount comes back and reads again", async (where) => {
+  const h = where === "quote"
+    ? harness([refused("SHOW_CANCELLED")])
+    : harness([quoteOf(1)], [refused("SHOW_CANCELLED")]);
+  await h.flow.open();
+  if (where === "cancel") await h.flow.confirm();
+  expect(h.deps.stale).toHaveBeenCalled();
+  expect(h.view()).toEqual({
+    step: "closed", note: "This show was cancelled. You do not need to cancel: the full amount comes back.",
+  });
+});

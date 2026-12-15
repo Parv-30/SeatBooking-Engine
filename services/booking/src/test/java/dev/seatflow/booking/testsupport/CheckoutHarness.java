@@ -164,6 +164,8 @@ public final class CheckoutHarness implements AutoCloseable {
     public void deliver(org.apache.kafka.clients.consumer.ConsumerRecord<String, byte[]> record) {
         if (record.topic().equals("seat.events")) {
             app.getBean(dev.seatflow.booking.app.SeatEventConsumer.class).on(record);
+        } else if (record.topic().equals("catalog.events")) {
+            app.getBean(dev.seatflow.booking.app.CatalogEventConsumer.class).on(record);
         } else {
             app.getBean(dev.seatflow.booking.app.PaymentEventConsumer.class).on(record);
         }

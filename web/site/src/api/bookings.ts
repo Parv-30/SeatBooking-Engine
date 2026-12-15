@@ -9,7 +9,7 @@ import type { Tier } from "./types";
 export interface Booking {
   bookingId: string; status: string; statusReason: string | null; showId: string; showStartsAt: string;
   seats: { seatId: string; tier: Tier; pricePaise: number }[]; amountPaise: number; currency: string;
-  reservedUntil: string | null; payBy: string | null; paymentRequested: boolean;
+  reservedUntil: string | null; payBy: string | null; paymentRequested: boolean; showCancelled?: boolean;
   refund: { status: string; amountPaise: number | null; feePaise: number | null } | null;
 }
 export interface Quote { percent: number; refundPaise: number; feePaise: number; cancellable: boolean; reason: string | null }

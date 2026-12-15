@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.seatflow.booking.testsupport.BookingStack;
 import dev.seatflow.booking.testsupport.BookingStack.Reply;
 import dev.seatflow.booking.testsupport.CheckoutHarness;
+import dev.seatflow.booking.testsupport.Events;
 import dev.seatflow.booking.ticket.TicketSigner;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +47,7 @@ class NotificationContextIT {
 
     @BeforeEach
     void freeTheSeats() {
+        h.jdbc.update("DELETE FROM cancelled_show");
         h.voidAllTickets();
     }
 
@@ -110,6 +112,22 @@ class NotificationContextIT {
             assertThat(output.getAll()).doesNotContain(ticket.path("token").asText());
         }
         assertThat(output.getAll()).doesNotContain("alice@example.test").doesNotContain("Alice Example");
+    }
+
+    @Test
+    void theContextAndTheOwnersViewSayThatTheShowWasCancelled() throws Exception {
+        UUID id = h.confirmed("hold-ctx-off", "A1");
+        String owner = BookingStack.token(CheckoutHarness.USER, "customer");
+        assertThat(read(id).path("showCancelled").asBoolean(true)).isFalse();
+
+        h.deliver(Events.showCancelled(UUID.randomUUID(), "show-1"));
+
+        assertThat(read(id).path("showCancelled").asBoolean()).isTrue();
+        Reply view = BookingStack.call(h.app, "GET", "/v1/bookings/" + id, owner, null, null);
+        assertThat(view.status()).as(view.body()).isEqualTo(200);
+        assertThat(JSON.readTree(view.body()).path("showCancelled").asBoolean()).isTrue();
+        Reply list = BookingStack.call(h.app, "GET", "/v1/bookings", owner, null, null);
+        assertThat(list.body()).contains("\"showCancelled\":true");
     }
 
     @Test

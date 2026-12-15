@@ -10,7 +10,8 @@ import java.util.UUID;
  */
 public record BookingContext(UUID bookingId, String status, String contactName, String contactEmail, String showId,
         Instant showStartsAt, String venueTz, String movieTitle, String venueName, String screenName, List<Seat> seats,
-        long amountPaise, Long refundPaise, Long feePaise, List<Ticket> tickets) {
+        long amountPaise, Long refundPaise, Long feePaise, boolean showCancelled,
+        List<Ticket> tickets) {
 
     public record Seat(String seatId, String tier) {
     }

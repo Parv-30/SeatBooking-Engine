@@ -52,7 +52,8 @@ class ConsumerDlqIT {
         try (Admin admin = Admin.create(Map.of("bootstrap.servers", KAFKA.getBootstrapServers()))) {
             List<NewTopic> topics = new ArrayList<>();
             for (String topic : List.of("payment.events", "seat.events", "booking-service-payment.dlq",
-                    "booking-service-seat.dlq")) {
+                    "booking-service-seat.dlq",
+                    "catalog.events", "booking-service-catalog.dlq")) {
                 topics.add(new NewTopic(topic, 1, (short) 1));
             }
             admin.createTopics(topics).all().get();
@@ -127,6 +128,16 @@ class ConsumerDlqIT {
         assertThat(h.jdbc.queryForList("SELECT DISTINCT consumer FROM processed_event", String.class))
                 .contains("booking-service-payment", "booking-service-seat");
         h.voidAllTickets();
+    }
+
+    @Test
+    void theRealListenerRecordsACancelledShow() throws Exception {
+        publish(Events.showCancelled(UUID.randomUUID(), "show-kafka"));
+
+        await("cancelled_show", Duration.ofSeconds(60), () -> h.jdbc.queryForObject(
+                "SELECT count(*) FROM cancelled_show WHERE show_id = 'show-kafka'", Integer.class) == 1);
+        assertThat(h.jdbc.queryForList("SELECT DISTINCT consumer FROM processed_event", String.class))
+                .contains("booking-service-catalog");
     }
 
     @Test

@@ -8,7 +8,7 @@ import java.util.UUID;
 /** What the owner sees of a booking. Amounts are integer paise; nothing here is PII or card data. */
 public record BookingView(UUID bookingId, String status, String statusReason, String showId, Instant showStartsAt,
         List<Seat> seats, long amountPaise, String currency, Instant reservedUntil, Instant payBy, Refund refund,
-        boolean paymentRequested) {
+        boolean paymentRequested, boolean showCancelled) {
 
     public record Seat(String seatId, String tier, long pricePaise) {
     }
@@ -20,6 +20,7 @@ public record BookingView(UUID bookingId, String status, String statusReason, St
         Refund refund = d.refundStatus() == null ? null : new Refund(d.refundStatus(), d.refundPaise(), d.feePaise());
         return new BookingView(d.bookingId(), d.status(), d.statusReason(), d.showId(), d.showStartsAt(),
                 d.seats().stream().map(s -> new Seat(s.seatId(), s.tier(), s.pricePaise())).toList(),
-                d.amountPaise(), d.currency(), d.reservedUntil(), d.payBy(), refund, d.paymentRequested());
+                d.amountPaise(), d.currency(), d.reservedUntil(), d.payBy(), refund, d.paymentRequested(),
+                d.showCancelled());
     }
 }

@@ -20,6 +20,7 @@ interface Deps {
 
 const CHANGED = "The refund changed while you were deciding. Check it again.";
 const GONE = "This booking can no longer be cancelled.";
+const SHOW_OFF = "This show was cancelled. You do not need to cancel: the full amount comes back.";
 const SILENT = "No answer yet. Confirm again. It will not cancel twice.";
 
 const failureOf = (cause: unknown) => (cause instanceof ApiError ? cause : new ApiError(-1, "BUG", {}));
@@ -38,9 +39,9 @@ export function cancelFlow(deps: Deps) {
   /** True when the refusal is dealt with here, whatever was being asked. */
   function refused(error: ApiError): boolean {
     if (error.status === 401) deps.signIn();
-    else if (error.code === "NOT_CANCELLABLE") {
+    else if (error.code === "NOT_CANCELLABLE" || error.code === "SHOW_CANCELLED") {
       deps.stale();
-      close(GONE);
+      close(error.code === "SHOW_CANCELLED" ? SHOW_OFF : GONE);
     } else return false;
     return true;
   }

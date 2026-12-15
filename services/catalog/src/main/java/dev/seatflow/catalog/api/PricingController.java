@@ -24,7 +24,7 @@ public class PricingController {
             String screenName) {}
 
     private record Head(long version, Instant startsAt, Instant cutoff, String venueTz, String screenId,
-            String movieTitle, String venueName, String screenName) {}
+            String movieTitle, String venueName, String screenName, boolean cancelled) {}
 
     private final JdbcTemplate jdbc;
     private final Clock clock;
@@ -43,11 +43,12 @@ public class PricingController {
     public Pricing pricing(@PathVariable("showId") String showId) {
         UUID id = parse(showId);
         Head head = jdbc.query("SELECT s.show_version, s.starts_at, s.booking_cutoff, v.timezone, s.screen_id, "
-                + "m.title, v.name, sc.name FROM show s JOIN movie m ON m.movie_id = s.movie_id "
+                + "m.title, v.name, sc.name, s.cancelled_at IS NOT NULL FROM show s JOIN movie m ON m.movie_id = s.movie_id "
                 + "JOIN screen sc ON sc.screen_id = s.screen_id JOIN venue v ON v.venue_id = sc.venue_id "
                 + "WHERE s.show_id = ?",
                 (rs, i) -> new Head(rs.getLong(1), rs.getTimestamp(2).toInstant(), rs.getTimestamp(3).toInstant(),
-                        rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7), rs.getString(8)), id)
+                        rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7), rs.getString(8),
+                        rs.getBoolean(9)), id)
                 .stream().findFirst().orElseThrow(() -> new ApiException(404, "SHOW_NOT_FOUND"));
         Map<String, Long> tiers = new HashMap<>();
         jdbc.query("SELECT tier, price_paise FROM show_price WHERE show_id = ?",
@@ -55,7 +56,8 @@ public class PricingController {
         Map<String, String> seats = new LinkedHashMap<>();
         jdbc.query("SELECT seat_id, tier FROM seat_template WHERE screen_id = ? ORDER BY row_label, seat_number",
                 (RowCallbackHandler) rs -> seats.put(rs.getString(1), rs.getString(2)), head.screenId());
-        return new Pricing(head.version(), status(clock.instant(), head.cutoff()), head.startsAt(), head.venueTz(),
+        String status = head.cancelled() ? "CANCELLED" : status(clock.instant(), head.cutoff());
+        return new Pricing(head.version(), status, head.startsAt(), head.venueTz(),
                 "INR", tiers, seats, head.movieTitle(), head.venueName(), head.screenName());
     }
 

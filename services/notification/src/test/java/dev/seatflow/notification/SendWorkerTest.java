@@ -16,6 +16,14 @@ class SendWorkerTest {
     }
 
     @Test
+    void aConfirmationOfACancelledShowIsNotWanted() {
+        assertThat(SendWorker.wanted(NotificationKind.CONFIRMED, "CONFIRMED", false)).isTrue();
+        assertThat(SendWorker.wanted(NotificationKind.CONFIRMED, "CONFIRMED", true)).isFalse();
+        assertThat(SendWorker.wanted(NotificationKind.CANCELLED, "CANCELLED", true)).isTrue();
+        assertThat(SendWorker.wanted(NotificationKind.REFUND_SETTLED, "CANCELLED", true)).isTrue();
+    }
+
+    @Test
     void onlyARefusalOfTheMailboxGivesAMailUp() throws Exception {
         assertThat(SendWorker.recipientRefused(refusal(550, "550 5.1.1 no such user"))).isTrue();
         // Gmail's quota and policy answers are about the sender: the mail waits
