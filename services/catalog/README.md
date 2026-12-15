@@ -27,6 +27,8 @@ flowchart LR
 | `GET /internal/v1/shows/{showId}/pricing` | Booking only |
 | `GET /admin/v1/catalog/screens` | admin |
 | `POST /admin/v1/catalog/shows` | admin, sign-in under 5 min old |
+| `GET /admin/v1/catalog/shows?date=` | admin: the day's shows that have not started, cancelled ones marked |
+| `POST /admin/v1/catalog/shows/{showId}/cancel` | admin, sign-in under 5 min old, `Idempotency-Key`, `{"reasonCode"}` |
 
 Public means GET and HEAD without a token.
 
@@ -47,8 +49,11 @@ for a different show is refused. Every tier of the screen needs a price. The sta
 within 60 days, and no two shows of a screen may start within 3 hours of each other; the seeder follows the same rule under
 the same per-screen database lock.
 
-**Shows are not edited.** `show_version` stays 1. Cancel and reschedule are not built (cancel is planned, see
-[the plan](../../docs/plans/2026-12-14-cancel-show.md)).
+**Shows are not edited, but one can be cancelled.** Cancelling sets `cancelled_at`, moves `show_version` to 2 and writes
+`ShowCancelled` through the outbox; it is refused with `SHOW_STARTED` once the show has begun. Repeating it changes nothing
+and sends the event again, which is how an operator resends a lost one; the republish also sends a cancelled show as
+cancelled. Public lists drop it, its detail says `cancelled`, and pricing answers `CANCELLED`. A cancelled show still
+counts for the 3 hour gap of its screen. Reschedule is not built (cancel, then add a show).
 
 **Search is Postgres full-text on the title.** A separate search engine is not needed at this size.
 

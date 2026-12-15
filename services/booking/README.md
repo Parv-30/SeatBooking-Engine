@@ -9,7 +9,7 @@ orchestrator of the checkout saga and never calls the payment provider itself.
 flowchart TB
   C["Customer"] --> API["REST API"]
   API --> M["BookingMachine (pure) and BookingStore (only writer of status)"]
-  Cons["Consumers: payment.events, seat.events"] --> M
+  Cons["Consumers: payment.events, seat.events, catalog.events (ShowCancelled)"] --> M
   Sweeps["Sweeps: saga, deadline, missing event, refund obligation"] --> M
   M --> PG[("booking, booking_seat, saga_state, ticket, outbox, processed_event")]
   Sweeps --> Seat["Seat: reserve, confirm, release"]
@@ -58,6 +58,7 @@ A worker that lost its lease can write nothing: the lease owner is checked on ev
 | saga | due steps: reserve, start payment, confirm, release |
 | deadlines | seat flag 45 s before the reservation ends, unknown-payment deadline, unpaid expiry, reserve deadline |
 | missing events | asks Payment 60 s after a payment request with no outcome; re-drives a confirm older than 10 s |
+| show cancelled | bookings of a show in `cancelled_show`: unpaid expires, paid is compensated, confirmed is cancelled at 100% with no fee (trigger `SHOW_CANCELLED`) |
 | refund obligation | bookings owed a refund and untouched for 60 s: reads Payment and writes the request again if it has none |
 
 ## Decisions

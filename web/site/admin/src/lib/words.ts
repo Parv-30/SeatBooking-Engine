@@ -12,6 +12,8 @@ const WORDS: Record<string, string> = {
   SCREEN_NOT_FOUND: "That screen is no longer there. Reload the page and pick again.",
   SCREEN_BUSY: "That screen has a show within three hours of this time.",
   START_OUT_OF_RANGE: "Pick a time after the booking cutoff and within 60 days.",
+  SHOW_STARTED: "That show has already started, so it cannot be cancelled.",
+  SHOW_NOT_FOUND: "That show is no longer there. Refresh the list.",
   INVALID_PRICES: "Give a price between ₹1 and ₹100,000 for every tier.",
   TOO_MANY_REQUESTS: "Too many requests. Wait a moment.",
   UNREACHABLE: "Nothing answered. Try again in a moment.",

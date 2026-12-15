@@ -3,7 +3,7 @@
 Date: 2026-12-06
 Status: Revision 4. Revision 3 (adds review 2: two-stage Redis-to-Postgres handoff, global Redis generation, audit chain keys and gap handling, admission lease, idempotent seat confirmation, seat release at cancel decision) was the approved baseline for the Foundation sub-project.
 Revision 4 (2026-12-07, owner decisions for sub-project 3): the Ledger is a separate payment provider (API key, signed webhooks) instead of a shared-event dependency; direct browser tokenization; slab boundaries; hold kept on transient reserve failure; shared fixtures instead of Pact; two-step cancel. Detail: RFC 0002.
-Scope cut (owner, 2026-12-07): card payments only (no wallet), no Ledger admin screens or customer names in the Ledger, no door scanning, no admin single-booking cancel, no top-up refund, no show cancel or reschedule, no standalone Ledger load test, network chaos tests only in sub-project 8. See `docs/deferred-scope.md`.
+Scope cut (owner, 2026-12-07): card payments only (no wallet), no Ledger admin screens or customer names in the Ledger, no door scanning, no admin single-booking cancel, no top-up refund, no show reschedule (show cancel was brought back on 2026-12-14), no standalone Ledger load test, network chaos tests only in sub-project 8. See `docs/deferred-scope.md`.
 Working name: **SeatFlow**
 
 ## 1. Purpose and success criteria
@@ -117,7 +117,7 @@ Refund states (on the `refund` record, separate from the booking): `REQUESTED`, 
 - Duplicate or reordered events: inbox dedupe, conditional updates, `ownership_version` checks. A delayed cancel can never free a seat that now belongs to another booking.
 - Service crash mid-saga: recovery sweep resumes from persisted `saga_state`.
 - Redis data loss, restart or failover: the generation bump invalidates old holds; reservations already in Postgres are unaffected; users with a lost hold are told it expired before any payment starts.
-- Show changes: show cancel and reschedule are deferred (`docs/deferred-scope.md`); a show on sale is not changed. Catalog still owns `show_version`, and Seat Service still applies it to `show_state` and rejects an outdated `showVersion` in `ReserveSeats` (the booking fails as seats unavailable).
+- Show changes: reschedule is deferred (`docs/deferred-scope.md`); a show on sale is not changed except that an admin may cancel it (2026-12-14): Catalog publishes `ShowCancelled`, Seat refuses further holds and reserves, and Booking moves each live booking down an existing path (B9, B12 or B17) with a 100% refund. Catalog still owns `show_version`, and Seat Service still applies it to `show_state` and rejects an outdated `showVersion` in `ReserveSeats` (the booking fails as seats unavailable).
 
 ## 5. Cancellation and refund policy
 
@@ -132,7 +132,7 @@ Default slabs (stored as versioned data, admin-editable):
 
 At exactly 48 hours or 12 hours before the show the refund is 75%; at exactly 4 hours it is 50%.
 
-Exception with a 100% automatic refund: payment taken but seats could not be confirmed. Only the customer cancels a booking; admin cancel and show cancellation are deferred (`docs/deferred-scope.md`).
+Two exceptions with a 100% refund and no fee: payment taken but seats could not be confirmed, and a show cancelled by an admin (every live booking of it). Only the customer cancels a single booking; admin single-booking cancel is deferred (`docs/deferred-scope.md`).
 
 Rules:
 - Money is integer paise. `refund = floor(amountPaise * slabPercent / 100)`; the remainder is the cancellation fee.

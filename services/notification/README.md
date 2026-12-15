@@ -29,6 +29,9 @@ sequenceDiagram
 
 Kinds: `CONFIRMED`, `FAILED`, `EXPIRED`, `COMPENSATING`, `CANCELLED`, `REFUNDED`, `REFUND_SETTLED`.
 
+When Booking says the show was cancelled, a `CONFIRMED` mail is closed unsent, and the `CANCELLED` mail (fee 0) says the
+show was cancelled and names no fee, as do the `FAILED`, `EXPIRED` and `COMPENSATING` mails.
+
 ## Decisions
 
 **The consumer only records.** Sending is a separate worker, so a slow or dead mail server never stalls a Kafka partition.

@@ -142,7 +142,7 @@ number straight to the card simulator, so no SeatFlow service ever sees it.
 | Service | Language | Owns |
 |---|---|---|
 | [Gateway](services/gateway/README.md) | Java | the browser's single door: token check, routing, rate limit, correlation id, CORS |
-| [Catalog](services/catalog/README.md) | Java | movies (TMDB), venues, shows, prices, public browse and search, admin add-show |
+| [Catalog](services/catalog/README.md) | Java | movies (TMDB), venues, shows, prices, public browse and search, admin add-show and cancel-show |
 | [Waiting Room](services/waiting-room/README.md) | Go | the queue for hot shows and the signed admission tokens |
 | [Seat](services/seat/README.md) | Go | holds, fencing, seat ownership in Postgres, the live seat feed |
 | [Booking](services/booking/README.md) | Java | booking state machine, checkout and cancel sagas, signed tickets, recovery sweeps |
@@ -336,6 +336,11 @@ sequenceDiagram
   P-->>B: RefundSettled (Kafka)
 ```
 
+**A cancelled show.** An admin can cancel a show until it starts. Catalog publishes `ShowCancelled`; Seat refuses new holds and
+reserves, and Booking moves each live booking of that show down a path that already exists: an unpaid one expires, a
+paid-but-unconfirmed one is compensated, a confirmed one is cancelled with a decision of 100% and no fee. The refund is the
+ordinary one (key `refund:{bookingId}`). A customer who had already cancelled on the slabs keeps that decision.
+
 **Choice and rejected.** "Save, then free": the decision is committed, the seat is released at once, and the refund runs as
 its own tracked state machine. Making the release wait for the refund was rejected, because a stuck refund would keep a
 seat off sale.
@@ -371,7 +376,7 @@ flowchart LR
 | `booking.events` | bookingId | Booking | Seat, Payment, Notification, Audit |
 | `seat.events` | showId | Seat | Booking, Audit |
 | `payment.events` | paymentId | Payment | Booking, Notification, Audit |
-| `catalog.events` | showId | Catalog | Seat, Audit |
+| `catalog.events` | showId | Catalog | Seat, Booking (`ShowCancelled`), Audit |
 | `admin.actions` | target id | services with admin actions | Audit |
 
 Every event uses one [envelope](libs/events/schema/envelope.v1.json) with `eventId`, `aggregateSeq`, `causationId`,
@@ -525,8 +530,8 @@ starts the stack in Compose and runs the browser flows. The end-to-end suite is 
 | Logs, traces, metrics, dashboard, alerts | built |
 | Catalog and Gateway | built |
 | Customer website, with sign-up, email verification and password reset | built |
-| Admin console: audit search, booking trace, payment against ledger, stuck refunds, refund rules, adding a show | built |
-| Admin cancels a show, with full refunds | **next** ([plan](docs/plans/2026-12-14-cancel-show.md)) |
+| Admin console: audit search, booking trace, payment against ledger, stuck refunds, refund rules, adding and cancelling a show | built |
+| Admin cancels a show, with full refunds ([plan](docs/plans/2026-12-14-cancel-show.md)) | built; its end-to-end case is written but has not run |
 | Failure tests with Toxiproxy (Redis loss, Kafka outage, payment timeout, crash mid-checkout) | **next** |
 | The 10,000-user load test with published results | **next** |
 
