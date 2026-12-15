@@ -1032,16 +1032,18 @@ func TestRefusedRestoreIsLoggedAndResynced(t *testing.T) {
 	}
 }
 
-// When COMMIT fails the booking may exist: the hold must stay RESERVING, neither
-// restored nor aborted.
-func TestUnknownCommitLeavesTheHoldReserving(t *testing.T) {
-	f := newFX(t, 30)
+// When COMMIT fails the booking may or may not exist (RFC 0001 erratum 7). The hold is put
+// back to HELD at its ORIGINAL expiry (never extended) so a retry finds it in both worlds.
+func TestUnknownCommitNotAppliedRestoresTheHoldAtItsOriginalExpiry(t *testing.T) {
+	// A short RESERVING TTL stands for Booking's retry arriving later than it.
+	f := newFX(t, 30, func(c *reserve.Config) { c.ReservingTTL = 300 * time.Millisecond })
 	ctx := context.Background()
 	h := f.mustHold("u1", "A1", "A2")
+	expiresAt := f.rdb.HGet(ctx, f.recKey(h), "expiresAt").Val()
 	fd := &recFeed{}
 	svc := f.svcWithFeed(fd)
 	svc.Hooks.BeforeCommit = func(ctx context.Context) error {
-		// Kill the reserve transaction's connection so that COMMIT itself fails.
+		// Kill the reserve transaction's connection so that COMMIT itself fails: nothing is committed.
 		var killed int
 		err := f.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE pg_terminate_backend(pid, 5000))
 			FROM pg_stat_activity WHERE datname = current_database() AND usename = current_user
@@ -1057,9 +1059,130 @@ func TestUnknownCommitLeavesTheHoldReserving(t *testing.T) {
 	if !strings.Contains(e.Message, "outcome unknown") {
 		t.Fatalf("not the unknown-commit branch: %v", e)
 	}
-	f.assertStillReserving(h)
+	f.assertHeldAtOriginalExpiry(h, expiresAt)
+	if f.rowsOf(bk) != 0 {
+		t.Fatal("rows exist although the commit did not happen")
+	}
 	if fd.resyncs.Load() != 0 {
 		t.Fatal("feed resynced for an unknown commit")
+	}
+	time.Sleep(700 * time.Millisecond) // past the RESERVING TTL
+	f.assertHeldAtOriginalExpiry(h, expiresAt)
+	// Nobody else can take the seats while the hold lives.
+	if _, r := f.hold("u2", "A2"); r.OK || r.Err != "SEAT_HELD" {
+		t.Fatalf("u2 on A2: %+v, want SEAT_HELD", r)
+	}
+	// The retry commits normally (the hook is gone: the connection is healthy).
+	svc.Hooks.BeforeCommit = nil
+	res, err := svc.Reserve(ctx, f.req(h, bk))
+	if err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if res.Replayed || len(res.Seats) != 2 || f.rowsOf(bk) != 2 {
+		t.Fatalf("retry result %+v rows %d", res, f.rowsOf(bk))
+	}
+	if st := f.rdb.HGet(ctx, f.recKey(h), "state").Val(); st != "RESERVED" {
+		t.Fatalf("state %q, want RESERVED", st)
+	}
+	f.assertConsistent(bk, 2)
+}
+
+// COMMIT landed but its answer was lost. The hold is HELD again and the seats are owned in
+// Postgres: nobody else may hold them, and the replay answers idempotently.
+func TestUnknownCommitAppliedKeepsSeatsTakenAndReplaysIdempotently(t *testing.T) {
+	f := newFX(t, 30, func(c *reserve.Config) { c.ReservingTTL = 300 * time.Millisecond })
+	ctx := context.Background()
+	h := f.mustHold("u1", "B1", "B2")
+	svc := f.svcWithFeed(&recFeed{})
+	svc.Hooks.AfterCommitUnknown = func(context.Context) error { return errors.New("connection lost after commit") }
+	bk := newBooking()
+	_, err := svc.Reserve(ctx, f.req(h, bk))
+	e := f.wantCode(err, http.StatusServiceUnavailable, "DB_UNAVAILABLE")
+	if !strings.Contains(e.Message, "outcome unknown") {
+		t.Fatalf("not the unknown-commit branch: %v", e)
+	}
+	if f.rowsOf(bk) != 2 {
+		t.Fatalf("rows %d, want 2 (the commit landed)", f.rowsOf(bk))
+	}
+	time.Sleep(700 * time.Millisecond) // past the RESERVING TTL: the retry is "late"
+	for _, seat := range []string{"B1", "B2"} {
+		if _, r := f.hold("u2", seat); r.OK || r.Err != "SEAT_HELD" {
+			t.Fatalf("u2 on %s: %+v, want SEAT_HELD", seat, r)
+		}
+	}
+	svc.Hooks.AfterCommitUnknown = nil
+	res, err := svc.Reserve(ctx, f.req(h, bk))
+	if err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	if !res.Replayed || len(res.Seats) != 2 {
+		t.Fatalf("replay result %+v", res)
+	}
+	for _, seat := range []string{"B1", "B2"} {
+		if _, r := f.hold("u2", seat); r.OK {
+			t.Fatalf("u2 got %s after the replay", seat)
+		}
+	}
+	f.assertConsistent(bk, 2)
+}
+
+// The replay alone (no probe) must finish the job when the commit landed and the hold is HELD.
+func TestReplayAfterUnknownCommitFinishesRedisWithoutTheProbe(t *testing.T) {
+	f := newFX(t, 30)
+	ctx := context.Background()
+	h := f.mustHold("u1", "A5")
+	svc := f.svcWithFeed(&recFeed{})
+	bk := newBooking()
+	if _, err := svc.Reserve(ctx, f.req(h, bk)); err != nil {
+		t.Fatal(err)
+	}
+	// Put Redis back the way an unknown commit leaves it: hold present and HELD, rows committed.
+	f.rdb.HSet(ctx, f.recKey(h), "state", "HELD")
+	res, err := svc.Reserve(ctx, f.req(h, bk))
+	if err != nil || !res.Replayed {
+		t.Fatalf("replay: %+v %v", res, err)
+	}
+	if _, r := f.hold("u2", "A5"); r.OK {
+		t.Fatal("u2 got C1")
+	}
+	f.assertConsistent(bk, 1)
+}
+
+// assertConsistent checks one booking's Postgres rows, history and outbox after any mix of attempts.
+func (f *fx) assertConsistent(bk string, seats int64) {
+	f.t.Helper()
+	if n := f.q1(`SELECT count(*) FROM seat_booking WHERE booking_id=$1 AND status='PENDING_PAYMENT'`, bk); n != seats {
+		f.t.Fatalf("pending rows %d, want %d", n, seats)
+	}
+	if n := f.q1(`SELECT count(*) FROM seat_hold_history WHERE booking_id=$1 AND transition='RESERVED'`, bk); n != seats {
+		f.t.Fatalf("RESERVED history rows %d, want %d", n, seats)
+	}
+	if n := f.q1(`SELECT count(*) FROM seat_hold_history h JOIN seat_booking b USING (show_id, seat_id, booking_id, ownership_version) WHERE h.booking_id=$1`, bk); n != seats {
+		f.t.Fatalf("history rows matching ownership_version %d, want %d", n, seats)
+	}
+	if n := f.q1(`SELECT count(*) FROM outbox WHERE body->'payload'->>'bookingId' = $1 AND body->>'type' = 'SeatsReserved'`, bk); n != 1 {
+		f.t.Fatalf("SeatsReserved events %d, want 1", n)
+	}
+	if n := f.q1(`SELECT count(*) FROM (SELECT show_id, seat_id FROM seat_booking GROUP BY 1,2 HAVING count(*) > 1) d`); n != 0 {
+		f.t.Fatalf("%d seats owned twice", n)
+	}
+}
+
+// assertHeldAtOriginalExpiry: HELD, and every key still ends at the hold's own expiry (never extended).
+func (f *fx) assertHeldAtOriginalExpiry(h held, expiresAt string) {
+	f.t.Helper()
+	ctx := context.Background()
+	if st := f.rdb.HGet(ctx, f.recKey(h), "state").Val(); st != "HELD" {
+		f.t.Fatalf("state %q, want HELD", st)
+	}
+	if got := f.rdb.HGet(ctx, f.recKey(h), "expiresAt").Val(); got != expiresAt {
+		f.t.Fatalf("expiresAt %s, want the original %s", got, expiresAt)
+	}
+	for _, s := range h.seats {
+		ttl := f.rdb.PTTL(ctx, f.seatKey(s)).Val()
+		if ttl <= 4*time.Minute || ttl > 5*time.Minute {
+			f.t.Fatalf("seat %s ttl %v, want the rest of the original 5 minutes", s, ttl)
+		}
 	}
 }
 

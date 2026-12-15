@@ -16,7 +16,8 @@
 //     commit a definitive failure calls gate.AbortReserving; a transient one (a
 //     503, or a transport error from ToReserving) calls gate.RestoreHeld, so the
 //     hold is HELD again with its original expiry (RFC 0001 amendment 1). Both
-//     are best effort; the RESERVING TTL is the backstop. After commit nothing is undone: Postgres is the
+//     are best effort; the RESERVING TTL is the backstop. A commit whose outcome is
+//     unknown also calls gate.RestoreHeld (RFC 0001 erratum 7). After commit nothing is undone: Postgres is the
 //     authority, Redis is repaired (ToReserved, else owner markers) and a retry
 //     of the same bookingId returns the stored rows (idempotent).
 //
@@ -115,6 +116,8 @@ type Hooks struct {
 	AfterToReserving func(ctx context.Context) error // crash after Redis RESERVING
 	BeforeCommit     func(ctx context.Context) error // failure just before COMMIT
 	AfterCommit      func(ctx context.Context) error // crash after COMMIT, before ToReserved
+	// AfterCommitUnknown: COMMIT succeeded, but an error here makes Reserve treat the outcome as unknown.
+	AfterCommitUnknown func(ctx context.Context) error
 }
 
 // Deps are the collaborators of a Service.
@@ -340,9 +343,14 @@ func (s *Service) Reserve(ctx context.Context, req Request) (Result, error) {
 	if err != nil {
 		switch {
 		case unknownCommit:
-			// The commit may have succeeded: neither abort nor restore (this case
-			// must stay first, the error is a 503). The retry finds the rows
-			// (idempotent) and repairs Redis, else the TTL frees the keys.
+			// The commit may or may not have happened (this case must stay first,
+			// the error is a 503). Never abort. Put the hold back to HELD at its
+			// original expiry (RFC 0001 erratum 7): the retry then finds a hold in
+			// both worlds, replays the rows when the commit landed (idempotent) or
+			// commits normally when it did not. The probe repairs Redis at once
+			// when the rows are already visible.
+			s.restore(ctx, req, gen, r1.Attempt)
+			s.probeAfterUnknownCommit(ctx, req, gen)
 		case transient(err):
 			s.restore(ctx, req, gen, r1.Attempt) // the seats stay held: nothing to resync
 		default:
@@ -361,6 +369,19 @@ func (s *Service) Reserve(ctx context.Context, req Request) (Result, error) {
 	// Stage 3: Redis RESERVED (best effort; Postgres already decided).
 	s.finishRedis(ctx, req, res, gen)
 	return res, nil
+}
+
+// probeAfterUnknownCommit reads the booking's rows after an unknown commit and, when
+// they exist, finishes Redis (RESERVED, or owner markers over the restored hold) without
+// waiting for the retry. Rows not visible prove nothing (a commit in flight may still
+// land), so nothing is changed then: the restored HELD hold and the replay decide.
+// Best effort; errors are logged.
+func (s *Service) probeAfterUnknownCommit(ctx context.Context, req Request, gen int64) {
+	res, found, err := s.existing(ctx, req)
+	if err != nil || !found {
+		return
+	}
+	s.finishRedis(ctx, req, res, gen)
 }
 
 // notHeld resolves a hold that is not in HELD state: if the booking's rows exist
@@ -605,7 +626,13 @@ func (s *Service) runTx(ctx context.Context, req Request, seats []string, gen in
 			return Result{}, false, err
 		}
 	}
-	if err := tx.Commit(tctx); err != nil {
+	err = tx.Commit(tctx)
+	if err == nil {
+		if h := s.Hooks.AfterCommitUnknown; h != nil {
+			err = h(ctx) // test: the commit landed but its answer is lost
+		}
+	}
+	if err != nil {
 		logx.FromContext(ctx).Error("commit failed, outcome unknown", "bookingId", req.BookingID, "error", err.Error())
 		return Result{}, true, &Error{Status: http.StatusServiceUnavailable, Code: "DB_UNAVAILABLE",
 			Message: "reservation outcome unknown, retry with the same bookingId", Err: err}
