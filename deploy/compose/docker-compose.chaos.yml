@@ -1,0 +1,69 @@
+# Failure (chaos) test overrides (`make test-chaos`, tests/chaos). NEVER part of the core or ledger
+# profile: it is only for a throwaway project (default sf-chaos) with its own env file, image tags and
+# host ports, so it can sit beside the normal `seatflow` stack without touching it.
+#
+# Same test-only switches as docker-compose.e2e.yml (seat-cli seed-show, simulator scenarios, a high
+# tokenize limit, the provider API on loopback for reconcile), the shows of tests/chaos/pricing-chaos.json,
+# and no automatic restart for the containers the tests kill: the test decides when a killed service
+# comes back, so the downtime is part of the scenario and not a race with Docker's restart policy.
+services:
+  postgres:
+    ports: !override
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-35432}:5432"
+
+  redis:
+    restart: "no"
+    ports: !override
+      - "127.0.0.1:${REDIS_HOST_PORT:-36379}:6379"
+
+  kafka:
+    restart: "no"
+    environment:
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:19092,EXTERNAL://localhost:${KAFKA_HOST_PORT:-39094}
+    ports: !override
+      - "127.0.0.1:${KAFKA_HOST_PORT:-39094}:9092"
+
+  seat:
+    image: sf-chaos/seat:chaos
+    restart: "no"
+    environment:
+      SEAT_DEV_SEED: "1"
+
+  waiting-room:
+    image: sf-chaos/waiting-room:chaos
+
+  audit:
+    image: sf-chaos/audit:chaos
+
+  booking:
+    image: sf-chaos/booking:chaos
+    restart: "no"
+    environment:
+      BOOKING_PRICING_FIXTURE: /chaos/pricing-fixture.json
+    volumes:
+      - ../../tests/chaos/pricing-chaos.json:/chaos/pricing-fixture.json:ro
+
+  payment:
+    image: sf-chaos/payment:chaos
+    restart: "no"
+
+  catalog:
+    image: sf-chaos/catalog:chaos
+
+  notification:
+    image: sf-chaos/notification:chaos
+
+  gateway:
+    image: sf-chaos/gateway:chaos
+
+  ledger-service:
+    image: sf-chaos/ledger-service:chaos
+    ports:
+      - "127.0.0.1:${RECONCILE_LEDGER_HOST_PORT:-37097}:8080"
+
+  gateway-simulator:
+    image: sf-chaos/gateway-simulator:chaos
+    environment:
+      SIM_SCENARIO_HEADER_ENABLED: "true"
+      SIM_TOKENIZE_PER_MINUTE: "60000"
+      SIM_TOKENIZE_BURST: "2000"
