@@ -88,11 +88,18 @@ atomically. Amounts are recomputed here, not trusted from the event.
 **Admin reads are audited** (`AdminViewed`) before they are answered. The money view asks the provider only until the first
 answer that is not clean, and reports that side as unavailable instead of guessing.
 
-## Known limit
+## Charge worker
 
-The charge worker processes the payments it claims one after another. In the 500-user load run, with one replica, that gave
-about 6 captures per second and a pay-to-confirmed p99 of 40 s. It was not profiled or tuned. See
-[the report](../../loadtest/results/2026-12-13-checkout.md).
+The worker claims due payments with a lease and charges them on a bounded pool (`PAYMENT_WORKER_THREADS`, default 8;
+`PAYMENT_WORKER_BATCH`, default 16, at most 3 times the threads). The pool is capped at the provider bulkhead
+(`max-concurrent-calls` 16) minus 2, so a refused call can never turn an unsent charge into an `UNKNOWN` payment. The
+lease, the idempotency key and the `UNKNOWN` reconciliation are the same as before; on shutdown, rows not yet started get
+their lease back. A full batch is followed at once by the next pass.
+
+The first load run (500 users, one thread, about 6 captures a second) took 25 s median from payment row to captured.
+In the rerun it takes 0.7 s at 500 users; at 1,000 users and in a burst it is 14 to 15 s, with provider calls of 0.2 to
+0.4 s each. Whether the thread count or the Ledger's latency is then the limit was not isolated. See
+[the 2026-12-15 report](../../loadtest/results/2026-12-15-after-fixes.md).
 
 ## Configuration
 

@@ -88,6 +88,19 @@ from one global sequence; a per-show counter would have serialised all reservati
 
 **A failed reserve keeps the hold** when nothing was committed and the failure was transient, so a retry can succeed.
 
+**A reserve finishes even if the caller hangs up.** Once `to_reserving.lua` has run, the Postgres transaction runs under
+`context.WithoutCancel` (still bounded by a 5 s timeout). Before this (RFC 0001, erratum 6), Booking's 3.5 s timeout
+cancelled the `COMMIT` during a burst; the hold stayed `RESERVING` with a 10 s TTL, Booking's retry came later, and the
+customer lost a seat nobody had taken (`HOLD_INVALID`), or another user could hold a seat Postgres already owned and lose
+at reserve (`SEAT_CONFLICT`, stopped by the primary key). A real unknown commit (connection lost during `COMMIT`) is
+unchanged. Still open: that case leaves the hold `RESERVING` for only 10 s, and restoring it to `HELD` at its original
+expiry would change the RFC table, so it waits for a decision.
+
+**Known limit (found by `make test-chaos`).** If a booking confirms while Redis is down, Seat cannot drop that user's
+`uhold:{show}:{user}` key. When Redis restarts with its data kept, the key survives with its TTL and `hold.lua` refuses the
+user a new hold on that show with `409 ACTIVE_HOLD_EXISTS` for about 7 minutes, whatever the generation. No seat is given
+away and a wiped Redis is unaffected; it is an availability limit, left as is.
+
 **The expiry sweeper skips bookings with an unknown payment** until a hard cap (15 minutes). It learns this from
 `booking.events`, not by calling Booking.
 
@@ -114,8 +127,12 @@ is [RFC 0001](../../docs/rfcs/0001-seat-ownership-and-concurrency.md).
 
 ## Measured
 
-In the 500-user checkout run, hold p99 was 170 ms against a 150 ms target (22 ms at 50 users), with no 5xx and no seat sold
-twice. See [the report](../../loadtest/results/2026-12-13-checkout.md).
+Hold p99 against the 150 ms target: 13 ms at 500 users and 80-168 ms at 1,000 users (hold only); 18.6 ms at 500 users and
+64 ms at 1,000 users in the card checkout run. Above that the laptop, not Seat, is the limit: throughput stays near 1,100
+requests a second to 10,000 users and Seat's own histogram has 99% of holds under 150 ms at 5,000 users, though Seat
+itself degrades at 10,000 (9% over 150 ms). No 5xx and no seat sold twice in any run. See
+[the hold-only report](../../loadtest/results/2026-12-15-final-load-tests.md) and
+[the checkout report](../../loadtest/results/2026-12-15-after-fixes.md).
 
 ## Configuration
 

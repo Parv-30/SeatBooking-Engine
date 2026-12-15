@@ -349,6 +349,8 @@ The sweep then repeats the confirm (Seat replays a confirm it already did with `
 
 ### 6.7 Sweeps, leases, back-off
 
+> **Amendment (2026-12-15, load test).** The claimed rows of one pass are no longer handled one after another: Payment's charge worker and Booking's saga sweep run them on a bounded pool (defaults 8 threads, batch 16, at most 3 times the threads), and a full batch is followed at once by the next pass instead of waiting for the tick. Booking's sweep is also woken after the commit that schedules a confirm step. A row that waited more than half the lease for a thread is handed back unrun (the holder clears only its own lease). Leases, `SKIP LOCKED` claims, `version` guards and idempotency keys are unchanged; the pool is capped below the provider bulkhead so a refused call never makes an unsent charge `UNKNOWN`.
+
 All sweeps claim work with `FOR UPDATE SKIP LOCKED`, lease 30 s, tick 1 s for payment and webhook work and 5 s otherwise; every state change is still guarded by `version`, so a stale lease holder is harmless. Back-off: `500 ms * 2^n`, +-25% jitter, capped at 30 s for checkout steps and 5 min for refunds, voids and webhooks. `saga_state.status=STUCK` and `saga_stuck{step}` after 5 minutes past the step deadline; it never changes the booking.
 
 | Service | Sweeps |

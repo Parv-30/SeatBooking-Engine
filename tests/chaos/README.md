@@ -1,5 +1,7 @@
 # Failure (chaos) tests
 
+[Back to the main README](../../README.md)
+
 `make test-chaos` kills things on purpose and checks the claims of project-rules.md sections 3 and 4 and of RFC 0001, 0002 and 0003.
 It runs only on its own throwaway Compose project (`sf-chaos`, env file `.tmp/chaos.env`, override
 `deploy/compose/docker-compose.chaos.yml`, host ports 3xxxx, image tags `sf-chaos/*:chaos`). The driver and the Java helper
