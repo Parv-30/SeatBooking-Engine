@@ -71,3 +71,9 @@ The owner approved it on 2026-12-14: per booking, SeatFlow's payment and refund 
 ## Real email and account pages (owner, 2026-12-14)
 
 Built: opt-in Gmail delivery (`make up-realmail`), e-mail verification, password reset and the Keycloak theme. Still open: the owner's live test of Gmail delivery; record its result here.
+
+## Seat: a genuine unknown commit at reserve (owner approved the change 2026-12-15, built)
+
+Built as RFC 0001 erratum 7 (commit `6badaf7`): when the `COMMIT` of `ReserveSeats` has an unknown outcome (connection lost during the commit), Seat puts the hold back to `HELD` at its original expiry (not extended) and, if the booking's rows are already visible, repairs Redis at once. A retry then finds the hold in both cases: it replays the rows if the commit landed, or commits normally if it did not. Tested with fault injection on real Redis and Postgres; **not** yet confirmed under a load or chaos run, because a genuine unknown commit could not be provoked on the laptop. Residual: if the commit landed and nobody retries before the hold's own expiry, the rows stay `PENDING_PAYMENT` until the expiry sweeper frees them, and a new hold on those seats loses at reserve (`SEAT_CONFLICT`, stopped by the primary key).
+
+Still open from the same finding: `finishRedis` is best effort (if both `ToReserved` and the marker repair fail after a commit, the keys fall back to the 10 s TTL and nothing repairs them; a durable fix needs a `redis_repair`-style row written in the reserve transaction, so a schema change), and `make reconcile` compares Redis to Postgres in one direction only (the checkout rerun checked the reverse by hand with a read-only query).

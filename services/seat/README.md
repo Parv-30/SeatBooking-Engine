@@ -92,9 +92,12 @@ from one global sequence; a per-show counter would have serialised all reservati
 `context.WithoutCancel` (still bounded by a 5 s timeout). Before this (RFC 0001, erratum 6), Booking's 3.5 s timeout
 cancelled the `COMMIT` during a burst; the hold stayed `RESERVING` with a 10 s TTL, Booking's retry came later, and the
 customer lost a seat nobody had taken (`HOLD_INVALID`), or another user could hold a seat Postgres already owned and lose
-at reserve (`SEAT_CONFLICT`, stopped by the primary key). A real unknown commit (connection lost during `COMMIT`) is
-unchanged. Still open: that case leaves the hold `RESERVING` for only 10 s, and restoring it to `HELD` at its original
-expiry would change the RFC table, so it waits for a decision.
+at reserve (`SEAT_CONFLICT`, stopped by the primary key). **An unknown commit restores the hold.** When `COMMIT` itself fails (connection lost, or the 5 s timeout fires during it) the
+outcome is unknown, so the hold goes back to `HELD` at its original expiry (never extended; RFC 0001 erratum 7) instead of
+staying `RESERVING` for 10 s. Seat then reads the booking's rows once: if they exist it finishes Redis at once (owner markers
+until the reservation deadline). Booking's later retry finds the hold in both worlds: rows present means an idempotent
+replay, rows absent means a normal commit. While the hold lives no other user can take the seats. If the commit landed and
+nobody retries before the hold's own expiry, the rows (`PENDING_PAYMENT`) remain until the expiry sweeper frees them.
 
 **Known limit (found by `make test-chaos`).** If a booking confirms while Redis is down, Seat cannot drop that user's
 `uhold:{show}:{user}` key. When Redis restarts with its data kept, the key survives with its TTL and `hold.lua` refuses the
