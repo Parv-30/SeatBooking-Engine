@@ -110,8 +110,11 @@ class SagaSweepParallelIT {
             assertThat(h.tickets(id)).isEqualTo(1);
             assertThat(h.events(id).stream().filter("BookingConfirmed"::equals)).hasSize(1);
         }
-        assertThat(h.seat.maxConcurrentConfirms()).as("bounded by the pool of one replica").isBetween(2, 8);
-        assertThat(replica.seat.maxConcurrentConfirms()).isBetween(2, 8);
+        assertThat(h.seat.maxConcurrentConfirms()).as("bounded by the pool of one replica").isLessThanOrEqualTo(8);
+        // How the 48 bookings split between the two replicas depends on the host: on a slow runner one replica can claim
+        // nearly all of them. So parallelism must show on the busier replica; the pool limit holds on both.
+        assertThat(replica.seat.maxConcurrentConfirms()).isLessThanOrEqualTo(8);
+        assertThat(Math.max(h.seat.maxConcurrentConfirms(), replica.seat.maxConcurrentConfirms())).isGreaterThanOrEqualTo(2);
     }
 
     @Test
