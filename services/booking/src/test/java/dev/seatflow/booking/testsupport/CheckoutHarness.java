@@ -47,10 +47,15 @@ public final class CheckoutHarness implements AutoCloseable {
     }
 
     public static CheckoutHarness start(PostgreSQLContainer postgres, String... extra) throws Exception {
+        return startWithPricing(postgres, PRICING, extra);
+    }
+
+    /** As {@link #start} with another pricing file (for example many seats). */
+    public static CheckoutHarness startWithPricing(PostgreSQLContainer postgres, String pricingJson, String... extra) throws Exception {
         StubPayment payment = StubPayment.start();
         StubSeat seat = StubSeat.start();
         Path pricing = Files.createTempFile("pricing", ".json");
-        Files.writeString(pricing, PRICING);
+        Files.writeString(pricing, pricingJson);
         List<String> args = new ArrayList<>(List.of("--booking.pricing.fixture=" + pricing,
                 "--payment.base-url=" + payment.url(), "--seat.base-url=" + seat.url(),
                 "--seatflow.security.client.token-url=" + payment.tokenUrl(),

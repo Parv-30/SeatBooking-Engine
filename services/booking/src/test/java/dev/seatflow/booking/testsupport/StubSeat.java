@@ -72,6 +72,9 @@ public final class StubSeat implements AutoCloseable {
     private volatile int dropReplies;
     private volatile long delayMillis;
     private volatile long latencyMillis;
+    private volatile long confirmLatencyMillis;
+    private final java.util.concurrent.atomic.AtomicInteger confirmsRunning = new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.concurrent.atomic.AtomicInteger confirmsMax = new java.util.concurrent.atomic.AtomicInteger();
     private HttpServer server;
 
     public StubSeat(String expectedToken) throws IOException {
@@ -151,6 +154,16 @@ public final class StubSeat implements AutoCloseable {
     /** Every reserve takes this long (after it committed), so overlapping workers would show. */
     public void reserveLatency(Duration d) {
         latencyMillis = d.toMillis();
+    }
+
+    /** Every confirm takes this long before it is answered (Seat's own work), so a slow or sequential worker shows. */
+    public void confirmLatency(Duration d) {
+        confirmLatencyMillis = d.toMillis();
+    }
+
+    /** The most confirms that were being served at one moment. */
+    public int maxConcurrentConfirms() {
+        return confirmsMax.get();
     }
 
     public void unauthorizedNext(int n) {
@@ -316,6 +329,16 @@ public final class StubSeat implements AutoCloseable {
             return;
         }
         boolean again = !confirmed.add(bookingId);
+        confirmsMax.accumulateAndGet(confirmsRunning.incrementAndGet(), Math::max);
+        try {
+            if (confirmLatencyMillis > 0) {
+                Thread.sleep(confirmLatencyMillis);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            confirmsRunning.decrementAndGet();
+        }
         Runnable meanwhile = beforeConfirmAnswer;
         beforeConfirmAnswer = null;
         if (meanwhile != null) {

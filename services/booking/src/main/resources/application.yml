@@ -102,6 +102,10 @@ booking:
     sweep:
       enabled: true
       interval-ms: 5000
+      threads: ${BOOKING_SAGA_THREADS:8}    # steps run at once per replica (one Seat or Payment call each); keep under the bulkheads and the Hikari 20
+      batch: ${BOOKING_SAGA_BATCH:16}       # steps claimed per pass, at most 3 x threads
+      wake-on-confirm: ${BOOKING_SAGA_WAKE:true}   # a confirm made due runs a pass at once (off: the 5 s tick only)
+      budget: 4s                            # passes back to back while a pass finds a full batch
 
 seat:
   base-url: ${SEAT_BASE_URL:http://seat:8080}
@@ -158,7 +162,7 @@ resilience4j:
         max-concurrent-calls: 20
         max-wait-duration: 0
       payment:
-        max-concurrent-calls: 10
+        max-concurrent-calls: ${BOOKING_PAYMENT_BULKHEAD:24}
         max-wait-duration: 0
       catalog:
         max-concurrent-calls: 20
