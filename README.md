@@ -595,6 +595,8 @@ starts the stack in Compose and runs the browser flows. The end-to-end suite is 
 
 ## Running it
 
+For a short, plain-words guide see [RUN.md](RUN.md).
+
 **You need:** Docker with Compose v2, Git Bash, GNU Make, Go 1.26+, JDK 21, Maven 3.9+ and Node 22.22+. Run `make` from
 Git Bash. The full stack needs several GB of free memory.
 
