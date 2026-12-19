@@ -63,9 +63,11 @@ class AdminReadIT {
         assertThat(first.body().indexOf(stuck.toString())).isPositive()
                 .isLessThan(first.body().indexOf(newer.toString()));
         assertThat(list("?limit=2&page=1").body()).contains(older.toString()).doesNotContain(stuck.toString());
-        assertThat(list("").body()).contains(stuck.toString(), older.toString(), newer.toString())
-                .contains("\"hasMore\":false");
-        assertThat(viewed()).isEqualTo(before + 3);
+        assertThat(list("?limit=3").body()).contains(stuck.toString(), older.toString(), newer.toString());
+        // other test classes leave refunds in the shared database, so the last page is found, not assumed
+        int total = r.jdbc.queryForObject("SELECT count(*) FROM refund", Integer.class);
+        assertThat(list("?limit=100&page=" + (total - 1) / 100).body()).contains("\"hasMore\":false");
+        assertThat(viewed()).isEqualTo(before + 4);
     }
 
     @Test
