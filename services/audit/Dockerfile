@@ -2,7 +2,7 @@
 # Build context: the repository root (go.mod replace directives point into libs/).
 #   docker build -f services/audit/Dockerfile .
 # Pinned by digest; see services/seat/Dockerfile for the Go version policy.
-ARG GO_IMAGE=golang:1.26-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52
+ARG GO_IMAGE=golang:1.26-bookworm@sha256:39b7bfce54bd28bb8f0a8e9366dab21886e16a43ef28a182a072e64de713dfa7
 ARG RUN_IMAGE=gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 
 FROM ${GO_IMAGE} AS build
